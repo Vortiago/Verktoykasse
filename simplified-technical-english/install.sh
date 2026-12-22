@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Claude installer for the Simplified Technical English rules. install_rules in
 # the top-level install.sh covers OpenCode and Codex, which get the rules and no
-# reviewer (ADR 0009). SOURCED by that install.sh, so it inherits the `link()` helper and $HERE (the repo root).
-# Not meant to run standalone. Idempotent.
+# reviewer (ADR 0009). SOURCED by that install.sh, so it inherits the `link()`
+# helper and $HERE (the repo root). Not meant to run standalone. Idempotent.
 #
 # This is NOT a skill: there is no SKILL.md, so no slash command reaches either
 # file. It is two files, each symlinked to where Claude Code already looks for
