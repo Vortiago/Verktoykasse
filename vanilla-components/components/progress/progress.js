@@ -18,9 +18,10 @@ function buildProgress({ value, max = 100, tone = null, label = null } = /** @ty
   const bar = pick(el, "bar");
   /** @param {number} value @param {number} [max] */
   const setValue = (value, max) => {
-    // Attributes, not properties: the property throws on the NaN a bad tick sends.
+    // A bad tick counts as 0: the properties throw on NaN, and Firefox reads an
+    // attribute it cannot parse as "indeterminate".
     if (max != null) bar.setAttribute("max", String(max));
-    bar.setAttribute("value", String(value));
+    bar.setAttribute("value", String(Number.isFinite(value) ? value : 0));
   };
   setValue(value, max);
   return { el, setValue };

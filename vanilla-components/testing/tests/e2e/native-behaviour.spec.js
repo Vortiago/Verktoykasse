@@ -148,9 +148,9 @@ test("progress exposes a named progressbar, and holds its range on a bad value",
     const { el, setValue } = await createProgress({ value: 40, label: "Uploading" });
     document.getElementById("host")?.append(el);
     const bar = /** @type {HTMLProgressElement} */ (el.querySelector("progress"));
-    return [40, 400, -5, NaN].map((v) => { setValue(v); return bar.position; });
+    return [40, 400, -5, NaN, Infinity].map((v) => { setValue(v); return bar.position; });
   });
-  expect(positions).toEqual([0.4, 1, 0, 0]);
+  expect(positions).toEqual([0.4, 1, 0, 0, 0]);
   await expect(page.getByRole("progressbar", { name: "Uploading" })).toBeVisible();
 });
 
