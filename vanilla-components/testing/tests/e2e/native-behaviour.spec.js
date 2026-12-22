@@ -1,6 +1,7 @@
 // The behaviour the components take from the platform rather than from their own JS:
 // implicit anchors, focusgroup arrow keys, <progress> and <button> semantics, and the
 // stylesheet wait in lib/component.js. Each needs a real browser to prove.
+// Where an engine lacks a feature, the test asserts the fallback compat.md promises.
 import { test, expect } from "@playwright/test";
 
 test.beforeEach(async ({ page }) => {
@@ -12,6 +13,10 @@ test.beforeEach(async ({ page }) => {
     document.body.append(host);
   });
 });
+
+/** True where the engine has focusgroup. Without it each item is its own tab stop.
+ * @param {import("@playwright/test").Page} page */
+const hasFocusgroup = (page) => page.evaluate(() => "focusGroup" in HTMLElement.prototype);
 
 /** Append a <button id="trigger"> that carries both a tooltip and a menu.
  * @param {import("@playwright/test").Page} page */
@@ -49,9 +54,13 @@ test("a tooltip and a menu on one trigger both sit against it", async ({ page })
 });
 
 /** The description the browser computes. Playwright's own matcher reads only the
- * aria-describedby attribute, and the tooltip sets the element reflection.
+ * aria-describedby attribute, and the tooltip sets the element reflection. Only
+ * Chromium shows its accessibility tree, so the other engines read the reflection.
  * @param {import("@playwright/test").Page} page */
 async function triggerDescription(page) {
+  if (page.context().browser()?.browserType().name() !== "chromium") {
+    return page.locator("#trigger").evaluate((el) => el.ariaDescribedByElements?.map((d) => d.textContent).join(" ") ?? "");
+  }
   const client = await page.context().newCDPSession(page);
   const { nodes } = await client.send("Accessibility.getFullAXTree");
   return nodes.find((n) => n.role?.value === "button" && n.name?.value === "Actions")?.description?.value ?? "";
@@ -79,19 +88,23 @@ test("a menu that hands focus back to a trigger with a tooltip throws nothing", 
   expect(errors).toEqual([]);
 });
 
-test("an open menu takes focus on its first enabled item, and arrow keys walk it", async ({ page }) => {
+test("an open menu takes focus on its first enabled item, and the keyboard walks it", async ({ page }) => {
   await mountTrigger(page);
+  const arrows = await hasFocusgroup(page);
   await page.locator("#trigger").click();
   await expect(page.getByRole("menuitem", { name: "Edit" })).toBeFocused();
-  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press(arrows ? "ArrowDown" : "Tab");
   await expect(page.getByRole("menuitem", { name: "Share" })).toBeFocused();
-  await page.keyboard.press("ArrowDown");
-  await expect(page.getByRole("menuitem", { name: "Edit" }), "wraps past the disabled item").toBeFocused();
+  if (arrows) {
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("menuitem", { name: "Edit" }), "wraps past the disabled item").toBeFocused();
+  }
   await page.keyboard.press("Escape");
   await expect(page.locator("#trigger"), "Esc hands focus back").toBeFocused();
 });
 
 test("a segmented control is one tab stop, entered at the active option", async ({ page }) => {
+  const arrows = await hasFocusgroup(page);
   await page.evaluate(async () => {
     const { createSegmentedControl } = await import("/components/segmented-control/segmented-control.js");
     const before = document.createElement("button");
@@ -106,8 +119,12 @@ test("a segmented control is one tab stop, entered at the active option", async 
     before.focus();
   });
   await page.keyboard.press("Tab");
+  if (!arrows) {
+    await expect(page.getByRole("tab", { name: "All" }), "each option is a tab stop").toBeFocused();
+    await page.keyboard.press("Tab");
+  }
   await expect(page.getByRole("tab", { name: "Passing" })).toBeFocused();
-  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press(arrows ? "ArrowRight" : "Tab");
   await expect(page.getByRole("tab", { name: "Failing" })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(page.getByRole("button", { name: "after" })).toBeFocused();

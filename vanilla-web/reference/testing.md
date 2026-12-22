@@ -141,5 +141,13 @@ drains. `memory-detector-selftest.spec.js` points the same harness at a
 deliberately-leaky fixture and asserts it TRIPS, so the green specs can't pass
 vacuously. The `@playwright/test` dep lives only under `testing/` (the shipped app
 stays zero-dep). Run: `cd vanilla-web/testing && npm i && npx playwright install
-chromium && npm test` (vanilla-components has its own `testing/` mirror). Launch
-Chromium with `--js-flags=--expose-gc` (wired in `playwright.config.js`).
+chromium firefox webkit && npm test` (vanilla-components has its own `testing/`
+mirror). Chromium starts with `--js-flags=--expose-gc` (wired in
+`playwright.config.js`).
+
+**Engines.** The config has one project each for Chromium, Firefox and WebKit, and
+CI runs them as three jobs. `npm test -- --project=chromium` runs one. The memory
+specs run in Chromium only, because the other two have no CDP. Playwright's WebKit
+is Safari's engine in a Linux build: it finds a missing feature, not a macOS
+behaviour such as the Tab key setting. Where an engine lacks a feature, assert the
+fallback that `reference/compat.md` promises. Do not skip the test.
