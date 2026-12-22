@@ -18,12 +18,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      # check.mjs resolves typescript via `npx --yes --package typescript@5`
+      # check.mjs resolves typescript via `npx --yes --package typescript@6`
       # when no local install exists; cache npx's store so the pin is cheap.
       - uses: actions/cache@v4
         with:
           path: ~/.npm/_npx
-          key: npx-typescript-5-${{ runner.os }}
+          key: npx-typescript-6-${{ runner.os }}
       - name: gate — vanilla-web
         working-directory: vanilla-web
         run: node tools/check.mjs
@@ -78,10 +78,16 @@ jobs:
         run: Invoke-Pester ./tests -CI
 
   browser:
-    # Slow half: Playwright e2e (leak + interaction suites) for both skills,
-    # plus the vanilla-components visual project. CI is the pinned environment
-    # that owns visual baselines (CONTEXT.md); screenshots from elsewhere are
-    # advisory.
+    # Slow half: Playwright e2e for both skills in each engine. WebKit is Safari's
+    # engine in its Linux build, so it is close to Safari but is not Safari.
+    # The leak suites and the vanilla-components visual project run in Chromium
+    # only. CI is the pinned environment that owns visual baselines (CONTEXT.md);
+    # screenshots from elsewhere are advisory.
+    strategy:
+      # One engine that fails must not hide the answer of the other two.
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -101,24 +107,24 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ steps.pw.outputs.version }}-${{ runner.os }}
-      - name: install chromium
+          key: playwright-${{ steps.pw.outputs.version }}-${{ matrix.engine }}-${{ runner.os }}
+      - name: install browser
         working-directory: vanilla-web/testing
-        run: npx playwright install --with-deps chromium
-      - name: install chromium — vanilla-components
+        run: npx playwright install --with-deps ${{ matrix.engine }}
+      - name: install browser — vanilla-components
         # Each testing/ dir resolves its own @playwright/test; a browser install
         # keyed to vanilla-web's version misses when the two drift. This is a
         # no-op while they match (same cache) and correct when they don't.
         if: ${{ !cancelled() }}
         working-directory: vanilla-components/testing
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps ${{ matrix.engine }}
       - name: e2e — vanilla-web
         working-directory: vanilla-web/testing
-        run: npx playwright test
+        run: npx playwright test --project=${{ matrix.engine }}
       - name: e2e — vanilla-components
         if: ${{ !cancelled() }}
         working-directory: vanilla-components/testing
-        run: npx playwright test
+        run: npx playwright test --project=${{ matrix.engine }}
       - name: visual — vanilla-components
         # Blocking: baselines live in testing/__screenshots__/ (committed from
         # this job's visual-snapshots artifact — CI is the pinned environment).
@@ -126,7 +132,7 @@ jobs:
         # `visual` project when this env var is set (Playwright has no way to
         # exclude a project by default, so its existence is gated on the var)
         # — without it, --project=visual matches nothing and silently no-ops.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.engine == 'chromium' }}
         working-directory: vanilla-components/testing
         env:
           PW_VISUAL: "1"
@@ -135,7 +141,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-artifacts
+          name: playwright-artifacts-${{ matrix.engine }}
           path: |
             vanilla-web/testing/test-results/
             vanilla-components/testing/test-results/
@@ -145,7 +151,7 @@ jobs:
         # __screenshots__/ (the configured snapshotPathTemplate) — this artifact
         # IS the baseline-bootstrap: download, commit as testing/__screenshots__/,
         # then drop continue-on-error above.
-        if: always()
+        if: ${{ always() && matrix.engine == 'chromium' }}
         uses: actions/upload-artifact@v4
         with:
           name: visual-snapshots

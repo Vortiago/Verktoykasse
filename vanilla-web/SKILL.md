@@ -6,7 +6,7 @@ description: Atle's conventions for building web UIs: vanilla ES modules, HTML <
 # vanilla-web: how websites get built here
 
 **No build step, no runtime deps**: plain ES modules served statically. Dev
-dependencies are typecheck-only — `typescript` and `@types/node`, neither
+dependencies are typecheck-only — `typescript` (6 or later) and `@types/node`, neither
 imported at runtime nor shipped; nothing transforms source between edit and
 run/ship. `node tools/check.mjs` runs the whole gate in one command
 (`tsc --noEmit`, the `check-*` halves, and `node --test`) with `--fast` to skip
@@ -35,7 +35,7 @@ web/
 ├── shell.css            # @layer tokens, utilities — see reference/css.md
 ├── shell.js             # routing + lifecycle + transitions — copy verbatim
 ├── lib/                 # copy the canonical modules you need from the skill dir:
-│   ├── templates.js     #   tpl/pick/slot/mount/loadCSS/every/withPending (always)
+│   ├── templates.js     #   tpl/pick/slot/fill/retag/mount/loadCSS/every/withPending (always)
 │   ├── render.js        #   renderRegion/heldInside/reconcileList/withTransition — interaction-safe re-renders (always)
 │   ├── chrome.js        #   wireTheme/wireErrorBar — page chrome, shared by shell.js/preview.js (always)
 │   ├── api-client.js    #   fetch + ApiError + 204 + timeout (API-backed apps)

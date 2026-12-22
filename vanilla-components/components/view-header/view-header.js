@@ -1,6 +1,6 @@
 // @ts-check
 // View-header — a stage/view title block (eyebrow, title, sub) with an actions slot.
-import { tpl, pick } from "../../lib/templates.js";
+import { tpl, pick, fill } from "../../lib/templates.js";
 import { defineComponent } from "../../lib/component.js";
 
 /**
@@ -20,22 +20,15 @@ function buildViewHeader({ eyebrow = null, title, sub = null, actions = null, de
   if (dense) el.classList.add("is-dense");
 
   const titleEl = pick(el, "title");
-  const eyebrowEl = pick(el, "eyebrow");
   const subEl = pick(el, "sub");
   const actionsEl = pick(el, "actions");
 
   const setTitle = (/** @type {string} */ title) => { titleEl.textContent = title; };
-  const setSub = (/** @type {string | null} */ sub) => {
-    subEl.hidden = sub == null;
-    if (sub != null) subEl.textContent = sub;
-  };
+  const setSub = (/** @type {string | null} */ sub) => fill(subEl, sub);
 
   setTitle(title);
-  if (eyebrow != null) {
-    eyebrowEl.hidden = false;
-    eyebrowEl.textContent = eyebrow;
-  }
-  setSub(sub); // hides when null (the template starts hidden), shows when provided
+  fill(pick(el, "eyebrow"), eyebrow);
+  setSub(sub);
   if (actions != null) actionsEl.append(actions);
 
   return { el, actionsEl, setTitle, setSub };

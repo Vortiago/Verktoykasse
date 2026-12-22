@@ -2,7 +2,7 @@
 // table-shell - a tokenized table skeleton: a sticky header built from `columns`
 // and a tbody the caller fills directly or via setRows(). end-aligned columns are
 // right-aligned monospace. The wrapper owns the scroll so a tall table stays boxed.
-import { tpl, pick } from "../../lib/templates.js";
+import { tpl, pick, fill } from "../../lib/templates.js";
 import { defineComponent } from "../../lib/component.js";
 
 /** @typedef {{ key: string, label: string, align?: "start" | "end" }} TableColumn */
@@ -32,11 +32,7 @@ function buildRow(columns, cells) {
 function buildTableShell({ columns, rows, caption } = /** @type {any} */ ({})) {
   const el = /** @type {HTMLElement} */ (tpl("tpl-table-shell").firstElementChild);
 
-  if (caption != null) {
-    const captionEl = pick(el, "caption");
-    captionEl.hidden = false;
-    captionEl.textContent = caption;
-  }
+  fill(pick(el, "caption"), caption);
 
   const headRow = pick(el, "head-row");
   for (const col of columns) {

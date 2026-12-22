@@ -16,9 +16,5 @@
     color: var(--tone, var(--text));
     text-align: right;
   }
-  :scope.tone-ok { --tone: var(--ok); }
-  :scope.tone-warn { --tone: var(--warn); }
-  :scope.tone-bad { --tone: var(--bad); }
-  :scope.tone-accent { --tone: var(--accent); }
 }
 }

@@ -1,30 +1,30 @@
 // @ts-check
-// progress — a fill meter; setValue() mutates the width in place for polled data.
-import { tpl, pick } from "../../lib/templates.js";
+// progress — a labelled native <progress>. The browser owns the clamping, the ratio
+// and the progressbar role; setValue() mutates it in place for polled data.
+import { tpl, pick, fill } from "../../lib/templates.js";
 import { defineComponent } from "../../lib/component.js";
+import { applyTone } from "../../lib/tone.js";
 
 /**
- * @param {{ value: number, max?: number, tone?: "ok" | "warn" | "bad" | "accent" | null, label?: string | null }} props
+ * @param {{ value: number, max?: number,
+ *   tone?: import("../../lib/tone.js").ToneName | (string & {}) | null, label?: string | null }} props
  * @returns {{ el: HTMLElement, setValue: (value: number, max?: number) => void }}
  */
 function buildProgress({ value, max = 100, tone = null, label = null } = /** @type {any} */ ({})) {
   const el = /** @type {HTMLElement} */ (tpl("tpl-progress").firstElementChild);
-  if (tone) el.classList.add(`tone-${tone}`);
-  const fill = pick(el, "fill");
-  let curMax = max;
-  /** @param {number} v @param {number} [m] */
-  const apply = (v, m) => {
-    if (m != null) curMax = m;
-    const pct = curMax > 0 ? (v / curMax) * 100 : 0;
-    fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  applyTone(el, tone);
+  fill(pick(el, "label"), label);
+
+  const bar = pick(el, "bar");
+  /** @param {number} value @param {number} [max] */
+  const setValue = (value, max) => {
+    // A bad tick counts as 0: the properties throw on NaN, and Firefox reads an
+    // attribute it cannot parse as "indeterminate".
+    if (max != null) bar.setAttribute("max", String(max));
+    bar.setAttribute("value", String(Number.isFinite(value) ? value : 0));
   };
-  apply(value, max);
-  if (label != null) {
-    const labelEl = pick(el, "label");
-    labelEl.hidden = false;
-    labelEl.textContent = label;
-  }
-  return { el, setValue: (value, max) => apply(value, max) };
+  setValue(value, max);
+  return { el, setValue };
 }
 
 export const { warm: warmProgress, sync: createProgressSync, create: createProgress } =
