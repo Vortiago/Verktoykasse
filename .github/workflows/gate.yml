@@ -18,12 +18,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      # check.mjs resolves typescript via `npx --yes --package typescript@5`
+      # check.mjs resolves typescript via `npx --yes --package typescript@6`
       # when no local install exists; cache npx's store so the pin is cheap.
       - uses: actions/cache@v4
         with:
           path: ~/.npm/_npx
-          key: npx-typescript-5-${{ runner.os }}
+          key: npx-typescript-6-${{ runner.os }}
       - name: gate — vanilla-web
         working-directory: vanilla-web
         run: node tools/check.mjs
