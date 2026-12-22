@@ -56,8 +56,8 @@ components, style with these tokens — never hard-coded colors:
 
 ### Tones
 
-Every tone-bearing prop (`Chip`, `StatusDot`, `Avatar`, `Alert`, `SegmentedControl`
-options, …) takes the same `tone`:
+Every tone-bearing prop (`Chip`, `StatusDot`, `Avatar`, `Alert`, `Progress`,
+`KvRow`, `StatCard`, `SegmentedControl` options) takes the same `tone`:
 
 - a **named** tone — `ok | warn | bad | info | accent` (mapped to the status tokens
   above), or `neutral`/omit for the quiet default;

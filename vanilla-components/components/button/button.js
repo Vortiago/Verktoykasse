@@ -1,6 +1,6 @@
 // @ts-check
 // Button — a styled native <button> with tone/size variants.
-import { tpl, pick } from "../../lib/templates.js";
+import { tpl, pick, fill, retag } from "../../lib/templates.js";
 import { defineComponent } from "../../lib/component.js";
 
 /** @typedef {"default" | "primary" | "danger" | "ghost"} ButtonVariant */
@@ -21,28 +21,20 @@ function buildButton(
   { label, variant = "default", size = "md", icon = null, href = null, target = null, onClick, disabled = false, pressed = false } = /** @type {any} */ ({}),
   signal,
 ) {
-  const base = /** @type {HTMLButtonElement} */ (tpl("tpl-button").firstElementChild);
-  // href ⇒ swap the <button> root for an <a>, keeping the icon/label spans.
   /** @type {HTMLButtonElement | HTMLAnchorElement} */
-  let el = base;
+  let el = /** @type {HTMLButtonElement} */ (tpl("tpl-button").firstElementChild);
   if (href != null) {
-    const a = document.createElement("a");
-    a.className = base.className;
-    a.append(...base.childNodes);
-    a.href = href;
-    if (target != null) { a.target = target; a.rel = "noopener"; } // avoid reverse-tabnabbing
-    el = a;
+    const link = retag(el, "a");
+    link.href = href;
+    if (target != null) { link.target = target; link.rel = "noopener"; } // avoid reverse-tabnabbing
+    el = link;
   }
   if (variant !== "default") el.classList.add(`is-${variant}`);
   if (size === "sm") el.classList.add("is-sm");
 
   const labelEl = pick(el, "label");
   labelEl.textContent = label;
-  if (icon != null) {
-    const iconEl = pick(el, "icon");
-    iconEl.hidden = false;
-    iconEl.textContent = icon;
-  }
+  fill(pick(el, "icon"), icon);
 
   /** A link can't be natively disabled — mark it aria-disabled + untabbable
    * (CSS .is-disabled kills pointer events); a real button uses the property.

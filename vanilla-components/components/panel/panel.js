@@ -9,16 +9,8 @@
 // itself: a caller-facing one typically lives in the caller's own `head`
 // content and `commandfor`s an id the caller sets on `el`. Chrome/Edge ≥135
 // (see reference/compat.md).
-import { tpl, pick } from "../../lib/templates.js";
+import { tpl, pick, fill } from "../../lib/templates.js";
 import { defineComponent } from "../../lib/component.js";
-
-/** Put a string (as text) or a Node into a host. `null`/`undefined` leaves it empty.
- * @param {HTMLElement} host @param {string | Node | null | undefined} content */
-function fill(host, content) {
-  if (content == null) return;
-  if (typeof content === "string") host.textContent = content;
-  else host.replaceChildren(content); // static-render
-}
 
 /** @typedef {{ head?: string | Node | null, body?: string | Node | null, fill?: boolean, collapsed?: boolean }} PanelProps */
 /** @typedef {{ el: HTMLElement, headEl: HTMLElement, bodyEl: HTMLElement, setCollapsed: (collapsed: boolean) => void }} PanelHandle */
@@ -28,15 +20,12 @@ function fill(host, content) {
  * @param {PanelProps} [props]
  * @param {AbortSignal} [signal] - optional; a component-rooted listener dies with the node regardless.
  * @returns {PanelHandle} */
-function buildPanel({ head = null, body = null, fill: doFill = false, collapsed = false } = {}, signal) {
+function buildPanel({ head = null, body = null, fill: isFill = false, collapsed = false } = {}, signal) {
   const el = /** @type {HTMLElement} */ (tpl("tpl-panel").firstElementChild);
-  if (doFill) el.classList.add("is-fill");
+  if (isFill) el.classList.add("is-fill");
   const headEl = pick(el, "head");
   const bodyEl = pick(el, "body");
-  if (head != null) {
-    headEl.hidden = false;
-    fill(headEl, head);
-  }
+  fill(headEl, head);
   fill(bodyEl, body);
 
   const setCollapsed = (/** @type {boolean} */ collapsed) => {

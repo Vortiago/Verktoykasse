@@ -1,5 +1,7 @@
 // @ts-check
 // segmented-control — a bordered radio/toggle group; setCurrent() marks the active option.
+// focusgroup="tablist" in the template makes it one tab stop with arrow keys; without
+// support, Tab reaches each option.
 import { tpl } from "../../lib/templates.js";
 import { defineComponent } from "../../lib/component.js";
 import { applyTone } from "../../lib/tone.js";
@@ -32,7 +34,8 @@ function buildSegmentedControl({ options, current = null, onSelect } = /** @type
     for (const [oid, btn] of opts) {
       const on = oid === id;
       btn.classList.toggle("is-on", on);
-      btn.setAttribute("aria-selected", on ? "true" : "false");
+      btn.ariaSelected = String(on);
+      btn.toggleAttribute("focusgroupstart", on); // Tab enters at the active option
     }
   };
   if (current != null) setCurrent(current);

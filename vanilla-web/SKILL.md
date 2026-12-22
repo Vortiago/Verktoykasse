@@ -35,7 +35,7 @@ web/
 ├── shell.css            # @layer tokens, utilities — see reference/css.md
 ├── shell.js             # routing + lifecycle + transitions — copy verbatim
 ├── lib/                 # copy the canonical modules you need from the skill dir:
-│   ├── templates.js     #   tpl/pick/slot/mount/loadCSS/every/withPending (always)
+│   ├── templates.js     #   tpl/pick/slot/fill/retag/mount/loadCSS/every/withPending (always)
 │   ├── render.js        #   renderRegion/heldInside/reconcileList/withTransition — interaction-safe re-renders (always)
 │   ├── chrome.js        #   wireTheme/wireErrorBar — page chrome, shared by shell.js/preview.js (always)
 │   ├── api-client.js    #   fetch + ApiError + 204 + timeout (API-backed apps)

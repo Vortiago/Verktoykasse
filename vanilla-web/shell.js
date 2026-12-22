@@ -131,7 +131,8 @@ async function switchView(id) {
  * @param {string} id */
 function syncNav(id) {
   for (const a of document.querySelectorAll('a[href^="#/"]')) {
-    a.toggleAttribute("aria-current", a.getAttribute("href") === `#/${id}`);
+    // "page", not toggleAttribute's "": a screen reader reads an empty value as false.
+    a.ariaCurrent = a.getAttribute("href") === `#/${id}` ? "page" : null;
   }
 }
 

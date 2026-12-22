@@ -1,7 +1,7 @@
 // @ts-check
 // Status-dot — a small colored dot with an optional pulse and trailing label.
 // setTone/setPulse mutate in place so a polled status flips without a DOM swap.
-import { tpl, pick } from "../../lib/templates.js";
+import { tpl, pick, fill } from "../../lib/templates.js";
 import { defineComponent } from "../../lib/component.js";
 import { applyTone } from "../../lib/tone.js";
 
@@ -24,11 +24,7 @@ function buildStatusDot({ tone = "neutral", pulse = false, label = null } = {}) 
   const setPulse = (on) => { el.classList.toggle("is-pulse", on); };
   setPulse(pulse);
 
-  if (label != null) {
-    const labelEl = pick(el, "label");
-    labelEl.hidden = false;
-    labelEl.textContent = label;
-  }
+  fill(pick(el, "label"), label);
 
   return { el, setTone, setPulse };
 }

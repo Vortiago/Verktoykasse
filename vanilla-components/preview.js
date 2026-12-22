@@ -1,4 +1,4 @@
-// canonical source: vanilla-web/preview.js@2e2ba06 sha256:0dfdd4af7a83b64bee7fef20a2856acb785f3e2c09ef07a76918734802f9749d - vendored copy, do not edit here
+// canonical source: vanilla-web/preview.js@2483c51 sha256:ef8a976d65394396a88a5a563a950fd0e36031486c8a398ba1c64e5cdc434706 - vendored copy, do not edit here
 // @ts-check
 // Standalone component preview harness for the vanilla-web conventions
 // (see vanilla-web/reference/preview.md). Loaded by preview.html as its OWN page — it is
@@ -53,7 +53,7 @@ function buildRail() {
 /** @param {string} title */
 function syncRail(title) {
   for (const a of rail.querySelectorAll("a")) {
-    a.toggleAttribute("aria-current", a.getAttribute("href") === `#/${title}`);
+    a.ariaCurrent = a.getAttribute("href") === `#/${title}` ? "page" : null;
   }
 }
 

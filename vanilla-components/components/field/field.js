@@ -1,7 +1,7 @@
 // @ts-check
 // field — a labeled form control. The control is a native input/select/textarea
 // (per `type`); native constraint validation styling via :user-invalid in the CSS.
-import { tpl, pick } from "../../lib/templates.js";
+import { tpl, pick, fill } from "../../lib/templates.js";
 import { defineComponent } from "../../lib/component.js";
 
 /** @typedef {"text" | "number" | "email" | "password" | "search" | "select" | "textarea"} FieldType */
@@ -48,11 +48,7 @@ function buildField(
   if (hideLabel) control.setAttribute("aria-label", label);
   pick(el, "control").append(control);
 
-  if (hint != null) {
-    const hintEl = pick(el, "hint");
-    hintEl.hidden = false;
-    hintEl.textContent = hint;
-  }
+  fill(pick(el, "hint"), hint);
   if (onInput) control.addEventListener("input", () => onInput(control.value), { signal });
 
   return {

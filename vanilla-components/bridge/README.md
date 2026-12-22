@@ -11,8 +11,8 @@ presents each component AS a React component, then the real converter does the r
 real component missing one fails the build loudly), reads the real sources, and
 writes a React-shim **adapter package** to `bridge/ds-adapter/` (gitignored, regenerated):
 
-- each `dist/<name>.js` is the **real factory verbatim**, with its two `lib/` imports
-  swapped for bridge editions: `_bridge-templates.js` (real `tpl`/`pick`/`slot`) and
+- each `dist/<name>.js` is the **real factory verbatim**. `lib/templates.js` and
+  `lib/tone.js` ship as they are, and `lib/component.js` is swapped for
   `_bridge-defineComponent.js`, whose `warm()` injects the pre-inlined `<template>`
   (registered at the top of each module) instead of fetching — component CSS ships
   via `styles.css`;

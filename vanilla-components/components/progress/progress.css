@@ -1,25 +1,28 @@
 @layer vanilla-components {
-/* progress — a track + fill meter. Unifies TapScribe `.journey__fill`/`.level-meter`
+/* progress — a native <progress>, skinned. Unifies TapScribe `.journey__fill`/`.level-meter`
    and Slipestein `fitnessBar`. tone colors the fill. */
 @scope (.progress) {
   :scope { display: flex; flex-direction: column; gap: 4px; }
   .progress-label { font-size: 11px; color: var(--text-dim); }
-  .progress-track {
+  .progress-bar {
+    appearance: none;
+    width: 100%;
     height: 6px;
-    background: var(--bg-elev-2);
+    border: 0;
     border-radius: var(--r-pill);
     overflow: hidden;
+    background: var(--bg-elev-2);
   }
-  .progress-fill {
-    height: 100%;
-    width: 0;
+  /* One rule per engine: a selector list with an unknown pseudo-element is dropped whole. */
+  .progress-bar::-webkit-progress-bar { background: none; }
+  .progress-bar::-webkit-progress-value {
     background: var(--tone, var(--accent));
-    border-radius: inherit;
+    border-radius: var(--r-pill);
     transition: width 0.35s ease;
   }
-  :scope.tone-ok { --tone: var(--ok); }
-  :scope.tone-warn { --tone: var(--warn); }
-  :scope.tone-bad { --tone: var(--bad); }
-  :scope.tone-accent { --tone: var(--accent); }
+  .progress-bar::-moz-progress-bar {
+    background: var(--tone, var(--accent));
+    border-radius: var(--r-pill);
+  }
 }
 }

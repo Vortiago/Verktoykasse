@@ -2,12 +2,12 @@
 /* Tooltip — a hover/focus card on the top layer (a "hint" popover, falling back
    to "manual" — see tooltip.js), tethered to its trigger with CSS Anchor
    Positioning. The browser does the placement and the edge-flip (position-area +
-   position-try-fallbacks) — no coordinate math. The instance sets
-   `position-anchor` (a unique anchor-name) inline. Chromium 125+. */
+   position-try-fallbacks) — no coordinate math. */
 @scope (.tooltip) {
   :scope {
     margin: 0;
     inset: auto; /* undo the UA popover centering; anchor positioning drives it */
+    position-anchor: auto; /* the showPopover({ source }) trigger. Chrome 144 to 150 default to none */
     /* sit below the trigger, centered; flip above / across when there's no room */
     position-area: bottom center;
     position-try-fallbacks: flip-block, flip-inline;
