@@ -70,7 +70,7 @@ in `tones.css` (see Consume → Tone mixin).
 | status-dot | `createStatusDot({ tone?, pulse?, label? }) → { el, setTone(t), setPulse(on) }` | tone: neutral\|ok\|warn\|bad\|info\|accent or a raw CSS colour. `pulse` halo (respects reduced-motion) |
 | avatar | `createAvatar({ name?, initials?, src?, size?, tone? }) → { el, setName, setSrc }` | round initials-or-image badge. Initials derived from `name`. `tone` (named or raw colour) fills it. Override `--r-pill` to square it |
 | tooltip | `createTooltip(trigger, { content?, className? }, signal?) → { el, setContent, show(), hide(), dispose() }` | top-layer `popover="hint"` (feature-detected, falls back to `manual`) tethered to the trigger by CSS anchor positioning (auto edge-flip, no coordinate math). Shows on the trigger's hover and keyboard focus, and is the trigger's accessible description. Interest Invokers (`interestfor`) is the `watch-don't-adopt` endgame for the show/hide triggers themselves. |
-| app-bar | `createAppBar({ brand, items, current?, onSelect? }, signal?) → { el, actionsEl, setCurrent }` | top bar: brand · underline-tab nav (`<a href="#/<id>">`) · `actionsEl` slot. `setCurrent(id)` marks active. Optional per-item `accent` + trailing `chip` badge |
+| app-bar | `createAppBar({ brand, items, current?, onSelect? }, signal?) → { el, actionsEl, setCurrent }` | top bar: brand · underline-tab nav (`<a href="./<id>">`) · `actionsEl` slot. `setCurrent(id)` marks active. Optional per-item `accent` + trailing `chip` badge |
 | side-nav | `createSideNav({ groups, current?, onSelect? }, signal?) → { el, setCurrent }` | grouped left-pane nav. `journey` group variant = numbered pipeline + done-checks. Item `chip` composes the chip atom |
 | view-header | `createViewHeader({ eyebrow?, title, sub?, actions?, dense? }) → { el, actionsEl, setTitle, setSub }` | stage header: eyebrow · title · sub · `actionsEl` slot. `dense` = compact one-line section/toolbar bar |
 | button | `createButton({ label, variant?, size?, icon?, href?, target?, onClick?, disabled?, pressed? }, signal?) → { el, setLabel, setDisabled, setPressed }` | variant: default\|primary\|danger\|ghost, size: md\|sm. `href` renders an `<a>` styled as a button. `pressed` = aria-pressed toggle |
@@ -112,8 +112,8 @@ until the view unmounts. Guarded by `lib/lazy.leak.test.mjs` (node) and
 `testing/tests/e2e/memory-*` (browser). See `vanilla-web/reference/testing.md`.
 
 **Shell components** (`app-bar`, `side-nav`, `view-header`) are registry-driven and
-follow the vanilla-web hash convention: they render `<a href="#/<id>">` and expose
-`setCurrent(id)`, and the app keeps owning its `hashchange` loop. They also pick ONE
+follow the vanilla-web routing convention: they render `<a href="./<id>">` and expose
+`setCurrent(id)`, and the app (its `shell.js`) owns the routing. They also pick ONE
 house look, so adopting them converges an app's existing nav styling (a deliberate
 visual change, not a pure drop-in).
 

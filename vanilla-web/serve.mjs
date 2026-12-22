@@ -6,6 +6,8 @@
 //   STATIC      always on: MIME, traversal guard, directory index, and
 //               content-negotiated compression (brotli/gzip, cached by mtime) +
 //               strong ETag / 304 so reloads re-validate cheaply.
+//   VIEW PATHS  a path with no file and no extension gets index.html, so a deep
+//               link to a view (/runs) opens the app (see shell.js).
 //   SSE         /api/events — push-only-on-change live data (see broadcast()).
 //   REVERSE     set API_ORIGIN=http://host:port and every /api/* request is
 //   PROXY       transparently proxied there (cookies/headers/body both ways) —
@@ -220,6 +222,15 @@ function proxyApi(req, res) {
   req.pipe(upstream);
 }
 
+/** A shell-harness fixture that stands in for an app file (TEST=1 only), or null.
+ * Exists only in this repo's testing/ tree, so an app that runs its own e2e under
+ * TEST=1 keeps its real files. @param {string} name @returns {Promise<string | null>} */
+async function shellFixture(name) {
+  if (!TEST) return null;
+  const path = join(ROOT, "testing", "fixtures", "shell-harness", name);
+  return stat(path).then(() => path, () => null);
+}
+
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", "http://localhost");
@@ -252,28 +263,17 @@ const server = createServer(async (req, res) => {
       broadcast(raw ? JSON.parse(raw) : {});
       return sendJson(res, 200, { ok: true, clients: sseClients.size });
     }
-    if (urlPath.startsWith("/api")) {
+    if (urlPath === "/api" || urlPath.startsWith("/api/")) {
       if (API_ORIGIN) return proxyApi(req, res);
       // INLINE API HOOK — handle same-origin endpoints here when this server IS
       // the backend, e.g.: if (urlPath === "/api/status") return void handleStatus(res);
       return sendJson(res, 404, { error: "no such endpoint" });
     }
 
-    // Fixture views registry (TEST=1 only): the shell e2e specs need shell.js's
-    // `import { views } from "./views/registry.js"` to resolve to their fixture
-    // views (testing/fixtures/shell-harness/*) instead of the real, empty
-    // registry — this rewrite serves the fixture's bytes AT the exact URL
-    // shell.js imports, so the canon shell.js runs completely unmodified and
-    // the response still goes through the normal static pipeline below
-    // (ETag/compression/security headers included). Rewritten ONLY when the
-    // fixture file actually exists (this repo's testing/ tree): a consuming
-    // app running its own e2e under TEST=1 has no such fixture, so its real
-    // /views/registry.js resolves normally instead of 404ing. Inert in prod.
+    // The fixture registry is served AT the URL shell.js imports, so the e2e
+    // specs run the canon shell.js unmodified, through the same static pipeline.
     let filePath = normalize(join(ROOT, urlPath));
-    if (TEST && urlPath === "/views/registry.js") {
-      const fixture = join(ROOT, "testing", "fixtures", "shell-harness", "registry.js");
-      if (await stat(fixture).then(() => true, () => false)) filePath = fixture;
-    }
+    if (urlPath === "/views/registry.js") filePath = (await shellFixture("registry.js")) ?? filePath;
     if (!filePath.startsWith(ROOT)) {
       // Error paths carry the security headers too — a 403/404 is still a response.
       res.writeHead(403, { ...SECURITY_HEADERS, "content-type": "text/plain" }).end("Forbidden");
@@ -282,6 +282,11 @@ const server = createServer(async (req, res) => {
     let info = await stat(filePath).catch(() => null);
     if (info && info.isDirectory()) {
       filePath = join(filePath, "index.html");
+      info = await stat(filePath).catch(() => null);
+    }
+    // A view path. A path with an extension stays a 404: it is a missing file.
+    if (!info && !extname(urlPath)) {
+      filePath = (await shellFixture("index.html")) ?? join(ROOT, "index.html");
       info = await stat(filePath).catch(() => null);
     }
     if (!info) {

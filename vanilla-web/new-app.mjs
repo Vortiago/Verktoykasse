@@ -81,6 +81,8 @@ const indexHtml = `<!doctype html>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${appName}</title>
+  <!-- Where the app is mounted. Every relative URL below, and every view link, resolves from here. -->
+  <base href="/" />
   <link rel="stylesheet" href="./shell.css" />
   <link rel="modulepreload" href="./shell.js" />
   <link rel="modulepreload" href="./lib/templates.js" />
@@ -91,7 +93,7 @@ const indexHtml = `<!doctype html>
 <body>
   <header>
     <nav>
-      <a href="#/overview">Overview</a>
+      <a href="./overview">Overview</a>
     </nav>
     <button id="theme" type="button">auto</button>
   </header>

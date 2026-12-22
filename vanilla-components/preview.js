@@ -1,4 +1,4 @@
-// canonical source: vanilla-web/preview.js@2483c51 sha256:ef8a976d65394396a88a5a563a950fd0e36031486c8a398ba1c64e5cdc434706 - vendored copy, do not edit here
+// canonical source: vanilla-web/preview.js@9d90adc sha256:250f7a7151d3d0c58354fa624fb841c4a9cd3eb64def6f6a06d2d3d56364e1fb - vendored copy, do not edit here
 // @ts-check
 // Standalone component preview harness for the vanilla-web conventions
 // (see vanilla-web/reference/preview.md). Loaded by preview.html as its OWN page — it is
@@ -176,5 +176,9 @@ wireErrorBar();
 
 // ── Boot ──────────────────────────────────────────────────────────────────────
 buildRail();
+// A link in a component demo points at a view of some app, not at a page here.
+canvas.addEventListener("click", (e) => {
+  if (/** @type {Element} */ (e.target).closest("a[href]")) e.preventDefault();
+});
 window.addEventListener("hashchange", () => show(titleFromHash()));
 show(titleFromHash());

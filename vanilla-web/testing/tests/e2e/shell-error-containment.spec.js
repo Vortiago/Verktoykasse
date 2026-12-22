@@ -7,15 +7,14 @@
 // REAL canon shell.js, running against test views served by serve.mjs's
 // TEST-only /views/registry.js route (see serve.mjs).
 import { test, expect } from "@playwright/test";
-import { FIXTURE } from "../../lib/harness.js";
 
 test("a throwing mount() renders a fallback, other views keep working, and the failed link retries", async ({ page }) => {
-  await page.goto(`${FIXTURE}#/broken`);
+  await page.goto("/broken");
 
   const fallback = page.getByTestId("viewError");
   await expect(fallback).toBeVisible();
   await expect(fallback).toContainText("This view failed to load.");
-  await expect(page.getByTestId("retryLink")).toHaveAttribute("href", "#/broken");
+  await expect(page.getByTestId("retryLink")).toHaveAttribute("href", /\/broken$/);
 
   // The rest of the app is NOT bricked — a different view mounts fine.
   await page.getByRole("link", { name: "Home" }).click();
@@ -31,7 +30,7 @@ test("a throwing mount() renders a fallback, other views keep working, and the f
 });
 
 test("the fallback (and a successful mount) move focus to the stage", async ({ page }) => {
-  await page.goto(`${FIXTURE}#/broken`);
+  await page.goto("/broken");
   await expect(page.getByTestId("viewError")).toBeVisible();
 
   const stageFocused = await page.evaluate(() => document.activeElement === document.getElementById("stage"));
