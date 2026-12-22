@@ -23,11 +23,10 @@
     padding: var(--space-m);
   }
 
-  /* collapsed: the body is hidden (native [hidden]); drop the head's bottom
-     border so it doesn't sit above an empty gap. */
-  :scope[data-collapsed="true"] .panel-head {
-    border-bottom-color: transparent;
-  }
+  /* Collapsible: the root is a <details> and the head is its <summary>. */
+  summary.panel-head { cursor: pointer; }
+  summary.panel-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  :scope:is(details:not([open])) > .panel-head { border-bottom-color: transparent; }
 
   /* fill: stretch inside a flex column and let the body own the scroll —
      for console-style layouts (Slipestein's Live view). */
@@ -36,6 +35,13 @@
     flex-direction: column;
     min-height: 0;
     flex: 1 1 auto;
+  }
+  /* A <details> keeps its body in this box, so the box passes the height on. */
+  :scope.is-fill::details-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
   }
   :scope.is-fill .panel-body {
     flex: 1 1 auto;

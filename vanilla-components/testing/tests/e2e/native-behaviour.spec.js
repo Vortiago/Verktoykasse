@@ -1,6 +1,6 @@
 // The behaviour the components take from the platform rather than from their own JS:
-// implicit anchors, focusgroup arrow keys, <progress> and <button> semantics, and the
-// stylesheet wait in lib/component.js. Each needs a real browser to prove.
+// implicit anchors, focusgroup arrow keys, the styled <select>, <details>, <progress>,
+// checkbox and <button> semantics, and the stylesheet wait in lib/component.js. Each needs a real browser to prove.
 // Where an engine lacks a feature, the test asserts the fallback compat.md promises.
 import { test, expect } from "@playwright/test";
 
@@ -167,4 +167,90 @@ test("a component is styled by the time create resolves", async ({ page }) => {
     return getComputedStyle(el).display;
   });
   expect(display, "side-nav.css sets flex, the UA default is block").toBe("flex");
+});
+
+/** Append a button outside `target` that sends it `--toggle`.
+ * @param {import("@playwright/test").Page} page @param {string} target - a selector */
+const addToggle = (page, target) => page.evaluate((selector) => {
+  const el = /** @type {HTMLElement} */ (document.querySelector(selector));
+  el.id = "commanded";
+  const btn = document.createElement("button");
+  btn.textContent = "outside toggle";
+  btn.setAttribute("command", "--toggle");
+  btn.setAttribute("commandfor", el.id);
+  document.getElementById("host")?.append(btn);
+}, target);
+
+test("a select field takes a choice from its picker, and closes", async ({ page }) => {
+  await page.evaluate(async () => {
+    const { createField } = await import("/components/field/field.js");
+    const { el } = await createField({
+      label: "Backend", type: "select", value: "whisper",
+      options: [{ value: "whisper", label: "Whisper" }, { value: "auto", label: "Auto" }],
+      onInput: (value) => { document.title = value; },
+    }, new AbortController().signal);
+    document.getElementById("host")?.append(el);
+  });
+  const select = page.getByRole("combobox", { name: "Backend" });
+  if (await page.evaluate(() => CSS.supports("appearance", "base-select"))) {
+    await select.click();
+    const auto = page.getByRole("option", { name: "Auto" });
+    await expect(auto).toBeVisible();
+    await auto.click();
+    await expect(auto, "the <label> around the field does not open it again").toBeHidden();
+  } else {
+    await select.selectOption("auto"); // an OS picker, which no test can click
+  }
+  await expect(select).toHaveValue("auto");
+  await expect(page).toHaveTitle("auto");
+});
+
+test("a collapsible panel is a disclosure that its head and a command both drive", async ({ page }) => {
+  await page.evaluate(async () => {
+    const { createPanel } = await import("/components/panel/panel.js");
+    const { el, setCollapsed } = await createPanel({ head: "Notes", body: "the body", collapsed: true });
+    document.getElementById("host")?.append(el);
+    Object.assign(window, { __setCollapsed: setCollapsed });
+  });
+  await addToggle(page, "#host .panel");
+  const body = page.locator("#host").getByTestId("body");
+  await expect(body).toBeHidden();
+  await page.locator("#host").getByTestId("head").focus();
+  await page.keyboard.press("Enter");
+  await expect(body, "Enter on the head").toBeVisible();
+  await page.getByRole("button", { name: "outside toggle" }).click();
+  await expect(body, "--toggle").toBeHidden();
+  await page.evaluate(() => (/** @type {any} */ (window)).__setCollapsed(false));
+  await expect(body, "setCollapsed(false)").toBeVisible();
+});
+
+test("a filling collapsible panel still scrolls its own body", async ({ page }) => {
+  const box = await page.evaluate(async () => {
+    const { createPanel } = await import("/components/panel/panel.js");
+    const tall = document.createElement("div");
+    tall.style.height = "900px";
+    const { el, bodyEl } = await createPanel({ head: "Log", body: tall, fill: true, collapsed: false });
+    const host = /** @type {HTMLElement} */ (document.getElementById("host"));
+    Object.assign(host.style, { display: "flex", flexDirection: "column", height: "200px" });
+    host.append(el);
+    return { panel: el.offsetHeight, client: bodyEl.clientHeight, scroll: bodyEl.scrollHeight };
+  });
+  expect(box.panel, "the panel fills its column").toBe(200);
+  expect(box.client).toBeLessThan(200);
+  expect(box.scroll).toBeGreaterThan(900);
+});
+
+test("a checklist row exposes its state, and reports a toggle", async ({ page }) => {
+  await page.evaluate(async () => {
+    const { createChecklistRow } = await import("/components/checklist-row/checklist-row.js");
+    const { el } = await createChecklistRow({ text: "Ship the PR", onToggle: (done) => { document.title = `done: ${done}`; } });
+    document.getElementById("host")?.append(el);
+  });
+  await addToggle(page, "#host .checklist-row");
+  const box = page.getByRole("checkbox", { name: "Ship the PR" });
+  await expect(box).not.toBeChecked();
+  await expect(box, "read-only: a click on the row changes nothing").toBeDisabled();
+  await page.getByRole("button", { name: "outside toggle" }).click();
+  await expect(box).toBeChecked();
+  await expect(page).toHaveTitle("done: true");
 });
