@@ -37,12 +37,6 @@ const stage = /** @type {HTMLElement} */ (document.getElementById("stage"));
 /** @typedef {{ id: string, mount(container: HTMLElement, data: unknown, helpers: Helpers): void | Promise<void>, unmount(): void }} View */
 /** @typedef {{ loadCSS: typeof loadCSS, every: typeof every, signal: AbortSignal }} Helpers */
 
-/** The fields the router reads. TypeScript 5's lib.dom has no Navigation API.
- * @typedef {{ canIntercept: boolean, hashChange: boolean, downloadRequest: string | null,
- *   formData: FormData | null, navigationType: "push" | "replace" | "reload" | "traverse",
- *   destination: { url: string },
- *   intercept(options: { handler: () => Promise<void>, focusReset: "manual" }): void }} NavigateEventLike */
-
 /** @type {View | null} */ let currentView = null;
 /** @type {AbortController | null} */ let currentController = null;
 // The view the URL asks for. A swap that is no longer the target does nothing, so
@@ -170,7 +164,7 @@ function syncNav(id) {
 
 /** Turn a navigation to a view into a swap. The browser keeps the rest: a file,
  * a download, a form post, a reload, a jump to a fragment.
- * @param {NavigateEventLike} event */
+ * @param {NavigateEvent} event */
 function onNavigate(event) {
   if (!event.canIntercept || event.hashChange || event.formData) return;
   if (event.downloadRequest !== null || event.navigationType === "reload") return;
@@ -193,5 +187,5 @@ if (location.hash.startsWith("#/")) history.replaceState(null, "", viewUrl(locat
 
 // Without the Navigation API every link is a normal page load, which the host
 // answers with index.html, so the app still works.
-/** @type {any} */ (window).navigation?.addEventListener("navigate", onNavigate);
+window.navigation?.addEventListener("navigate", onNavigate);
 switchView(viewIdFrom(location) ?? views[0].id);

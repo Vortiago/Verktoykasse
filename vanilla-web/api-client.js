@@ -7,14 +7,6 @@
 //   const me = await get("/auth/me");              // throws ApiError on !ok
 //   await post("/races", { fylkeId });             // body is JSON.stringify'd
 //   get("/x", { signal });                          // pass the view's mount signal
-//
-// Changelog (#48): a caller signal used to REPLACE the timeout signal
-// (`options?.signal ?? AbortSignal.timeout(...)`), so every view-scoped request
-// — i.e. every request made per convention, since views always pass their mount
-// signal — silently had NO timeout at all; a hung upstream held the request open
-// until unmount. Fixed by composing both via `AbortSignal.any()` (Chromium 116+):
-// either one aborting wins, and `AbortSignal.any` propagates the winning signal's
-// abort reason, so the TimeoutError-vs-caller-abort distinction below still works.
 
 const BASE = "/api"; // change per app
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -36,16 +28,15 @@ export class ApiError extends Error {
  * @returns {Promise<T>}
  */
 export async function request(path, options) {
+  const timeout = AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
   /** @type {Response} */
   let res;
   try {
     res = await fetch(`${BASE}${path}`, {
       ...options,
-      // Compose, don't choose: a caller signal (a view's mount signal, per
-      // convention) no longer disables the timeout — either can abort.
-      signal: options?.signal
-        ? AbortSignal.any([options.signal, AbortSignal.timeout(DEFAULT_TIMEOUT_MS)])
-        : AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+      // Both, because every view passes its mount signal: on its own that signal
+      // would leave a hung request open until unmount (#48).
+      signal: options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
       headers: { "Content-Type": "application/json", ...options?.headers },
     });
   } catch (err) {

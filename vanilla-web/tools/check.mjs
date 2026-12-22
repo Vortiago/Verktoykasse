@@ -59,7 +59,7 @@ const tsc = (() => {
     return { cmd: process.execPath, args: [join(dirname(lib), "..", "bin", "tsc")] };
   } catch {
     const via = cliFor("npx");
-    return { cmd: via.cmd, args: [...via.args, "--yes", "--package", "typescript@5", "tsc"] };
+    return { cmd: via.cmd, args: [...via.args, "--yes", "--package", "typescript@6", "tsc"] };
   }
 })();
 halves.push({ name: "tsc --noEmit", cmd: tsc.cmd, args: [...tsc.args, "--noEmit", "-p", ROOT] });

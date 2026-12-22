@@ -4,7 +4,7 @@
 // listener: the ✕ commandForElement's straight at `el`, and the root's ONE
 // `command` listener runs `dismiss()` for either that internal ✕ or any
 // caller-authored button that `commandfor`s this alert's (caller-assigned) id.
-import { tpl, pick } from "../../lib/templates.js";
+import { tpl, pick, fill } from "../../lib/templates.js";
 import { defineComponent } from "../../lib/component.js";
 import { applyTone } from "../../lib/tone.js";
 
@@ -21,11 +21,7 @@ function buildAlert({ tone = null, title = null, message, dismissible = false, o
   // bad is assertive (an error the user must see); everything else is polite.
   el.setAttribute("role", tone === "bad" ? "alert" : "status");
 
-  if (title != null) {
-    const titleEl = pick(el, "title");
-    titleEl.hidden = false;
-    titleEl.textContent = title;
-  }
+  fill(pick(el, "title"), title);
   const msgEl = pick(el, "message");
   msgEl.textContent = message;
 
@@ -34,7 +30,7 @@ function buildAlert({ tone = null, title = null, message, dismissible = false, o
   // The close button lives in the template for the dismissible case; when not
   // dismissible, remove it entirely so its "×" glyph doesn't leak into the
   // alert's textContent (which would trip a consumer's exact-text assertions).
-  const closeBtn = /** @type {HTMLButtonElement & { commandForElement?: Element | null }} */ (pick(el, "close"));
+  const closeBtn = /** @type {HTMLButtonElement} */ (pick(el, "close"));
   if (dismissible) {
     closeBtn.hidden = false;
     // Declarative face: a custom Invoker Command instead of a click listener.
@@ -46,8 +42,7 @@ function buildAlert({ tone = null, title = null, message, dismissible = false, o
     closeBtn.commandForElement = el;
     closeBtn.setAttribute("command", "--dismiss");
     el.addEventListener("command", (e) => {
-      const evt = /** @type {Event & { command: string }} */ (e);
-      if (evt.command === "--dismiss") { dismiss(); onDismiss?.(); }
+      if (/** @type {CommandEvent} */ (e).command === "--dismiss") { dismiss(); onDismiss?.(); }
     }, { signal });
   } else {
     closeBtn.remove();

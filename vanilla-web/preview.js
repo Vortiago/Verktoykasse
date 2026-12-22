@@ -52,7 +52,7 @@ function buildRail() {
 /** @param {string} title */
 function syncRail(title) {
   for (const a of rail.querySelectorAll("a")) {
-    a.toggleAttribute("aria-current", a.getAttribute("href") === `#/${title}`);
+    a.ariaCurrent = a.getAttribute("href") === `#/${title}` ? "page" : null;
   }
 }
 

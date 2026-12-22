@@ -6,3 +6,5 @@ export const Titled = () => <Panel head={"Sessions"} body={"12 active · 3 recor
 export const Headless = () => <Panel body={"A bare panel — just a body, no header."} />;
 
 export const Fill = () => <Panel head={"Console"} body={"fill:true stretches in a flex column and scrolls its body"} />;
+
+export const Collapsible = () => <Panel head={"Notes"} body={"The head is the toggle: a native <summary>."} collapsed={false} />;

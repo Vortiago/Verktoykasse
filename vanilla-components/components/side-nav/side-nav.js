@@ -3,7 +3,7 @@
 // component. The `journey` group variant numbers its items and joins them with a
 // connecting line. Routing convention: items render <a href="./<id>">; the app
 // owns its routing and calls setCurrent(id) to mark the active item.
-import { tpl, pick } from "../../lib/templates.js";
+import { tpl, pick, fill } from "../../lib/templates.js";
 import { defineComponent } from "../../lib/component.js";
 import { warmChip, createChipSync } from "../chip/chip.js";
 
@@ -31,11 +31,7 @@ function buildSideNav({ groups, current = null, onSelect } = /** @type {any} */ 
     const journey = group.variant === "journey";
     const itemsHost = pick(g, "items");
     if (journey) itemsHost.classList.add("is-journey");
-    if (group.label != null) {
-      const labelEl = pick(g, "label");
-      labelEl.hidden = false;
-      labelEl.textContent = group.label;
-    }
+    fill(pick(g, "label"), group.label);
 
     for (const [i, item] of group.items.entries()) {
       const node = tpl("tpl-side-nav-item");
@@ -47,21 +43,13 @@ function buildSideNav({ groups, current = null, onSelect } = /** @type {any} */ 
       if (journey) {
         lead.classList.add("is-num");
         lead.textContent = item.done ? "✓" : String(i + 1);
-      } else if (item.icon != null) {
-        lead.textContent = item.icon;
       } else {
-        lead.hidden = true;
+        fill(lead, item.icon);
       }
 
       pick(node, "label").textContent = item.label;
 
-      const chipHost = pick(node, "chip");
-      if (item.chip) {
-        const chip = createChipSync({ text: item.chip.text, tone: item.chip.tone ?? null });
-        chipHost.append(chip.el);
-      } else {
-        chipHost.hidden = true;
-      }
+      fill(pick(node, "chip"), item.chip && createChipSync(item.chip).el);
 
       if (onSelect) a.addEventListener("click", () => onSelect(item.id), { signal });
       links.set(item.id, a);
@@ -70,13 +58,8 @@ function buildSideNav({ groups, current = null, onSelect } = /** @type {any} */ 
     el.append(g);
   }
 
-  // aria-current="page" marks the active item (matches app-bar). A real token,
-  // not the empty "" toggleAttribute would set; [aria-current] CSS still matches.
   const setCurrent = (/** @type {string} */ id) => {
-    for (const [lid, a] of links) {
-      if (lid === id) a.setAttribute("aria-current", "page");
-      else a.removeAttribute("aria-current");
-    }
+    for (const [lid, a] of links) a.ariaCurrent = lid === id ? "page" : null;
   };
   if (current != null) setCurrent(current);
 

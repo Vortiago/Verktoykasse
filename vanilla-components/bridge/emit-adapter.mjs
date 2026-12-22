@@ -4,10 +4,9 @@
 //
 // design-sync is React-only: it esbuild-bundles a package's dist entry into
 // window.<global>. So we present the vanilla library AS a React package: each
-// dist module is the real vanilla factory (verbatim — its two lib/ imports
-// swapped for bridge editions: tpl/pick/slot, and a defineComponent whose warm
-// injects the pre-inlined <template>; loadCSS no-op, CSS ships via styles.css)
-// wrapped in a thin React shim.
+// dist module is the real vanilla factory (verbatim — its lib/component.js import
+// swapped for a bridge edition whose warm injects the pre-inlined <template>; CSS
+// ships via styles.css) wrapped in a thin React shim.
 //
 // The component list is DISCOVERED by walking components/ (no central table):
 // each component carries a <name>.bridge.mjs with its narrowed Props + optional
@@ -26,24 +25,23 @@ const ROOT = dirname(HERE); // vanilla-components/
 const ADAPTER = join(HERE, "ds-adapter");
 
 // Shared lib modules that are dependency-free + browser-safe, so their bridge
-// edition is the file copied VERBATIM into dist (unlike templates/component, which
-// have hand-written bridge editions). A component importing `../../lib/<x>.js` for
+// edition is the file copied VERBATIM into dist (unlike component.js, which has a
+// hand-written bridge edition). A component importing `../../lib/<x>.js` for
 // `<x>` here gets its import rewritten to `./_bridge-<x>.js`. Register a new
 // bridge-safe helper by adding its bare name to this list — nothing else.
-const BRIDGE_SAFE_LIBS = ["tone"];
+const BRIDGE_SAFE_LIBS = ["templates", "tone"];
 // discovery (walk components/, require a bridge sidecar, skip-filter) is shared
 // with gen-previews.mjs so the two generators can't disagree on the synced set.
 const COMPONENTS = await discoverComponents(ROOT);
 
-/** Transform a real factory module into a self-contained dist module: swap the two
- *  lib imports for bridge editions (tpl/pick/slot + defineComponent), register the
+/** Transform a real factory module into a self-contained dist module: swap the
+ *  lib/component.js import for its bridge edition, register the
  *  inlined <template> (no fetch; CSS ships via styles.css), keep the factory verbatim.
  *  The loaders now live inside defineComponent, so there are no per-factory
- *  loadTemplates/loadCSS calls to strip — only the two imports are swapped.
+ *  loadTemplates/loadCSS calls to strip — only the import is swapped.
  *  @param {string} name @param {string} factorySrc @param {string} html */
 function neutralize(name, factorySrc, html) {
   let js = factorySrc
-    .replace(/^import\s*\{[^}]*\}\s*from\s*["']\.\.\/\.\.\/lib\/templates\.js["'];?\s*$/m, "")
     .replace(/^import\s*\{[^}]*\}\s*from\s*["']\.\.\/\.\.\/lib\/component\.js["'];?\s*$/m, "")
     // inter-component imports (e.g. side-nav -> chip): the adapter dist is flat,
     // so "../chip/chip.js" becomes "./chip.js".
@@ -52,9 +50,9 @@ function neutralize(name, factorySrc, html) {
   // the verbatim dist edition; any OTHER ../../lib/<x>.js is left to trip the
   // guard below (a new helper must be registered in BRIDGE_SAFE_LIBS first).
   for (const lib of BRIDGE_SAFE_LIBS) js = js.replaceAll(`../../lib/${lib}.js`, `./_bridge-${lib}.js`);
-  // Guard: both lib imports must be gone — a survivor would pull the real fetch/DOM
-  // loaders into the design-sync runtime. Fail loud at build time, not at render.
-  if (/from\s*["']\.\.\/\.\.\/lib\/(templates|component)\.js["']/.test(js)) {
+  // Guard: the real defineComponent fetches, so its import must be gone. Fail loud
+  // at build time, not at render.
+  if (/from\s*["']\.\.\/\.\.\/lib\/component\.js["']/.test(js)) {
     throw new Error(`neutralize(${name}): a ../../lib import survived — the import shape changed (e.g. multi-line); update the strip in emit-adapter.mjs`);
   }
   // Same fail-loud principle for inter-component imports: only ../<x>/<x>.js
@@ -63,11 +61,10 @@ function neutralize(name, factorySrc, html) {
   if (/from\s*["']\.\.\//.test(js)) {
     throw new Error(`neutralize(${name}): an unflattened "../" import survived — a sibling import the rewrite doesn't model (only ../<name>/<name>.js is flattened); update emit-adapter.mjs`);
   }
-  return `// Adapter module for "${name}" — the real vanilla factory; the lib imports are
-// swapped for bridge editions and the <template> is pre-inlined + registered
+  return `// Adapter module for "${name}" — the real vanilla factory; lib/component.js is
+// swapped for its bridge edition and the <template> is pre-inlined + registered
 // (no fetch; CSS ships via styles.css). The factory body is verbatim.
 import React from "react";
-import { tpl, pick, slot } from "./_bridge-templates.js";
 import { defineComponent, __registerTemplate } from "./_bridge-defineComponent.js";
 
 __registerTemplate(${JSON.stringify(name)}, ${JSON.stringify(html)});
@@ -181,28 +178,6 @@ for (const c of COMPONENTS) {
   }
 }
 
-// ---- _bridge-templates.js: tpl/pick/slot real; loaders unused (kept for API parity) ----
-const bridgeTemplates = `// Bridge edition of templates.js: real tpl/pick/slot; no loaders (templates are
-// pre-registered per-module, CSS ships via styles.css).
-export const tpl = (id) => {
-  const t = document.getElementById(id);
-  if (!t) throw new Error("template not loaded: " + id);
-  return t.content.cloneNode(true);
-};
-export const pick = (frag, n) => {
-  const el = frag.querySelector('[data-slot="' + n + '"]');
-  if (!el) throw new Error('slot not found: ' + n);
-  return el;
-};
-export const slot = (frag, slots) => {
-  for (const [k, v] of Object.entries(slots)) {
-    if (v == null) continue;
-    for (const el of frag.querySelectorAll('[data-slot="' + k + '"]')) el.textContent = String(v);
-  }
-  return frag;
-};
-`;
-
 // ---- _bridge-defineComponent.js: warm injects a pre-inlined <template> (no
 //      fetch); CSS ships via styles.css. Same { warm, sync, create } contract. ----
 const bridgeDefineComponent = `// Bridge edition of lib/component.js: warm injects a pre-registered <template>
@@ -240,7 +215,6 @@ await rm(join(ADAPTER, "css"), { recursive: true, force: true });
 await mkdir(join(ADAPTER, "dist"), { recursive: true });
 await mkdir(join(ADAPTER, "css"), { recursive: true });
 
-await writeFile(join(ADAPTER, "dist", "_bridge-templates.js"), bridgeTemplates);
 await writeFile(join(ADAPTER, "dist", "_bridge-defineComponent.js"), bridgeDefineComponent);
 // Bridge-safe libs ship verbatim — components importing them get their path
 // rewritten to ./_bridge-<lib>.js by neutralize().

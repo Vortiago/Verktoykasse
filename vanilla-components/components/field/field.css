@@ -30,6 +30,26 @@
     border-radius: var(--r);
     color: var(--text);
   }
+  /* A native select in the house style. The keyboard, type-ahead and the top layer
+     stay the browser's, and Firefox shows its own plain select (compat.md). */
+  select.field-input { appearance: base-select; align-items: center; cursor: pointer; }
+  select.field-input::picker-icon { color: var(--text-dim); }
+  select.field-input::picker(select) {
+    appearance: base-select;
+    margin-block: 4px;
+    padding: var(--space-xs);
+    background: var(--bg-elev);
+    color: var(--text);
+    border: 1px solid var(--hairline);
+    border-radius: var(--r);
+    box-shadow: var(--shadow-2);
+  }
+  @supports (appearance: base-select) {
+    option { padding: 6px 10px; border-radius: max(0px, calc(var(--r) - 1px)); }
+    option:is(:hover, :focus-visible) { background: var(--bg-elev-2); }
+    option:checked { font-weight: 600; }
+    option::checkmark { color: var(--accent); }
+  }
   .field-input:focus { outline: none; border-color: var(--accent); }
   /* native constraint validation — only after the user has interacted */
   .field-input:user-invalid { border-color: var(--bad); }

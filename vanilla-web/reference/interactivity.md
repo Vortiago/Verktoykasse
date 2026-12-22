@@ -185,8 +185,8 @@ No DIY absolutely-positioned overlay divs with open/close state in JS:
   markup (icons, two-line options) straight in the `<option>`s, and mirror the
   chosen one with `<selectedcontent>`. Keyboard nav, type-ahead, ARIA, top-layer
   positioning and light-dismiss stay native — the whole custom-combobox JS
-  disappears. Chrome/Edge ≥135; degrades to a plain native select where
-  unsupported.
+  disappears. Chrome/Edge ≥135 and Safari ≥27. Firefox shows a plain native
+  select.
 
 - **Buttons that open/close an overlay**: the Invoker Commands API — `command` +
   `commandfor` on a `<button>` — drives an overlay declaratively with zero JS,
@@ -204,17 +204,20 @@ No DIY absolutely-positioned overlay divs with open/close state in JS:
 
   Values: `show-modal` / `close` / `request-close` for dialogs (`request-close`
   fires a cancelable `cancel`, mirroring ESC); `toggle-popover` / `show-popover` /
-  `hide-popover` for popovers. The invoker must be a real `<button>`. Chrome/Edge
-  only: `command`/`commandfor` ≥135, `request-close` ≥139, `closedby` ≥134 — past
-  our targets, not yet Safari-stable. The same `command`/`commandfor` mechanism
+  `hide-popover` for popovers. The invoker must be a real `<button>`. All
+  three engines ship these, see `reference/compat.md`. The same `command`/`commandfor` mechanism
   also drives non-overlay app actions → see **Actions** below.
 
 - **Accordions / disclosure**: `<details>`; a shared `name` attribute makes a
   group exclusive-open. No accordion JS.
-- Anchor a dropdown to its trigger with CSS anchor positioning (`anchor-name` /
-  `position-area`) — but it's not in Firefox/Safari stable yet, so for menus that
-  must work everywhere, position on the `beforetoggle` event in JS instead
-  (`anchorPopover`, see `reference/modules.md`).
+- Anchor a dropdown to its trigger with CSS anchor positioning: `position-anchor:
+  auto` and `position-area` on the popover. `popovertarget`, `commandfor` and
+  `showPopover({ source: trigger })` each make the trigger the implicit anchor, so
+  no `anchor-name` is needed. A named anchor lives on the trigger's style, and a
+  second overlay on the same trigger overwrites it.
+- Give a composite widget its arrow keys with `focusgroup` beside its role, such as
+  `<div role="menu" focusgroup="menu">`, not with a keydown handler. The group is
+  then one tab stop. Chrome/Edge ≥150, and elsewhere each item stays a tab stop.
 - Open/close animation is pure CSS: `@starting-style` for the entry state,
   `transition-behavior: allow-discrete` so `display` can transition — no JS
   animation hooks.
