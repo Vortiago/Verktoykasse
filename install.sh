@@ -9,11 +9,12 @@
 # Usage:
 #   ./install.sh [skill...]                     install (all, or the named) for Claude
 #   ./install.sh --target opencode [skill...]   install for OpenCode (plain symlink, no hooks)
+#   ./install.sh --target codex [skill...]      install for Codex (plain symlink, no hooks)
 #
-# Targets: claude (default) | opencode.
-# A skill's own <skill>/install.sh (hooks / extra setup) is Claude-specific, so it is
-# sourced ONLY for the claude target. Every other target gets a plain symlink of the
-# dir, except a rules dir, which has no skill dir to link (see is_rules_dir).
+# Targets: claude (default) | opencode | codex.
+# A <skill>/install.sh holds Claude-specific setup, so only the claude target
+# sources it. Every other target gets a plain symlink of the dir, and a rules dir
+# goes where that CLI loads instructions from (see install_rules).
 set -euo pipefail
 
 HERE=$(dirname "$(readlink -f "$0")")
@@ -24,9 +25,10 @@ target_dir() { # $1 = target name. Prints its skills dir, empty if unknown
   case $1 in
     claude)   echo "$HOME/.claude/skills" ;;
     opencode) echo "$HOME/.config/opencode/skills" ;;
+    codex)    echo "$HOME/.agents/skills" ;;
   esac
 }
-KNOWN_TARGETS="claude opencode"
+KNOWN_TARGETS="claude opencode codex"
 TARGET=claude
 
 link() { # $1 = repo path (a dir or a file), $2 = live path
@@ -57,8 +59,24 @@ link() { # $1 = repo path (a dir or a file), $2 = live path
   fi
 }
 
-is_rules_dir() { # $1 = dir. A rules dir wires Claude-only files: an install.sh, no SKILL.md
+is_rules_dir() { # $1 = dir. A rules dir holds *-rules.md and an install.sh, no SKILL.md
   [[ -f "$1/install.sh" && ! -f "$1/SKILL.md" ]]
+}
+
+install_rules() { # $1 = rules dir name. For a target other than claude
+  local rules
+  for rules in "$HERE/$1"/*-rules.md; do
+    case $TARGET in
+      opencode)
+        link "$rules" "$HOME/.config/opencode/rules/${rules##*/}"
+        # shellcheck disable=SC2088  # OpenCode expands the ~ itself.
+        python3 "$HERE/install_settings.py" opencode-rules "$HOME/.config/opencode" \
+          '~/.config/opencode/rules/*.md' ;;
+      codex)
+        python3 "$HERE/install_settings.py" codex-block "${CODEX_HOME:-$HOME/.codex}" \
+          "$1" "$rules" ;;
+    esac
+  done
 }
 
 install_skill() { # $1 = skill name. Installed for the current $TARGET
@@ -67,12 +85,9 @@ install_skill() { # $1 = skill name. Installed for the current $TARGET
   # dir is invoked as `/expand-statusline`.
   local name=$1
   [[ -d "$HERE/$name" ]] || { echo "error: no skill '$name' in $HERE" >&2; return 1; }
-  # Returns 0: the caller loop runs under `set -e`.
   if [[ $TARGET != claude ]] && is_rules_dir "$HERE/$name"; then
-    echo "skip    $name (claude-only, not a skill)"
-    return 0
-  fi
-  if [[ $TARGET == claude && -f "$HERE/$name/install.sh" ]]; then
+    install_rules "$name"
+  elif [[ $TARGET == claude && -f "$HERE/$name/install.sh" ]]; then
     # Claude-specific hooks / extra setup, only for the claude target.
     # shellcheck source=/dev/null
     source "$HERE/$name/install.sh"

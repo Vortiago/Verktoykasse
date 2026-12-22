@@ -100,8 +100,8 @@ A directory is a skill when it holds a `SKILL.md`.
   source of the rules, symlinked to `~/.claude/rules/`, where it loads in every
   session, in any project. It governs four surfaces: a markdown file, a plan
   file, a commit or PR body, and Claude's own replies. It carries no `paths:`
-  frontmatter, because only a Read arms a path-scoped rule and writing prose
-  does not read prose first, so the scoped form never reached a working session
+  frontmatter, because a shell edit does not load a path-scoped rule and a reply
+  or a commit body matches no path
   ([ADR 0003](docs/adr/0003-ste-rules-adopt-a-subset.md)).
   [`ste-review.md`](simplified-technical-english/ste-review.md) is a subagent that
   reviews on demand (`@ste-review`), covering markdown, **code comments and
@@ -112,13 +112,20 @@ A directory is a skill when it holds a `SKILL.md`.
   [ADR 0003](docs/adr/0003-ste-rules-adopt-a-subset.md).
 
 - **[clean-code](clean-code/clean-code-rules.md)**: writing rules for code, based
-  on Clean Code. Guidance, not enforcement, and not a skill: one file, symlinked
-  to `~/.claude/rules/`, where it loads in every session. It leads with the five
+  on Clean Code. Guidance, not enforcement, and not a skill: one file that loads in
+  every Claude Code, OpenCode and Codex session it is installed for. It leads with the five
   questions a comment answers, each with an example. A comment is short prose of
   at most four lines. The agent fixes a problem it finds on the way, in the same
   change, and leaves the code cleaner than it found it. The file also covers
   names, how work splits across files and folders, the shape of a function, dead
-  code, errors and tests. Every rule names an action to take. The rules it does
+  code, errors and tests. It ends with a check the agent runs on its own diff
+  before it reports. In Claude Code a hook,
+  [`review/`](clean-code/review/hook.py), starts a separate Claude in the
+  background when a turn has added ten lines of code. It reviews that code
+  against the rules, and wakes the main agent only when there is something to
+  fix. Each review is one Sonnet call. Set
+  `CLEAN_CODE_REVIEW_MODEL` under `env` in `~/.claude/settings.json` to use
+  another model. Every rule names an action to take. The rules it does
   not adopt from the book, and why, live in
   [ADR 0004](docs/adr/0004-clean-code-rules-adopt-a-subset.md).
 
@@ -149,10 +156,18 @@ no arguments it also installs the two rules directories,
 `simplified-technical-english` and `clean-code`, whose files go to
 `~/.claude/rules/` and `~/.claude/agents/` instead.
 
-`--target opencode` installs into `~/.config/opencode/skills` instead, as plain
-symlinks with no hook wiring. A *rules directory* (an `install.sh` and no
-`SKILL.md`) is skipped there: it wires Claude-only files, so it has no skill
-directory to link.
+`--target opencode` and `--target codex` install the skills as plain symlinks
+with no hook wiring. The two rules directories go where each CLI loads its
+instructions from ([ADR 0009](docs/adr/0009-rules-reach-opencode-and-codex.md)):
+
+| Target | Skills | Rules |
+| --- | --- | --- |
+| `claude` | `~/.claude/skills` | symlinks in `~/.claude/rules` |
+| `opencode` | `~/.config/opencode/skills` | symlinks in `~/.config/opencode/rules`, named by `instructions` in `opencode.json` |
+| `codex` | `~/.agents/skills` | a marked copy in `~/.codex/AGENTS.md` |
+
+Codex holds a copy, so run `./install.sh --target codex` again after a change to
+a rules file. `./install.test.sh` tests both targets.
 
 A rules file reaches a session as a symlink under `~/.claude/rules/`. Cowork
 desktop sessions skip a symlinked rules file that points outside the working
@@ -174,6 +189,9 @@ same arguments. Put this in the environment's setup script:
 curl -fsSL https://raw.githubusercontent.com/Vortiago/Verktoykasse/main/bootstrap.sh \
   | bash -s -- clean-code simplified-technical-english
 ```
+
+A web session has only what its setup script installed. Without this line, no rule
+and no hook reaches Claude there.
 
 Name what to install. Any skill name works too. Set `VERKTOYKASSE_REF` to a
 branch, tag or full commit SHA to pin a version, and `VERKTOYKASSE_DIR` to move

@@ -50,14 +50,48 @@ interface. At about 300 lines, a file is named to see whether it holds one thing
 or two. `vanilla-components/components/` and `matrix/lib/terminal/` are the
 examples.
 
-**The file carries no `paths:` frontmatter and loads at session start.** Only a
-Read arms a path-scoped rule. The write and edit tools arm nothing, so writing
-code never loaded the file, and it reached five working sessions across 2851
-transcripts. An unscoped file loads in the launch-time memory block instead,
+**The file carries no `paths:` frontmatter and loads at session start.** When
+this was decided, only a Read armed a path-scoped rule, and the file reached five
+working sessions across 2851 transcripts. The Write and Edit tools arm one now,
+and a shell edit such as `sed -i` still does not. OpenCode and Codex have no path
+scope. An unscoped file loads in the launch-time memory block instead,
 under "IMPORTANT: These instructions OVERRIDE any default behavior", is re-sent
 after every compaction, and is visible to `/code-review`. The cost is about 2000
 tokens per session and per subagent spawn, cached. ADR 0003 records the same
 decision for the STE file.
+
+**The file ends with a check on the agent's own diff.** The rules load at the
+start of a session, and the code is written long after. The check puts four
+questions an agent can answer from a diff at the moment it reports. Each asks
+which one fails, not whether all pass, because "does each comment earn its
+place?" invites a yes.
+
+**In Claude Code a separate agent reviews each turn's code in the background.** A
+turn runs from the user's message until the agent waits for the next one.
+`clean-code/review/` compares the code at both ends, and gives a turn that adds
+ten lines to a second Claude, with the rules and no tools. The rules alone did
+not hold: commit `efa1373`, written while they were in force, added 445 comment
+lines to 741 lines of code, and 21 of its comments ran past four lines.
+
+**The review protects the main agent's task.** An agent tends to drop its task
+for the newest message, so a clean review says nothing. A note quotes the request
+it belongs to and says to finish that first. A note that arrives during a newer
+request waits for the end of that turn. Each request gets one review, and the fix
+gets none, so there is no loop and no bypass to document. The main agent makes the
+fix, because two agents that edit one tree overwrite each other.
+
+**Without a signed-in `claude`, only the long comments are reported.** A cloud
+container has none. A script can measure a comment's length, and nothing else in
+the rules.
+
+**A comment is written after the code.** Five questions that a comment may
+answer read as five invitations to write one. The file now asks for the code
+first, and for a comment only where a new reader would stop.
+
+**This repo's `CLAUDE.md` imports both rules files.** A cloud session has no
+`~/.claude/rules/`, so it worked here without the rules. Claude Code loads a file
+once when the import and the user-level symlink reach the same path. From another
+worktree the paths differ and the rules load twice, which costs context only.
 
 **The file names no source and states no rejection.** It names neither the book,
 its author, this record, nor a third-party skill. An agent that meets a name, or
@@ -155,11 +189,16 @@ These are out of scope.
 - **An output style, or `~/.claude/CLAUDE.md` carrying the rules.** Rejected: the
   rules load in the memory block themselves, above `CLAUDE.md`. An output style
   also replaces the built-in coding instructions and does not reach subagents.
-- **A `clean-code-review` subagent.** Rejected: a reviewer built against rules
-  that under-teach amplifies the wrong thing. Note that `code-review` and
-  `/simplify` do not cover this gap, whatever their diff scope: one hunts
-  correctness, the other reuse and efficiency, and neither asks whether a comment
-  answers a question. Revisit once the current rules have run on real work.
+- **A Stop hook that blocks until the diff passes.** Rejected: most rules need
+  judgement, and a check that repeats needs an escape hatch.
+- **A Stop hook that asks the main agent to review itself.** Rejected: it costs an
+  extra step after every clean turn, pulls the agent off its task, and asks the
+  author to judge its own code.
+- **An `agent` hook on Stop.** Rejected: it runs on every stop, chat included, and
+  holds the turn open while it works. Claude Code calls it experimental.
+- **A `clean-code-review` subagent that the main agent starts.** Rejected: the main
+  agent has to remember to start it. `code-review` and `/simplify` do not cover
+  the gap: one hunts correctness, the other reuse and efficiency.
 - **A committed `.claude/settings.json`.** Rejected: no settings key enables,
   imports or requires a rules file, so such a file would claim an enforcement it
   cannot deliver. `./install.sh` is what makes the rules apply.

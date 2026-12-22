@@ -39,6 +39,12 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: vanilla-components
         run: ./sync-from-web.sh --check
+      - name: installer — what it writes for each CLI
+        if: ${{ !cancelled() }}
+        run: ./install.test.sh
+      - name: clean-code background review
+        if: ${{ !cancelled() }}
+        run: python3 clean-code/review/review_test.py
       - name: shell syntax (bash -n)
         if: ${{ !cancelled() }}
         # Discovered by glob, not a hardcoded list — a new .sh anywhere in the

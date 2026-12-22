@@ -20,3 +20,10 @@ See `docs/agents/triage-labels.md`.
 
 This repo is single-context. Read `CONTEXT.md` and `docs/adr/` at the repo
 root. See `docs/agents/domain.md`.
+
+## Writing rules
+
+Every session here follows both files, on a machine without the install too.
+
+@clean-code/clean-code-rules.md
+@simplified-technical-english/ste-rules.md
