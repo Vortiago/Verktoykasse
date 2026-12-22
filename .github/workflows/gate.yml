@@ -39,6 +39,9 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: vanilla-components
         run: ./sync-from-web.sh --check
+      - name: installer — OpenCode and Codex targets
+        if: ${{ !cancelled() }}
+        run: ./install.test.sh
       - name: shell syntax (bash -n)
         if: ${{ !cancelled() }}
         # Discovered by glob, not a hardcoded list — a new .sh anywhere in the

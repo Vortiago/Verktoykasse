@@ -16,10 +16,10 @@ applies. Design history is not a directive.
 
 ## Decision
 
-**The file carries no `paths:` frontmatter and loads at session start.** Only a
-Read arms a path-scoped rule. The write and edit tools arm nothing, so writing
-prose never loaded the file: across 2851 transcripts it reached zero working
-sessions. An unscoped file loads in the launch-time memory block instead, under
+**The file carries no `paths:` frontmatter and loads at session start.** When
+this was decided, only a Read armed a path-scoped rule, and across 2851
+transcripts the file reached zero working sessions. The Write and Edit tools arm
+one now, but a shell edit, a commit body and a reply still do not. An unscoped file loads in the launch-time memory block instead, under
 "IMPORTANT: These instructions OVERRIDE any default behavior", and is re-sent
 after every compaction. That block instructs Claude rather than describing a
 file, so the rules reach four surfaces: a markdown file, a plan file, a commit

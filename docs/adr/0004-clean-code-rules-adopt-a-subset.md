@@ -50,14 +50,20 @@ interface. At about 300 lines, a file is named to see whether it holds one thing
 or two. `vanilla-components/components/` and `matrix/lib/terminal/` are the
 examples.
 
-**The file carries no `paths:` frontmatter and loads at session start.** Only a
-Read arms a path-scoped rule. The write and edit tools arm nothing, so writing
-code never loaded the file, and it reached five working sessions across 2851
-transcripts. An unscoped file loads in the launch-time memory block instead,
+**The file carries no `paths:` frontmatter and loads at session start.** When
+this was decided, only a Read armed a path-scoped rule, and the file reached five
+working sessions across 2851 transcripts. The Write and Edit tools arm one now,
+and a shell edit such as `sed -i` still does not. OpenCode and Codex have no path
+scope. An unscoped file loads in the launch-time memory block instead,
 under "IMPORTANT: These instructions OVERRIDE any default behavior", is re-sent
 after every compaction, and is visible to `/code-review`. The cost is about 2000
 tokens per session and per subagent spawn, cached. ADR 0003 records the same
 decision for the STE file.
+
+**The file ends with a check on the agent's own diff.** The rules load at the
+start of a session, and the code is written long after. The check puts the four
+questions an agent can answer from a diff at the moment it reports. It is text,
+so it needs no hook and reaches every CLI. Its effect is not measured yet.
 
 **The file names no source and states no rejection.** It names neither the book,
 its author, this record, nor a third-party skill. An agent that meets a name, or

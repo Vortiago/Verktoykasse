@@ -3,6 +3,9 @@
 Apply these rules to every line of code you write or change, as you write it,
 and to code you paste or port in as much as to code you compose.
 
+When the code works, read your diff against them once more: see "Before you
+finish".
+
 Write code a reader understands: a name that says what, a function that does one
 thing, a file that holds one thing, and a comment for what the code cannot say.
 
@@ -185,3 +188,14 @@ file has no such check, so read for it.
 
 **Keep a test fast and independent.** It runs alone, in any order, with no
 shared state.
+
+## Before you finish
+
+**Read your whole diff once against these rules, and fix what you find.** Do it
+after the code works and before you report, on every task that changes code. Ask
+four questions of each changed file:
+
+1. Does each comment answer one of the five questions, in at most four lines?
+2. Does each name say what the thing means?
+3. Does each function do one job, at one level of abstraction?
+4. Does something call each function, import, parameter and flag?
