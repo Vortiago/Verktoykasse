@@ -42,9 +42,9 @@ jobs:
       - name: installer — what it writes for each CLI
         if: ${{ !cancelled() }}
         run: ./install.test.sh
-      - name: clean-code self-check hook
+      - name: clean-code background review
         if: ${{ !cancelled() }}
-        run: python3 clean-code/self_check_test.py
+        run: python3 clean-code/review/review_test.py
       - name: shell syntax (bash -n)
         if: ${{ !cancelled() }}
         # Discovered by glob, not a hardcoded list — a new .sh anywhere in the

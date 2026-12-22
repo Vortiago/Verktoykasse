@@ -30,8 +30,9 @@ home=$(new_home); settings=$home/.claude/settings.json; mkdir -p "$home/.claude"
 echo '{"model": "opus", "hooks": {"Stop": [{"hooks": [{"command": "mine"}]}]}}' >"$settings"
 install_into "$home" clean-code
 install_into "$home" clean-code
-check "claude: two installs register the self-check once for each event" \
-  count_is 2 clean-code-self-check.py "$settings"
+check "claude: two installs register the review once for each event" \
+  count_is 2 clean-code-review/hook.py "$settings"
+check "claude: only the review itself runs in the background" count_is 1 asyncRewake "$settings"
 check "claude: the user's own hook stays" count_is 1 '"mine"' "$settings"
 check "claude: the user's other settings stay" count_is 1 '"opus"' "$settings"
 

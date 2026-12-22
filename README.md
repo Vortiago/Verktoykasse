@@ -119,10 +119,13 @@ A directory is a skill when it holds a `SKILL.md`.
   change, and leaves the code cleaner than it found it. The file also covers
   names, how work splits across files and folders, the shape of a function, dead
   code, errors and tests. It ends with a check the agent runs on its own diff
-  before it reports. In Claude Code a Stop hook,
-  [`self_check.py`](clean-code/self_check.py), asks for that check once after a
-  turn that adds ten lines of code or a comment longer than four lines, and names
-  each long comment. Every rule names an action to take. The rules it does
+  before it reports. In Claude Code a hook,
+  [`review/`](clean-code/review/hook.py), starts a separate Claude in the
+  background when a turn has added ten lines of code. It reviews that code
+  against the rules, and wakes the main agent only when there is something to
+  fix. Each review is one Sonnet call. Set
+  `CLEAN_CODE_REVIEW_MODEL` under `env` in `~/.claude/settings.json` to use
+  another model. Every rule names an action to take. The rules it does
   not adopt from the book, and why, live in
   [ADR 0004](docs/adr/0004-clean-code-rules-adopt-a-subset.md).
 

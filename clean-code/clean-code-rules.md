@@ -19,8 +19,8 @@ dead code you find on the way, in this change.
 
 ## A comment that earns its place
 
-**Write the code first, with no comments.** Then read it as someone new to it, and
-add a comment only where that reader would stop and ask one of the questions
+**Write the code first, with no comments.** Then read it as someone new to it,
+and add a comment only where that reader would stop and ask one of the questions
 below. Most functions need none. A comment with no question here becomes a name
 or a shape.
 
@@ -49,9 +49,9 @@ or a shape.
 the full form of a verb, a comma or a colon where an em dash would go, British
 spelling, and the fact once.
 
-**Write a comment in at most four lines, a file header included.** Lasting reasoning that needs more
-room goes in a document beside the code. History and a one-time step go in the
-commit message or the pull request.
+**Write a comment in at most four lines, a file header included.** Lasting
+reasoning that needs more room goes in a document beside the code. History and a
+one-time step go in the commit message or the pull request.
 
 ## A comment the name or the shape replaces
 

@@ -8,6 +8,9 @@ import shutil
 import sys
 from pathlib import Path
 
+# Longer than the reviewer's own limit, so the hook can still report what it measured.
+BACKGROUND_TIMEOUT_SECONDS = 300
+
 
 def read_text(path):
     return path.read_text(encoding="utf-8") if path.exists() else ""
@@ -33,7 +36,7 @@ def write_json(path, data):
     write_with_backup(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
-def register_claude_hook(settings, event, command):
+def register_claude_hook(settings, event, command, **options):
     """For an event that takes no matcher."""
     settings = Path(settings)
     data = read_json(settings)
@@ -41,9 +44,14 @@ def register_claude_hook(settings, event, command):
     if any(hook.get("command") == command for entry in entries for hook in entry.get("hooks", [])):
         print(f"ok      {event} hook already registered in {settings}")
         return
-    entries.append({"hooks": [{"type": "command", "command": command}]})
+    entries.append({"hooks": [{"type": "command", "command": command, **options}]})
     write_json(settings, data)
     print(f"linked  {event} -> {command} in {settings}")
+
+
+def register_claude_background_hook(settings, event, command):
+    """Claude Code goes on without waiting, and the hook wakes it with exit code 2."""
+    register_claude_hook(settings, event, command, asyncRewake=True, timeout=BACKGROUND_TIMEOUT_SECONDS)
 
 
 def register_opencode_rules(config_dir, pattern):
@@ -95,6 +103,7 @@ def warn_about_override(override):
 
 COMMANDS = {
     "claude-hook": register_claude_hook,
+    "claude-background-hook": register_claude_background_hook,
     "opencode-rules": register_opencode_rules,
     "codex-block": write_codex_block,
 }
