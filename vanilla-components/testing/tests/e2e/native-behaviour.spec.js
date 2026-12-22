@@ -154,6 +154,26 @@ test("progress exposes a named progressbar, and holds its range on a bad value",
   await expect(page.getByRole("progressbar", { name: "Uploading" })).toBeVisible();
 });
 
+test("a progress bar paints its tone", async ({ page }) => {
+  await page.evaluate(async () => {
+    const { createProgress } = await import("/components/progress/progress.js");
+    const { el } = await createProgress({ value: 100, tone: "rgb(200, 0, 0)" });
+    el.style.width = "200px"; // the bar has no width of its own
+    document.getElementById("host")?.append(el);
+  });
+  // From the pixels: getComputedStyle reports a rule that Firefox does not paint.
+  const shot = await page.locator("#host progress").screenshot({ animations: "disabled" });
+  const [r, g, b] = await page.evaluate(async (base64) => {
+    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    const ctx = /** @type {OffscreenCanvasRenderingContext2D} */ (new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d"));
+    ctx.drawImage(bitmap, 0, 0);
+    return [...ctx.getImageData(bitmap.width / 2, bitmap.height / 2, 1, 1).data];
+  }, shot.toString("base64"));
+  expect(r).toBeGreaterThan(170);
+  expect(Math.max(g, b)).toBeLessThan(40);
+});
+
 test("a component is styled by the time create resolves", async ({ page }) => {
   // Hold the sheet back so the template always wins the race.
   await page.route("**/side-nav.css", async (route) => {

@@ -36,17 +36,18 @@
     min-height: 0;
     flex: 1 1 auto;
   }
-  /* A <details> keeps its body in this box, so the box passes the height on. */
-  :scope.is-fill::details-content {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 auto;
-    min-height: 0;
-  }
   :scope.is-fill .panel-body {
     flex: 1 1 auto;
     min-height: 0;
     overflow: auto;
   }
+}
+/* A <details> keeps its body in this box, so the box passes the height on. Outside the
+   scope: Firefox before 163 matches no such pseudo-element inside one (bug 2063991). */
+.panel.is-fill::details-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 }

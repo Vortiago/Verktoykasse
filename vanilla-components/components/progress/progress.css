@@ -20,9 +20,11 @@
     border-radius: var(--r-pill);
     transition: width 0.35s ease;
   }
-  .progress-bar::-moz-progress-bar {
-    background: var(--tone, var(--accent));
-    border-radius: var(--r-pill);
-  }
+}
+/* Outside the scope: Firefox before 163 matches no such pseudo-element inside one
+   (bug 2063991). */
+.progress > .progress-bar::-moz-progress-bar {
+  background: var(--tone, var(--accent));
+  border-radius: var(--r-pill);
 }
 }
