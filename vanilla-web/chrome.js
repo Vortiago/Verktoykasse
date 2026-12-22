@@ -51,7 +51,7 @@ export function wireErrorBar() {
   const relay = (msg, src) => navigator.sendBeacon?.("/api/client-errors", JSON.stringify({
     msg: String(msg).slice(0, 2000),
     src,
-    url: location.hash,
+    url: location.pathname + location.hash,
     ua: navigator.userAgent,
   }));
   /** @param {unknown} msg @param {string} src */

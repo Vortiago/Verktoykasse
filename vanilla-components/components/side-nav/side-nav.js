@@ -1,8 +1,8 @@
 // @ts-check
 // Side-nav — grouped vertical nav (the left pane). Item badges compose the chip
 // component. The `journey` group variant numbers its items and joins them with a
-// connecting line. Routing convention: items render <a href="#/<id>">; the app
-// owns hashchange and calls setCurrent(id) to mark the active item.
+// connecting line. Routing convention: items render <a href="./<id>">; the app
+// owns its routing and calls setCurrent(id) to mark the active item.
 import { tpl, pick } from "../../lib/templates.js";
 import { defineComponent } from "../../lib/component.js";
 import { warmChip, createChipSync } from "../chip/chip.js";
@@ -40,7 +40,7 @@ function buildSideNav({ groups, current = null, onSelect } = /** @type {any} */ 
     for (const [i, item] of group.items.entries()) {
       const node = tpl("tpl-side-nav-item");
       const a = /** @type {HTMLAnchorElement} */ (pick(node, "link"));
-      a.href = `#/${item.id}`;
+      a.href = `./${item.id}`;
       if (item.done) a.classList.add("is-done");
 
       const lead = pick(node, "lead");

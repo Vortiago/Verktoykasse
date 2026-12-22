@@ -1,7 +1,7 @@
 // @ts-check
-// App-bar — top bar with brand, a hash-routed nav, and an actions slot.
-// Routing convention (not coupling): nav items render <a href="#/<id>">; the app
-// keeps its own hashchange loop and calls setCurrent(id) to mark the active tab.
+// App-bar — top bar with brand, a routed nav, and an actions slot.
+// Routing convention (not coupling): nav items render <a href="./<id>">; the app
+// owns its routing and calls setCurrent(id) to mark the active tab.
 import { tpl, pick } from "../../lib/templates.js";
 import { defineComponent } from "../../lib/component.js";
 import { warmChip, createChipSync } from "../chip/chip.js";
@@ -13,7 +13,7 @@ import { warmChip, createChipSync } from "../chip/chip.js";
  * @param {{ brand: { logo?: string, title: string, tagline?: string },
  *   items: NavItem[], current?: string | null, onSelect?: (id: string) => void }} props
  *   brand - logo (emoji/char), title, optional tagline.
- *   items - nav tabs; each renders `<a href="#/<id>">`, optional per-tab `accent`
+ *   items - nav tabs; each renders `<a href="./<id>">`, optional per-tab `accent`
  *     and a trailing `chip` badge (composes the chip component).
  *   current - id of the active tab.
  *   onSelect - optional click callback (routing is native via the anchors).
@@ -42,7 +42,7 @@ function buildAppBar({ brand, items, current = null, onSelect } = /** @type {any
     const node = tpl("tpl-app-bar-item");
     const a = /** @type {HTMLAnchorElement} */ (pick(node, "link"));
     a.textContent = item.label;
-    a.href = `#/${item.id}`;
+    a.href = `./${item.id}`;
     if (item.accent) a.style.setProperty("--tab-accent", item.accent);
     if (item.chip) a.append(createChipSync({ text: item.chip.text, tone: item.chip.tone ?? null }).el);
     if (onSelect) a.addEventListener("click", () => onSelect(item.id), { signal });
