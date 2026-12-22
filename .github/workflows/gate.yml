@@ -39,9 +39,12 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: vanilla-components
         run: ./sync-from-web.sh --check
-      - name: installer — OpenCode and Codex targets
+      - name: installer — what it writes for each CLI
         if: ${{ !cancelled() }}
         run: ./install.test.sh
+      - name: clean-code self-check hook
+        if: ${{ !cancelled() }}
+        run: python3 clean-code/self_check_test.py
       - name: shell syntax (bash -n)
         if: ${{ !cancelled() }}
         # Discovered by glob, not a hardcoded list — a new .sh anywhere in the

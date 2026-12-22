@@ -61,9 +61,27 @@ tokens per session and per subagent spawn, cached. ADR 0003 records the same
 decision for the STE file.
 
 **The file ends with a check on the agent's own diff.** The rules load at the
-start of a session, and the code is written long after. The check puts the four
-questions an agent can answer from a diff at the moment it reports. It is text,
-so it needs no hook and reaches every CLI. Its effect is not measured yet.
+start of a session, and the code is written long after. The check puts four
+questions an agent can answer from a diff at the moment it reports. Each asks
+which one fails, not whether all pass, because "does each comment earn its
+place?" invites a yes.
+
+**In Claude Code a Stop hook asks for that check.** `clean-code/self_check.py`
+compares the code at the prompt with the code at the stop. After a turn that adds
+ten lines of code or a comment past four lines, it sends Claude back once and
+names each long comment. It asks once and never blocks twice, so it needs no
+bypass. The rules alone did not hold: commit `efa1373`, written while they were
+in force, added 445 comment lines to 741 lines of code, and 21 of its comments
+ran past four lines.
+
+**A comment is written after the code.** Five questions that a comment may
+answer read as five invitations to write one. The file now asks for the code
+first, and for a comment only where a new reader would stop.
+
+**This repo's `CLAUDE.md` imports both rules files.** A cloud session has no
+`~/.claude/rules/`, so it worked here without the rules. Claude Code loads a file
+once when the import and the user-level symlink reach the same path. From another
+worktree the paths differ and the rules load twice, which costs context only.
 
 **The file names no source and states no rejection.** It names neither the book,
 its author, this record, nor a third-party skill. An agent that meets a name, or
@@ -161,6 +179,8 @@ These are out of scope.
 - **An output style, or `~/.claude/CLAUDE.md` carrying the rules.** Rejected: the
   rules load in the memory block themselves, above `CLAUDE.md`. An output style
   also replaces the built-in coding instructions and does not reach subagents.
+- **A Stop hook that blocks until the diff passes.** Rejected: most rules need
+  judgement, and a check that repeats needs an escape hatch.
 - **A `clean-code-review` subagent.** Rejected: a reviewer built against rules
   that under-teach amplifies the wrong thing. Note that `code-review` and
   `/simplify` do not cover this gap, whatever their diff scope: one hunts

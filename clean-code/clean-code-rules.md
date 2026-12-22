@@ -19,8 +19,10 @@ dead code you find on the way, in this change.
 
 ## A comment that earns its place
 
-A comment answers a question the code cannot. Before you write one, find its
-question below. A comment with no question here becomes a name or a shape.
+**Write the code first, with no comments.** Then read it as someone new to it, and
+add a comment only where that reader would stop and ask one of the questions
+below. Most functions need none. A comment with no question here becomes a name
+or a shape.
 
 **The choice, and what the other choice costs.**
 ```
@@ -47,7 +49,7 @@ question below. A comment with no question here becomes a name or a shape.
 the full form of a verb, a comma or a colon where an em dash would go, British
 spelling, and the fact once.
 
-**Write a comment in at most four lines.** Lasting reasoning that needs more
+**Write a comment in at most four lines, a file header included.** Lasting reasoning that needs more
 room goes in a document beside the code. History and a one-time step go in the
 commit message or the pull request.
 
@@ -146,7 +148,8 @@ if ($quiet -ge 90)   →  # A permission prompt is written to no file, so a
 becomes two functions: `await loadAndRender(id)` → `await render(await load(id))`
 
 **Keep a function small.** Extract each step into a function named for the
-step, until each function does one job.
+step, until each function does one job. At about 30 lines, name the steps. Two
+names means two functions.
 
 **Keep one level of abstraction in a function.** A function that calls
 `validate()` and `save()` calls no `fs.writeFileSync` beside them.
@@ -195,7 +198,9 @@ shared state.
 after the code works and before you report, on every task that changes code. Ask
 four questions of each changed file:
 
-1. Does each comment answer one of the five questions, in at most four lines?
-2. Does each name say what the thing means?
-3. Does each function do one job, at one level of abstraction?
-4. Does something call each function, import, parameter and flag?
+1. Which comments would a reader not miss? Remove those, and shorten the rest to
+   four lines.
+2. Which function does more than one job? Extract each step into a named
+   function.
+3. Which name needs its comment to be understood? Rename it.
+4. What does nothing call? Remove it.

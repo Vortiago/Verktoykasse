@@ -12,10 +12,9 @@
 #   ./install.sh --target codex [skill...]      install for Codex (plain symlink, no hooks)
 #
 # Targets: claude (default) | opencode | codex.
-# A skill's own <skill>/install.sh (hooks / extra setup) is Claude-specific, so it is
-# sourced ONLY for the claude target. Every other target gets a plain symlink of the
-# dir, except a rules dir, whose *-rules.md files go where that CLI loads
-# instructions from (see install_rules).
+# A <skill>/install.sh holds Claude-specific setup, so only the claude target
+# sources it. Every other target gets a plain symlink of the dir, and a rules dir
+# goes where that CLI loads instructions from (see install_rules).
 set -euo pipefail
 
 HERE=$(dirname "$(readlink -f "$0")")
@@ -70,91 +69,14 @@ install_rules() { # $1 = rules dir name. For a target other than claude
     case $TARGET in
       opencode)
         link "$rules" "$HOME/.config/opencode/rules/${rules##*/}"
-        register_opencode_rules ;;
-      codex) write_codex_block "$1" "$rules" ;;
+        # shellcheck disable=SC2088  # OpenCode expands the ~ itself.
+        python3 "$HERE/install_settings.py" opencode-rules "$HOME/.config/opencode" \
+          '~/.config/opencode/rules/*.md' ;;
+      codex)
+        python3 "$HERE/install_settings.py" codex-block "${CODEX_HOME:-$HOME/.codex}" \
+          "$1" "$rules" ;;
     esac
   done
-}
-
-# OpenCode loads no rules directory by itself: `instructions` names the files.
-# It merges opencode.json with opencode.jsonc, so the entry goes in the plain
-# JSON file and a commented .jsonc stays as its owner wrote it.
-register_opencode_rules() {
-  python3 - "$HOME/.config/opencode" '~/.config/opencode/rules/*.md' <<'PY'
-import json, os, shutil, sys
-config_dir, entry = sys.argv[1:]
-settings = os.path.join(config_dir, "opencode.json")
-commented = os.path.join(config_dir, "opencode.jsonc")
-
-def report_present():
-    print("ok      OpenCode instructions already name the rules")
-    sys.exit()
-
-if os.path.exists(commented):
-    with open(commented, encoding="utf-8") as f:
-        if entry in f.read():
-            report_present()
-data = {}
-if os.path.exists(settings):
-    try:
-        with open(settings, encoding="utf-8") as f:
-            data = json.load(f)
-    except ValueError as e:
-        sys.exit(f"error: cannot parse {settings}: {e}\n"
-                 f'       add "{entry}" to its "instructions" array by hand')
-instructions = data.setdefault("instructions", [])
-if entry in instructions:
-    report_present()
-backup = settings + ".pre-verktoykasse"
-if os.path.exists(settings) and not os.path.exists(backup):
-    shutil.copy2(settings, backup)
-instructions.append(entry)
-with open(settings, "w", encoding="utf-8") as f:
-    json.dump(data, f, indent=2, ensure_ascii=False)
-    f.write("\n")
-print(f"linked  instructions -> {entry} in {settings}")
-PY
-}
-
-# Codex reads one global file and follows no import, so the rules go in as a
-# marked copy. The text outside the markers belongs to the user.
-write_codex_block() { # $1 = block name, $2 = rules file
-  python3 - "${CODEX_HOME:-$HOME/.codex}" "$1" "$2" <<'PY'
-import os, shutil, sys
-codex_home, name, rules = sys.argv[1:]
-agents = os.path.join(codex_home, "AGENTS.md")
-begin, end = f"<!-- verktoykasse:{name} begin -->", f"<!-- verktoykasse:{name} end -->"
-
-with open(rules, encoding="utf-8") as f:
-    block = f"{begin}\n{f.read().strip()}\n{end}"
-old = ""
-if os.path.exists(agents):
-    with open(agents, encoding="utf-8") as f:
-        old = f.read()
-paired = old.count(begin) == old.count(end) == 1 and old.index(begin) < old.index(end)
-if not paired and (begin in old or end in old):
-    sys.exit(f"error: expected one pair of {name} markers in {agents}, fix them by hand")
-if paired:
-    before, rest = old.split(begin)
-    new = before + block + rest.split(end)[1]
-else:
-    new = (old.rstrip() + "\n\n" if old.strip() else "") + block + "\n"
-
-if new == old:
-    print(f"ok      {agents} ({name})")
-else:
-    # The first backup is the file as the user had it, so a later run keeps it.
-    backup = agents + ".pre-verktoykasse"
-    if old and not os.path.exists(backup):
-        shutil.copy2(agents, backup)
-    os.makedirs(codex_home, exist_ok=True)
-    with open(agents, "w", encoding="utf-8") as f:
-        f.write(new)
-    print(f"copied  {name} -> {agents} (re-run after a change to the rules)")
-override = os.path.join(codex_home, "AGENTS.override.md")
-if os.path.exists(override) and open(override, encoding="utf-8").read().strip():
-    print(f"warn    {override} replaces AGENTS.md, so Codex reads no rules", file=sys.stderr)
-PY
 }
 
 install_skill() { # $1 = skill name. Installed for the current $TARGET

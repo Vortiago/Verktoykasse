@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests what install.sh writes for OpenCode and Codex. Each case runs in its own
+# Tests what install.sh writes into the settings of each CLI. Each case runs in its own
 # empty home, so nothing here touches the real one. Run: ./install.test.sh
 set -uo pipefail
 
@@ -25,6 +25,15 @@ count_is() { # $1 = expected, $2 = fixed string, $3 = file
 }
 
 fails() { ! "$@"; }
+
+home=$(new_home); settings=$home/.claude/settings.json; mkdir -p "$home/.claude"
+echo '{"model": "opus", "hooks": {"Stop": [{"hooks": [{"command": "mine"}]}]}}' >"$settings"
+install_into "$home" clean-code
+install_into "$home" clean-code
+check "claude: two installs register the self-check once for each event" \
+  count_is 2 clean-code-self-check.py "$settings"
+check "claude: the user's own hook stays" count_is 1 '"mine"' "$settings"
+check "claude: the user's other settings stay" count_is 1 '"opus"' "$settings"
 
 GLOB='~/.config/opencode/rules/*.md'
 BEGIN='<!-- verktoykasse:clean-code begin -->'

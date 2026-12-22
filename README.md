@@ -119,7 +119,10 @@ A directory is a skill when it holds a `SKILL.md`.
   change, and leaves the code cleaner than it found it. The file also covers
   names, how work splits across files and folders, the shape of a function, dead
   code, errors and tests. It ends with a check the agent runs on its own diff
-  before it reports. Every rule names an action to take. The rules it does
+  before it reports. In Claude Code a Stop hook,
+  [`self_check.py`](clean-code/self_check.py), asks for that check once after a
+  turn that adds ten lines of code or a comment longer than four lines, and names
+  each long comment. Every rule names an action to take. The rules it does
   not adopt from the book, and why, live in
   [ADR 0004](docs/adr/0004-clean-code-rules-adopt-a-subset.md).
 
@@ -183,6 +186,9 @@ same arguments. Put this in the environment's setup script:
 curl -fsSL https://raw.githubusercontent.com/Vortiago/Verktoykasse/main/bootstrap.sh \
   | bash -s -- clean-code simplified-technical-english
 ```
+
+A web session has only what its setup script installed. Without this line, no rule
+and no hook reaches Claude there.
 
 Name what to install. Any skill name works too. Set `VERKTOYKASSE_REF` to a
 branch, tag or full commit SHA to pin a version, and `VERKTOYKASSE_DIR` to move
