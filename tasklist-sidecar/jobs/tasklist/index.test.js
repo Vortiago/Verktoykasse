@@ -4,7 +4,7 @@ import { tasklistJob } from "./index.js";
 
 const messages = [{ id: "1", role: /** @type {const} */ ("user"), text: "Fix the login bug", isComplete: true }];
 const look = { unread: messages, earlier: [], hasTurnEnded: true };
-const add = { op: "add", subject: "Fix the login bug", source: "user", evidence: "Fix the login bug" };
+const add = { op: "add", subject: "Fix the login bug", evidence: "Fix the login bug" };
 
 /** @param {Record<string, unknown>} reply */
 const dataAfter = (reply) => tasklistJob.applyReply(tasklistJob.emptyData(), reply, look).data;

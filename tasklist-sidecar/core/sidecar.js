@@ -1,9 +1,10 @@
 // The loop every sidecar shares: when to look at a conversation, what is new in it, and when to
 // speak up. A job says what to do with the text. A host connects the loop to one tool.
 import { parseJsonReply } from "./json-reply.js";
-import { splitUnread } from "./transcript.js";
+import { splitUnread, takeBatch } from "./transcript.js";
 
-/** @typedef {"user" | "assistant" | "reminder" | "notice"} Role */
+/** `tool` is what a tool returned. Anyone can have written that text, so it is never a request. */
+/** @typedef {"user" | "assistant" | "tool" | "reminder" | "notice"} Role */
 /** @typedef {{ id: string, role: Role, text: string, isComplete: boolean }} Message */
 /** @typedef {{ unread: Message[], earlier: Message[], hasTurnEnded: boolean }} Look */
 /** `openItems` identifies what is left: a reminder that changes it made progress. */
@@ -13,6 +14,7 @@ import { splitUnread } from "./transcript.js";
  * What a sidecar does with a conversation. Every function is pure.
  * @template Data
  * @typedef {object} Job
+ * @property {number} maxUnreadChars How much new conversation fits in one prompt. The rest waits for the next look.
  * @property {() => Data} emptyData
  * @property {(data: Data, look: Look) => string} buildPrompt
  * @property {(data: Data, reply: Record<string, unknown>, look: Look) => { data: Data, report: unknown }} applyReply
@@ -77,9 +79,7 @@ export function createSidecar({ job, host }) {
   /** @param {string} sessionID @param {Run} run */
   function requestLook(sessionID, run) {
     run.isLookWanted = true;
-    run.looking ??= lookWhileWanted(sessionID, run).finally(() => {
-      run.looking = null;
-    });
+    run.looking ??= lookWhileWanted(sessionID, run);
     return run.looking;
   }
 
@@ -94,28 +94,34 @@ export function createSidecar({ job, host }) {
         host.log(sessionID, { problem: errorText(error), ms: Date.now() - startedAt });
       }
     }
+    // In the same step as the check above: a trigger in between would wait for a look that never comes.
+    run.looking = null;
   }
 
   /** @param {string} sessionID @param {Run} run */
   async function lookOnce(sessionID, run) {
     const turn = run.turn;
-    const hasTurnEnded = turn.isFinished;
+    const isTurnFinished = turn.isFinished;
     const state = host.load(sessionID) ?? { seen: [], data: job.emptyData() };
     const { unread, earlier } = splitUnread(await host.readMessages(sessionID), new Set(state.seen));
     if (unread.every((message) => message.role === "reminder")) {
       // The look of the last step can read the final message before the turn ends.
-      if (hasTurnEnded) await remindOnce(sessionID, run, turn, job.buildReminder(state.data));
+      if (isTurnFinished) await remindOnce(sessionID, run, turn, job.buildReminder(state.data));
       return;
     }
 
-    const look = { unread, earlier, hasTurnEnded };
+    const batch = takeBatch(unread, job.maxUnreadChars);
+    const isLastBatch = batch.length === unread.length;
+    const hasTurnEnded = isTurnFinished && isLastBatch;
+    const look = { unread: batch, earlier, hasTurnEnded };
     const startedAt = Date.now();
     const text = await host.generate(job.buildPrompt(state.data, look));
     const { data, report } = job.applyReply(state.data, parseJsonReply(text), look);
-    host.save(sessionID, { seen: [...earlier, ...unread].map((message) => message.id), data });
-    host.log(sessionID, { report, read: unread.length, hasTurnEnded, ms: Date.now() - startedAt });
+    host.save(sessionID, { seen: [...earlier, ...batch].map((message) => message.id), data });
+    host.log(sessionID, { report, read: batch.length, hasTurnEnded, ms: Date.now() - startedAt });
 
-    if (unread.some((message) => message.role === "user")) run.reminded = { openItems: "", sent: 0 };
+    if (!isLastBatch) run.isLookWanted = true;
+    if (batch.some((message) => message.role === "user")) run.reminded = { openItems: "", sent: 0 };
     if (hasTurnEnded) await remindOnce(sessionID, run, turn, job.buildReminder(data));
   }
 

@@ -22,7 +22,7 @@ export function toMessages(infos: readonly SessionMessageInfo[]): Message[] {
       case "synthetic":
         return [message(info.id, "notice", info.text)]
       case "assistant":
-        return [{ ...message(info.id, "assistant", assistantText(info)), isComplete: info.time.completed !== undefined }]
+        return assistantMessages(info)
       default:
         return []
     }
@@ -33,18 +33,21 @@ function message(id: string, role: Message["role"], text: string): Message {
   return { id, role, text: shorten(text, MAX_MESSAGE_CHARS), isComplete: true }
 }
 
-function assistantText(info: AssistantMessage): string {
-  const lines = info.content.flatMap((part) => {
-    if (part.type === "text") return [part.text]
-    return part.type === "tool" ? [toolLine(part)] : []
+// One message per part, because the assistant's own words can ask for work and a tool's output cannot.
+function assistantMessages(info: AssistantMessage): Message[] {
+  const isComplete = info.time.completed !== undefined
+  const messages = info.content.flatMap((part, index): Message[] => {
+    const id = `${info.id}:${index}`
+    if (part.type === "text") return [{ ...message(id, "assistant", part.text), isComplete }]
+    return part.type === "tool" ? [{ ...message(id, "tool", toolText(part)), isComplete }] : []
   })
-  if (info.error) lines.push(`(stopped by an error: ${info.error.message})`)
-  return lines.join("\n")
+  if (info.error) messages.push(message(`${info.id}:error`, "notice", `Stopped by an error: ${info.error.message}`))
+  return messages
 }
 
-function toolLine({ name, state }: ToolPart): string {
+function toolText({ name, state }: ToolPart): string {
   const input = shorten(JSON.stringify(state.input), MAX_TOOL_INPUT_CHARS)
-  return `tool ${name} ${input} -> ${state.status}${toolResult(state)}`
+  return `${name} ${input} -> ${state.status}${toolResult(state)}`
 }
 
 function toolResult(state: ToolPart["state"]): string {

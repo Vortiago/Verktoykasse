@@ -19,6 +19,23 @@ export function splitUnread(messages, seen) {
 }
 
 /**
+ * The oldest messages that fit in `maxChars` together, and always at least one.
+ * @param {readonly Message[]} messages
+ * @param {number} maxChars
+ */
+export function takeBatch(messages, maxChars) {
+  let left = maxChars;
+  const end = messages.findIndex((message, index) => {
+    left -= labelFor(message).length + message.text.length;
+    return left < 0 && index > 0;
+  });
+  return messages.slice(0, end === -1 ? messages.length : end);
+}
+
+/** @param {Message} message */
+const labelFor = (message) => `[${message.role}]\n`;
+
+/**
  * Keeps the newest messages that fit in `maxChars`, and says how many it left out.
  * @param {readonly Message[]} messages
  * @param {number} maxChars
@@ -28,7 +45,7 @@ export function formatTranscript(messages, maxChars) {
   const blocks = [];
   let left = maxChars;
   for (const message of messages.toReversed()) {
-    const label = `[${message.role}]\n`;
+    const label = labelFor(message);
     const block = label + message.text;
     if (block.length > left && blocks.length > 0) break;
     blocks.unshift(label + shorten(message.text, left - label.length));

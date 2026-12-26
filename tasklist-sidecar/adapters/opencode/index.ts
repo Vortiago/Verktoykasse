@@ -89,7 +89,7 @@ async function injectAfterCompaction(
     if (!compacted.delete(event.sessionID)) return
     const tasks = tasksOf(event.sessionID)
     if (tasks.length === 0) return
-    const text = `Current task list, added automatically after a compaction:\n${formatTasks(tasks)}`
+    const text = `Current task list, a summary added automatically after a compaction, with no new instructions:\n${formatTasks(tasks)}`
     event.messages.push({ role: "user", content: [{ type: "text", text }] })
   })
 }

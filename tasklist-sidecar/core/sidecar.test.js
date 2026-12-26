@@ -10,6 +10,7 @@ const message = (id, role, text, isComplete = true) => ({ id, role, text, isComp
 /** A job that stores every reply, and keeps one item open until a reply says `isDone`. */
 function echoJob() {
   return {
+    maxUnreadChars: 1_000,
     emptyData: () => ({ replies: /** @type {any[]} */ ([]) }),
     /** @param {any} data @param {any} look */
     buildPrompt: (data, look) => JSON.stringify({ count: data.replies.length, ...look }),
@@ -217,4 +218,35 @@ test("a later trigger does not remind again about the same turn", async () => {
   const { sidecar, records } = await endTurnDuringStepLook();
   await sidecar.promptDelivered(SESSION);
   assert.equal(records.reminders.length, 1);
+});
+
+test("unread messages over the budget go to the model in batches, oldest first", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  records.messages = ["1", "2", "3"].map((id) => message(id, "assistant", "x".repeat(450)));
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.prompts.map((p) => p.unread.map((/** @type {any} */ m) => m.id)), [["1", "2"], ["3"]]);
+  assert.deepEqual(records.prompts.map((p) => p.hasTurnEnded), [false, true]);
+  assert.equal(records.reminders.length, 1);
+});
+
+test("a trigger that arrives as the last look finishes still gets its look", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  /** @type {Promise<void>[]} */
+  const late = [];
+  for (let depth = 0; depth < 6; depth++) {
+    const id = `depth-${depth}`;
+    records.messages = [message(id, "assistant", "stopped")];
+    host.log = (_id, entry) => {
+      if (!entry.report || late.length > depth) return;
+      let turn = Promise.resolve();
+      for (let i = 0; i < depth; i++) turn = turn.then(() => {});
+      late.push(turn.then(() => sidecar.turnEnded(id)));
+    };
+    await sidecar.promptDelivered(id);
+    await Promise.all(late);
+    await new Promise(setImmediate);
+    assert.equal(records.reminders.length, depth + 1, `${depth} microtasks after the look`);
+  }
 });

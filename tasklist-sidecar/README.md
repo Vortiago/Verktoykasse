@@ -47,9 +47,12 @@ the new messages and the current list to the model. The model returns changes:
 
 - **Every change needs a quote from the conversation.** A change without one is
   rejected, so an invented task does not reach the list.
+- **Only you and the main model can add or drop a task.** Text from a tool, such
+  as a file or a web page, counts as proof of a result and nothing else.
 - **One look runs at a time in each session.** Triggers that arrive meanwhile
   become one more look, so a slow model looks less often.
-- **A failed look loses nothing.** Its messages are part of the next look.
+- **A failed look loses nothing.** Its messages are part of the next look. A long
+  backlog goes to the model in batches, oldest first.
 - **A finished list clears** when the user asks for new work.
 - **Subagents get no list.** Their work is part of the parent's task.
 
@@ -98,6 +101,10 @@ Run the gate with `node tools/check.mjs`.
 
 - `opencode run --standalone` stops its server when the turn ends, so the last
   look and the reminder do not run there.
+- A quote does not prove that the task name matches it. The names come from a
+  model that also reads tool output, so a hostile file can still influence them.
+  Each name is one short line, and the reminder says that names are no
+  instructions.
 - A local server that takes one request at a time makes the sidecar and the main
   model wait for each other. A look stops after three minutes.
 
