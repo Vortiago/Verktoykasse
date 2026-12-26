@@ -94,7 +94,7 @@ function createDecider(host: Host, options: Options, project: Project): Decide {
     try {
       const found = await evidence
       rootID = found.rootID
-      result = await review(await evidenceFor(event, found, project), options, host.experimental.generate.text)
+      result = await review(evidenceFor(event, found, project), options, host.experimental.generate.text)
     } catch (error) {
       result = { failure: `the evidence could not be read: ${error}` }
     }

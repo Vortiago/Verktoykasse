@@ -21,24 +21,26 @@ export interface Decision {
 
 const ATTEMPTS = 2
 
+/** The deadline covers the evidence too: a slow disk must not hold the call for ever. */
 export async function review(
-  evidence: Evidence,
+  evidence: Evidence | Promise<Evidence>,
   { model, fallbackModel, timeoutMs }: Pick<Options, "model" | "fallbackModel" | "timeoutMs">,
   generate: Generate,
 ): Promise<ReviewResult> {
+  let step = "evidence"
   const deadline = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   const expiry = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new Error(`no answer within ${timeoutMs} ms`))
+      reject(new Error(`${step === "evidence" ? "not ready" : "no answer"} within ${timeoutMs} ms`))
       deadline.abort()
     }, timeoutMs)
   })
-  const prompt = buildPrompt(evidence)
   const refusedBy: string[] = []
-  let judge = model
   try {
-    for (judge of new Set([model, fallbackModel ?? model])) {
+    const prompt = buildPrompt(await Promise.race([evidence, expiry]))
+    for (const judge of new Set([model, fallbackModel ?? model])) {
+      step = judge
       const request = { model: parseModel(judge), prompt }
       // The race holds the deadline even when the client ignores the signal.
       const { text } = await Promise.race([generateWithRetry(generate, request, deadline.signal), expiry])
@@ -53,7 +55,7 @@ export async function review(
     }
     return { failure: `${refusedBy.join(" and ")} refused to judge it`, refusedBy }
   } catch (error) {
-    return { failure: `${judge}: ${error instanceof Error ? error.message : String(error)}` }
+    return { failure: `${step}: ${error instanceof Error ? error.message : String(error)}` }
   } finally {
     clearTimeout(timer)
   }

@@ -1,11 +1,11 @@
 // Facts about the project, read once at start. A file or remote the agent changes later cannot
 // change what the reviewer trusts in this run.
 import { execFile } from "node:child_process"
-import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { clip, withoutCredentials, type Evidence } from "./evidence.ts"
+import { readShownFile } from "./files.ts"
 
 export type Project = Pick<Evidence, "directory" | "remotes" | "instructions">
 
@@ -32,7 +32,7 @@ async function gitRemotes(directory: string): Promise<string[]> {
 
 async function readInstructions(path: string): Promise<Evidence["instructions"]> {
   try {
-    return [{ source: path, text: clip(await readFile(path, "utf8"), MAX_INSTRUCTION_CHARS) }]
+    return [{ source: path, text: clip(await readShownFile(path), MAX_INSTRUCTION_CHARS) }]
   } catch {
     return [] // The file is optional.
   }

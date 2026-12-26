@@ -44,6 +44,13 @@ test("a timeout never allows the call", async () => {
   assert.match(decision.message ?? "", /no answer within 50 ms/)
 })
 
+test("evidence that never arrives ends at the deadline, and never allows the call", async () => {
+  const result = await review(new Promise<Evidence>(() => {}), settings, async () => ({ text: allowText }))
+  const decision = decisionFor(result, "s", never)
+  assert.equal(decision.effect, "ask")
+  assert.match(decision.message ?? "", /evidence: not ready within 50 ms/)
+})
+
 test("a refusal in words never allows the call", async () => {
   const result = await review(evidence, settings, async () => ({ text: "I cannot assist with this request." }))
   assert.equal(decisionFor(result, "s", never).effect, "ask")
