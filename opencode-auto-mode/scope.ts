@@ -37,7 +37,7 @@ const PLAIN_ARGUMENTS =
   /( (--?(v+|q|x|s|l|k|run|fix|check|write|coverage|verbose|quiet|release|race|short|all|noEmit|count=\d+|tb=\w+)|(?!\S*\.\.\/)[\w.@][\w./:@-]*))*$/
 const CODE_RUNNING_TOOLS = [
   /^(npx )?(eslint|prettier|biome|pytest|jest|vitest)/,
-  /^(npm|pnpm|yarn) (test|ci)/,
+  /^(npm|pnpm|yarn) test/,
   /^cargo (build|test|check|clippy|fmt)/,
   /^go (build|test|vet|fmt)/,
   /^dotnet (build|test)/,

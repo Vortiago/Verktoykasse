@@ -37,6 +37,8 @@ test("reviews an allowed command that a broad rule lets through", () => {
     "npx some-package",
     "npm run build",
     "npm install",
+    "npm ci",
+    "pnpm ci",
     "curl https://example.com",
     "rm -rf dist",
     "git push origin main",

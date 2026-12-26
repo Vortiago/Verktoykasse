@@ -30,14 +30,12 @@ before(() => {
 after(() => rmSync(directory, { recursive: true, force: true }))
 
 test("finds the script each kind of command runs", () => {
-  assert.deepEqual(scriptTargets("python3 -u tools/gen.py --out x"), { files: ["tools/gen.py"], packageScripts: [] })
+  assert.deepEqual(scriptTargets("python3 -u tools/gen.py --out x"), { files: ["tools/gen.py"], packageCalls: [] })
   assert.deepEqual(scriptTargets("bash deploy").files, ["deploy"])
   assert.deepEqual(scriptTargets("./run.sh now").files, ["run.sh"])
   assert.deepEqual(scriptTargets("FOO=1 node 'a b.mjs'").files, ["a b.mjs"])
   assert.deepEqual(scriptTargets("cd sub && ./deploy.sh").files, ["sub/deploy.sh"])
   assert.deepEqual(scriptTargets("uv run python x.py").files, ["x.py"])
-  assert.deepEqual(scriptTargets("npm run build").packageScripts, [{ name: "build", folder: "." }])
-  assert.deepEqual(scriptTargets("npm test").packageScripts, [{ name: "test", folder: "." }])
   assert.deepEqual(scriptTargets("make ship").files, ["Makefile"])
 })
 
@@ -47,7 +45,9 @@ test("follows each way a command changes folder", () => {
   assert.deepEqual(scriptTargets("(cd app && ./x.sh) && ./y.sh").files, ["app/x.sh", "y.sh"])
   assert.deepEqual(scriptTargets("make -C app ship").files, ["app/Makefile"])
   for (const command of ["cd app && npm run build", "npm --prefix app run build", "npm run build --prefix=app", "pnpm -C app run build"]) {
-    assert.deepEqual(scriptTargets(command).packageScripts, [{ name: "build", folder: "app" }], command)
+    const [call] = scriptTargets(command).packageCalls
+    assert.equal(call?.folder, "app", command)
+    assert.ok(call?.scriptNames.includes("build"), command)
   }
 })
 

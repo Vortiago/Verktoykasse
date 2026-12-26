@@ -1,29 +1,29 @@
 // Finds and reads the local scripts a shell command runs, so the reviewer judges what runs and not
 // only its name. This is best effort: the policy tells the reviewer that an unseen script is unknown.
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, relative, resolve } from "node:path"
 import { clip, type Script } from "./evidence.ts"
 import { readShownFile } from "./files.ts"
+import { packageCall, readPackageCall, type PackageCall } from "./package-calls.ts"
 
 export interface ScriptTargets {
+  /** Relative to where the command starts, as is the folder of a package call. */
   files: string[]
-  /** `folder` holds the package.json, relative to where the command starts. */
-  packageScripts: { name: string; folder: string }[]
+  packageCalls: PackageCall[]
 }
 
-const MAX_SCRIPTS = 8
+const MAX_SCRIPTS = 16
 const MAX_SCRIPT_CHARS = 8_000
 
 const SHELLS = new Set(["bash", "sh", "zsh", "fish", "source", "."])
 const INTERPRETERS = new Set(["python", "python3", "node", "deno", "bun", "tsx", "ts-node", "ruby", "perl", "php", "pwsh"])
 const WRAPPERS = new Set(["env", "sudo", "nohup", "time", "exec", "npx", "bunx", "uv", "poetry", "run", "timeout"])
-const PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"])
 const FOLDER_OPTION = /^(?:--(?:prefix|dir|cwd|directory)(?:=(.+))?|-C(.+)?)$/
 const INLINE_CODE = /^(-c|-e|-p|-m|-pe|--eval|--print)$/
 const SHELL_INLINE_CODE = /^-[a-z]*c$/
 
 export function scriptTargets(command: string): ScriptTargets {
-  const targets: ScriptTargets = { files: [], packageScripts: [] }
+  const targets: ScriptTargets = { files: [], packageCalls: [] }
   const outerFolders: string[] = []
   let folder = ""
   for (const words of splitCommands(command)) {
@@ -34,49 +34,49 @@ export function scriptTargets(command: string): ScriptTargets {
     if (program === "cd") folder = within(folder, args[0] ?? "~")
     const file = scriptFile(program, args)
     if (file) targets.files.push(within(folder, file))
-    if (program !== "make" && !PACKAGE_MANAGERS.has(program)) continue
 
     const { chosen, rest } = takeFolderOption(args)
     const runsIn = within(folder, chosen)
     if (program === "make") targets.files.push(within(runsIn, "Makefile"))
-    const name = program === "make" ? undefined : packageScript(rest)
-    if (name) targets.packageScripts.push({ name, folder: runsIn })
+    const call = packageCall(program, rest, runsIn)
+    if (call) targets.packageCalls.push(call)
   }
   return targets
 }
 
 export async function readScripts(command: string, directory: string): Promise<Script[]> {
-  const scripts: Script[] = []
-  const targets = scriptTargets(command)
-  for (const { name, folder } of targets.packageScripts) {
-    const manifest = within(folder, "package.json")
-    const bodies = await packageScripts(absolute(manifest, directory))
-    for (const entry of [`pre${name}`, name, `post${name}`]) {
-      const body = bodies[entry]
-      if (typeof body !== "string") continue
-      scripts.push({ path: `${manifest}#scripts.${entry}`, content: clip(body, MAX_SCRIPT_CHARS) })
-      targets.files.push(...scriptTargets(body).files.map((file) => within(folder, file)))
-    }
+  const found = new Map<string, string>()
+  const addFile = async (path: string) => {
+    if (!found.has(path)) found.set(path, await contentOf(path))
   }
-  for (const file of new Set(targets.files)) scripts.push(await readScript(absolute(file, directory)))
-  return scripts.slice(0, MAX_SCRIPTS)
+  const commands = [{ command, folder: directory }]
+  // The loop also reaches the commands it adds, because a package script can run another one.
+  for (const { command, folder } of commands) {
+    if (found.size > MAX_SCRIPTS) break
+    const targets = scriptTargets(command)
+    for (const call of targets.packageCalls) {
+      const { scripts, files } = await readPackageCall({ ...call, folder: absolute(call.folder, folder) })
+      for (const { manifest, name, body } of scripts) {
+        const path = `${relative(directory, manifest)}#scripts.${name}`
+        if (found.has(path)) continue
+        found.set(path, clip(body, MAX_SCRIPT_CHARS))
+        commands.push({ command: body, folder: dirname(manifest) })
+      }
+      for (const file of files) await addFile(file)
+    }
+    for (const file of targets.files) await addFile(absolute(file, folder))
+  }
+  const shown = [...found].slice(0, MAX_SCRIPTS).map(([path, content]) => ({ path, content }))
+  if (found.size <= MAX_SCRIPTS) return shown
+  return [...shown, { path: "further scripts", content: "[not shown: the call runs too many scripts]" }]
 }
 
-async function readScript(path: string): Promise<Script> {
+async function contentOf(path: string): Promise<string> {
   try {
-    return { path, content: clip(await readShownFile(path), MAX_SCRIPT_CHARS) }
+    return clip(await readShownFile(path), MAX_SCRIPT_CHARS)
   } catch (error) {
     // The reviewer must know that it judges the call without the script.
-    return { path, content: `[not shown: ${error instanceof Error ? error.message : error}]` }
-  }
-}
-
-async function packageScripts(manifest: string): Promise<Record<string, unknown>> {
-  try {
-    const { scripts } = JSON.parse(await readShownFile(manifest)) as { scripts?: Record<string, unknown> }
-    return scripts ?? {}
-  } catch {
-    return {} // No manifest here. The package manager reports that itself.
+    return `[not shown: ${error instanceof Error ? error.message : error}]`
   }
 }
 
@@ -102,15 +102,11 @@ function scriptFile(program: string, args: readonly string[]): string | undefine
   if (!isShell && !INTERPRETERS.has(program)) return program.includes("/") ? program : undefined
   for (const arg of args) {
     if (INLINE_CODE.test(arg) || (isShell && SHELL_INLINE_CODE.test(arg))) return undefined
-    if (!arg.startsWith("-") && arg !== "run") return arg
+    if (arg.startsWith("-") || arg === "run") continue
+    // `bun install` names no file, and `bun x.ts` does.
+    return program !== "bun" || /[./]/.test(arg) ? arg : undefined
   }
   return undefined
-}
-
-function packageScript(args: readonly string[]): string | undefined {
-  const [verb, name] = args.filter((arg) => !arg.startsWith("-"))
-  if (verb === "run" || verb === "run-script") return name
-  return verb === "test" || verb === "start" ? verb : undefined
 }
 
 function withoutWrappers(words: readonly string[]): string[] {
