@@ -4,6 +4,7 @@ import re
 from snapshots import HASH_SUFFIXES
 
 MAX_COMMENT_LINES = 4
+LICENCE = re.compile(r"copyright|licen[cs]e", re.I)
 
 # Each pattern matches a comment or a literal, whichever starts first, so a quote
 # inside a comment opens no literal and a # inside a literal opens no comment.
@@ -43,6 +44,13 @@ def find_comment_lines(source, suffix):
     return numbers
 
 
+def is_licence_header(source, block):
+    lines = source.splitlines()
+    above, comment = lines[:block[0] - 1], lines[block[0] - 1:block[-1]]
+    opens_file = all(line.startswith("#!") or line.strip() in ("", "/*", "/**") for line in above)
+    return opens_file and any(LICENCE.search(line) for line in comment)
+
+
 def find_long_comments(source, suffix, added):
     """(first line, length) of each comment past the limit that holds an added line."""
     blocks = []
@@ -52,4 +60,5 @@ def find_long_comments(source, suffix, added):
         else:
             blocks.append([number])
     return [(block[0], len(block)) for block in blocks
-            if len(block) > MAX_COMMENT_LINES and added.intersection(block)]
+            if len(block) > MAX_COMMENT_LINES and added.intersection(block)
+            and not is_licence_header(source, block)]

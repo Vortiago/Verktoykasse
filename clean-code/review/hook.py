@@ -87,7 +87,7 @@ def review_turn(event, session):
     findings = find_problems(event["cwd"], request)
     note = "\n\n".join(filter(None, [held, findings and write_note(request.text(), findings)]))
     if note and session.is_working():
-        session.hold(note)
+        session.hold(request, note)
         return ""
     return note
 

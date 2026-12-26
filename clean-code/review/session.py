@@ -1,4 +1,5 @@
 """What the hook remembers between the events of one Claude Code session."""
+import os
 import shutil
 import time
 from pathlib import Path
@@ -47,9 +48,12 @@ class Session:
     def __init__(self, session_id):
         self.folder = STATE_ROOT / session_id
         self._prompts = self.folder / "prompts"
-        self._prompts.mkdir(parents=True, exist_ok=True)
-        self._newest = self.folder / "newest"
         self._held = self.folder / "held"
+        self._prompts.mkdir(parents=True, exist_ok=True)
+        self._held.mkdir(exist_ok=True)
+        # A write inside a subfolder leaves this time alone, and remove_old_sessions reads it.
+        os.utime(self.folder)
+        self._newest = self.folder / "newest"
 
     def _request(self, request_id):
         return Request(self.folder / "requests" / request_id)
@@ -76,15 +80,16 @@ class Session:
     def is_working(self):
         return not self._request(self._newest.read_text()).is_stopped()
 
-    def hold(self, note):
-        self._held.write_text(note, encoding="utf-8")
+    def hold(self, request, note):
+        (self._held / request.folder.name).write_text(note, encoding="utf-8")
 
     def take_held(self):
-        if not self._held.exists():
-            return ""
-        note = self._held.read_text(encoding="utf-8")
-        self._held.unlink()
-        return note
+        """Every held note, oldest first: reviews of several requests can overlap."""
+        held = sorted(self._held.iterdir(), key=lambda path: path.stat().st_mtime)
+        notes = [path.read_text(encoding="utf-8") for path in held]
+        for path in held:
+            path.unlink()
+        return "\n\n".join(notes)
 
 
 def remove_old_sessions():

@@ -5,12 +5,14 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
 
 from long_comments import find_long_comments
 from reviewer import ReviewerUnavailable, parse_answer
+from session import Session
 from snapshots import parse_added_lines
 
 HOOK = Path(__file__).with_name("hook.py")
@@ -36,6 +38,13 @@ class FindLongComments(unittest.TestCase):
 
     def test_keeps_the_tags_a_type_checker_reads(self):
         self.assertEqual(self.find("/**\n * a\n" + " * @param {x} y\n" * 6 + " */\n", ".js"), [])
+
+    def test_keeps_a_licence_header(self):
+        self.assertEqual(self.find("#!/bin/sh\n# MIT Licence\n" + "# a\n" * 6, ".sh"), [])
+        self.assertEqual(self.find("/*\n * Copyright x\n" + " * a\n" * 6 + " */\n", ".js"), [])
+
+    def test_reports_a_comment_on_licences_below_code(self):
+        self.assertEqual(self.find("x=1\n# the licence\n" + "# a\n" * 5, ".sh"), [(2, 6)])
 
     def test_ignores_the_contents_of_a_literal(self):
         lines = "# a\n" * 6
@@ -67,6 +76,17 @@ class ParseAnswer(unittest.TestCase):
     def test_refuses_a_failed_run(self):
         with self.assertRaises(ReviewerUnavailable):
             parse_answer('{"is_error": true, "result": "not signed in"}')
+
+
+class HeldNotes(unittest.TestCase):
+    def test_overlapping_reviews_keep_both_notes(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                unittest.mock.patch("session.STATE_ROOT", Path(folder)):
+            session = Session("s")
+            for name in ("a", "b"):
+                session.hold(session.start_request(name, "text"), f"note {name}")
+            self.assertEqual(session.take_held(), "note a\n\nnote b")
+            self.assertEqual(session.take_held(), "")
 
 
 class Hook(unittest.TestCase):
@@ -213,6 +233,15 @@ class Hook(unittest.TestCase):
         self.prompt("Now the docs", prompt_id="newer")
         self.assertEqual(self.fire("Stop"), "")
         self.assertIn('"Add the parser"', self.fire("Stop", prompt_id="newer"))
+
+    def test_a_session_older_than_the_state_lifetime_goes_on(self):
+        self.prompt()
+        session = self.home / ".cache/verktoykasse/clean-code-review/s"
+        month_ago = time.time() - 30 * 24 * 3600
+        os.utime(session, (month_ago, month_ago))
+        self.prompt(prompt_id="later")
+        self.add_code()
+        self.assertIn("a finding", self.fire("Stop", prompt_id="later"))
 
     def test_leaves_a_document_out_of_the_diff(self):
         self.prompt()
