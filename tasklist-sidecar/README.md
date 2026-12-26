@@ -40,10 +40,16 @@ have. The sidebar also shows the model and the effort in use.
 
 ## What it does
 
-The sidecar looks at the session after each user prompt, after the first step
-with a tool in a turn and every third one after that, and when the turn ends. Each look sends
-the new messages and the current list to the model. The model returns changes:
-`add`, `start`, `complete` or `drop`.
+The sidecar looks at the session:
+
+- after each user prompt
+- after the first step with a tool in a turn, and every third one after that
+- after a step that ends a minute or more after the last look
+- when the turn ends
+
+Each look sends the new messages and the current list to the model. The model
+returns changes: `add`, `start`, `complete` or `drop`. The sidecar tries a
+failed look again after 2 seconds, and again after 10.
 
 - **Every change needs a quote from the conversation.** A change without one is
   rejected, so an invented task does not reach the list.
@@ -80,13 +86,14 @@ message.
 
 ## Files
 
-Each session has two files in `~/.opencode/tasklist-sidecar/`:
+Each session has these files in `~/.opencode/tasklist-sidecar/`:
 
-- `<sessionID>.json` holds the list, the title and the directory of the session,
-  and the ids of the messages already read.
+- `<sessionID>.json` holds the list and the ids of the messages already read.
 - `<sessionID>.log.jsonl` holds one line per decision: the changes applied, the
   changes rejected and why, the reminders, the model, and the time it took. The
   lines quote the conversation.
+- `sessions/<sessionID>.json` holds the state of the session and its subagents as
+  a tree, for a dashboard. An archived or deleted session loses this file.
 
 ## Layout
 

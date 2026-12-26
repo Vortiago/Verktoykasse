@@ -26,6 +26,7 @@ async function loadPlugin(sessionID: string, options: object = {}) {
   const writer = stream.writable.getWriter()
   let methods: Record<string, (input: object) => Promise<object>> = {}
   const looks: string[] = []
+  const session = { id: sessionID, title: "Login work", location: { directory: "/work" }, time: { created: 1, updated: 1 } }
   const context = {
     options,
     experimental: {
@@ -45,7 +46,9 @@ async function loadPlugin(sessionID: string, options: object = {}) {
     },
     session: {
       hook: async (name: string, hook: Hook) => void hooks.set(name, hook),
-      get: async () => ({ title: "Login work", location: { directory: "/work" } }),
+      get: async () => session,
+      list: async ({ parentID }: { parentID: string | null }) => ({ data: parentID === null ? [session] : [] }),
+      prompt: async () => {},
       context: async () => [{ id: "m1", type: "user", text: "Fix the login bug", time: { created: 1 } }],
     },
     event: { subscribe: () => stream.readable },
@@ -117,8 +120,3 @@ test("the last step of a turn leaves its look to the end of the turn", async () 
   assert.match(opencode.looks[0], /The assistant has stopped/)
 })
 
-test("the saved state names the session, for a reader that has no access to OpenCode", async () => {
-  const opencode = await loadPlugin("named")
-  await opencode.emit("session.inbox.delivered")
-  assert.deepEqual(store.load("named")?.session, { title: "Login work", directory: "/work" })
-})

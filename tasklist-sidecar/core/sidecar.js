@@ -1,5 +1,6 @@
 // The loop every sidecar shares: when to look at a conversation, what is new in it, and when to
 // speak up. A job says what to do with the text. A host connects the loop to one tool.
+import { setTimeout } from "node:timers/promises";
 import { parseJsonReply } from "./json-reply.js";
 import { splitUnread, takeBatch } from "./transcript.js";
 
@@ -22,8 +23,8 @@ import { splitUnread, takeBatch } from "./transcript.js";
  * @property {(data: Data) => Reminder | null} buildReminder Null when there is nothing to say.
  */
 
-/** `seen` holds the ids of the messages the job has read. A host may add `session` for other readers. */
-/** @typedef {{ seen: string[], data: any, session?: { title: string, directory: string } }} SavedState */
+/** `seen` holds the ids of the messages the job has read. */
+/** @typedef {{ seen: string[], data: any }} SavedState */
 
 /**
  * What a tool provides.
@@ -49,20 +50,25 @@ import { splitUnread, takeBatch } from "./transcript.js";
  * @typedef {object} Run
  * @property {Turn} turn Replaced when a turn starts, so a look can tell its turn is over.
  * @property {number} stepCount
+ * @property {number} lastLookAt
  * @property {boolean} isLookWanted
  * @property {Promise<void> | null} looking
  * @property {{ openItems: string, sent: number }} reminded
  */
 
 const STEPS_PER_LOOK = 3;
+// A step can hold a long command, and three of those would leave the list wrong for minutes.
+const MAX_LOOK_AGE_MS = 60_000;
 const MAX_REMINDERS_WITHOUT_PROGRESS = 2;
+// A lost connection is often back at once, and a busy server within seconds.
+const RETRY_DELAYS_MS = [2_000, 10_000];
 
 /**
  * Every trigger resolves when the session has nothing left to look at. An aborted `signal` stops the
  * sidecar for good: it drops a look in progress, because another copy may own the session by then.
- * @param {{ job: Job<any>, host: Host, signal?: AbortSignal }} parts
+ * @param {{ job: Job<any>, host: Host, signal?: AbortSignal, retryDelaysMs?: readonly number[] }} parts
  */
-export function createSidecar({ job, host, signal }) {
+export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_MS }) {
   /** @type {Map<string, Run>} */
   const runs = new Map();
 
@@ -74,6 +80,7 @@ export function createSidecar({ job, host, signal }) {
     const run = {
       turn: newTurn(),
       stepCount: 0,
+      lastLookAt: 0,
       isLookWanted: false,
       looking: null,
       reminded: { openItems: "", sent: 0 },
@@ -87,6 +94,7 @@ export function createSidecar({ job, host, signal }) {
   /** @param {string} sessionID @param {Run} run */
   function requestLook(sessionID, run) {
     run.isLookWanted = true;
+    run.lastLookAt = Date.now();
     run.looking ??= lookWhileWanted(sessionID, run);
     return run.looking;
   }
@@ -95,16 +103,26 @@ export function createSidecar({ job, host, signal }) {
   async function lookWhileWanted(sessionID, run) {
     while (run.isLookWanted && !signal?.aborted) {
       run.isLookWanted = false;
-      const startedAt = Date.now();
-      try {
-        await lookOnce(sessionID, run);
-      } catch (error) {
-        if (signal?.aborted) break;
-        host.log(sessionID, { problem: errorText(error), ms: Date.now() - startedAt });
-      }
+      await lookWithRetries(sessionID, run);
     }
     // In the same step as the check above: a trigger in between would wait for a look that never comes.
     run.looking = null;
+  }
+
+  /** Logs a `problem` only when every try failed. @param {string} sessionID @param {Run} run */
+  async function lookWithRetries(sessionID, run) {
+    for (let attempt = 0; !signal?.aborted; attempt++) {
+      const startedAt = Date.now();
+      try {
+        return await lookOnce(sessionID, run);
+      } catch (error) {
+        if (signal?.aborted) return;
+        const ms = Date.now() - startedAt;
+        if (attempt === retryDelaysMs.length) return host.log(sessionID, { problem: errorText(error), ms });
+        host.log(sessionID, { retry: errorText(error), ms });
+        await sleep(retryDelaysMs[attempt], signal);
+      }
+    }
   }
 
   /** @param {string} sessionID @param {Run} run */
@@ -150,14 +168,19 @@ export function createSidecar({ job, host, signal }) {
   /** @param {string} sessionID @param {Run} run @param {Run["turn"]} turn @param {Reminder | null} reminder */
   async function remindOnce(sessionID, run, turn, reminder) {
     if (!turn.isReminderDue) return;
+    if (reminder) await remindWithinLimit(sessionID, run, turn, reminder);
+    // Only now, so that a reminder that failed is still due when the look is tried again.
     turn.isReminderDue = false;
-    if (!reminder) return;
+  }
+
+  /** @param {string} sessionID @param {Run} run @param {Turn} turn @param {Reminder} reminder */
+  async function remindWithinLimit(sessionID, run, turn, reminder) {
     const sent = run.reminded.openItems === reminder.openItems ? run.reminded.sent : 0;
     if (sent >= MAX_REMINDERS_WITHOUT_PROGRESS) return;
     if (!(await host.canRemind(sessionID))) return;
     if (run.turn !== turn) return; // The user or a queued prompt started a new turn during the look.
-    run.reminded = { openItems: reminder.openItems, sent: sent + 1 };
     await host.remind(sessionID, reminder.text);
+    run.reminded = { openItems: reminder.openItems, sent: sent + 1 };
     host.log(sessionID, { reminder: reminder.text });
   }
 
@@ -175,7 +198,8 @@ export function createSidecar({ job, host, signal }) {
     async stepEnded(sessionID) {
       const run = runFor(sessionID);
       run.stepCount += 1;
-      if (run.stepCount % STEPS_PER_LOOK === 1) await requestLook(sessionID, run);
+      const isLookOld = Date.now() - run.lastLookAt >= MAX_LOOK_AGE_MS;
+      if (isLookOld || run.stepCount % STEPS_PER_LOOK === 1) await requestLook(sessionID, run);
     },
     /** The main model stopped by itself. @param {string} sessionID */
     turnEnded(sessionID) {
@@ -193,6 +217,9 @@ export function createSidecar({ job, host, signal }) {
 
 /** @returns {Turn} */
 const newTurn = () => ({ isFinished: false, isReminderDue: false, hasReminder: false, hasUsedTools: false });
+
+/** An abort ends the wait early. @param {number} ms @param {AbortSignal} [signal] */
+const sleep = (ms, signal) => setTimeout(ms, undefined, { signal }).catch(() => {});
 
 /** @param {unknown} error */
 function errorText(error) {

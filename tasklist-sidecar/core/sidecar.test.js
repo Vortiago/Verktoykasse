@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createSidecar } from "./sidecar.js";
+import * as core from "./sidecar.js";
+
+/** @param {Parameters<typeof core.createSidecar>[0]} parts */
+const createSidecar = (parts) => core.createSidecar({ retryDelaysMs: [], ...parts });
 
 const SESSION = "s1";
 
@@ -296,4 +299,74 @@ test("a stopped sidecar drops the look it is in, and starts no other", async () 
   assert.deepEqual(records.reminders, []);
   host.generate = async () => assert.fail("looked after the stop");
   await sidecar.promptDelivered(SESSION);
+});
+
+/** A host whose model fails `count` times and then works. */
+function flakyHost(/** @type {number} */ count) {
+  let calls = 0;
+  return fakeHost({
+    generate: async () => {
+      calls += 1;
+      if (calls <= count) throw new Error("connection lost");
+      return "{}";
+    },
+  });
+}
+
+test("a failed look is tried again, and one that recovers is no problem", async () => {
+  const { host, records } = flakyHost(2);
+  const sidecar = createSidecar({ job: echoJob(), host, retryDelaysMs: [0, 0] });
+  records.messages = [message("1", "assistant", "stopped")];
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.logs.map((entry) => Object.keys(entry)[0]), ["retry", "retry", "report", "reminder"]);
+});
+
+test("a look that keeps failing becomes one problem", async () => {
+  const { host, records } = flakyHost(9);
+  const sidecar = createSidecar({ job: echoJob(), host, retryDelaysMs: [0, 0] });
+  records.messages = [message("1", "assistant", "stopped")];
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.logs.map((entry) => Object.keys(entry)[0]), ["retry", "retry", "problem"]);
+});
+
+test("a stopped sidecar does not wait for the next try", async () => {
+  const controller = new AbortController();
+  const { host, records } = flakyHost(9);
+  const sidecar = createSidecar({ job: echoJob(), host, signal: controller.signal, retryDelaysMs: [60_000] });
+  records.messages = [message("1", "assistant", "stopped")];
+  const look = sidecar.turnEnded(SESSION);
+  await new Promise(setImmediate);
+  controller.abort();
+  await look;
+});
+
+test("a reminder that could not be sent is tried again", async () => {
+  const { host, records } = fakeHost();
+  const send = host.remind;
+  let calls = 0;
+  host.remind = async (...input) => {
+    calls += 1;
+    if (calls === 1) throw new Error("connection lost");
+    await send(...input);
+  };
+  const sidecar = createSidecar({ job: echoJob(), host, retryDelaysMs: [0] });
+  records.messages = [message("1", "assistant", "stopped")];
+  await sidecar.turnEnded(SESSION);
+  assert.equal(records.reminders.length, 1);
+});
+
+test("a long step gets a look, also when it is not the third one", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  sidecar.turnStarted(SESSION);
+  const endStep = async (/** @type {string} */ id) => {
+    records.messages.push(message(id, "tool", "edit"));
+    await sidecar.stepEnded(SESSION);
+    return records.logs.length;
+  };
+  assert.equal(await endStep("1"), 1);
+  assert.equal(await endStep("2"), 1);
+  t.mock.timers.tick(60_000);
+  assert.equal(await endStep("3"), 2);
 });

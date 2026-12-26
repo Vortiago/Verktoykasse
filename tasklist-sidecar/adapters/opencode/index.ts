@@ -11,12 +11,25 @@ import { tasklistJob } from "../../jobs/tasklist/index.js"
 import { formatTasks } from "../../jobs/tasklist/tasks.js"
 import { REMINDER_METADATA, toMessages } from "./messages.ts"
 import { TasklistSidecar } from "./rpc.ts"
+import { createSessionTree } from "./session-tree.ts"
 
 const STATE_DIRECTORY = join(homedir(), ".opencode", "tasklist-sidecar")
 // Long enough for a local model that first finishes a request of the main model.
 const GENERATE_TIMEOUT_MS = 180_000
+/** Sessions per request: subagents of one parent, or recent sessions of one directory. */
+const MAX_LISTED = 50
+
+// What only changes how a session looks from the outside, for example its title.
+const STATE_EVENTS = [
+  "session.created",
+  "session.renamed",
+  "session.viewed",
+  "session.archived",
+  "session.unarchived",
+] as const
 
 const EVENT_TYPES = [
+  ...STATE_EVENTS,
   "session.execution.started",
   "session.inbox.delivered",
   "session.step.ended",
@@ -40,7 +53,6 @@ export default Plugin.define({
     const controller = takeOver(ctx.location)
     const store = createFileStore(STATE_DIRECTORY)
     const problems = new Map<string, string>()
-    const names = new Map<string, { title: string; directory: string }>()
     const tasksOf = (sessionID: string) => (store.load(sessionID)?.data ?? tasklistJob.emptyData()).list.tasks
 
     // The sidebar reads the list through this method, so it works against a remote server.
@@ -55,7 +67,6 @@ export default Plugin.define({
 
     const host: Host = {
       ...store,
-      save: (sessionID, state) => store.save(sessionID, { ...state, session: names.get(sessionID) }),
       readMessages: async (sessionID) => toMessages(await ctx.session.context({ sessionID })),
       generate: (prompt) => generate(ctx, settings, prompt, controller.signal),
       log(sessionID, entry) {
@@ -74,7 +85,17 @@ export default Plugin.define({
     await injectAfterCompaction(ctx, compacted, tasksOf)
 
     const sidecar = createSidecar({ job: tasklistJob, host, signal: controller.signal })
-    void followSessions(ctx, sidecar, { compacted, names }, controller.signal)
+    const tree = createSessionTree({
+      directory: join(STATE_DIRECTORY, "sessions"),
+      location: ctx.location.directory,
+      now: Date.now,
+      get: (sessionID) => ctx.session.get({ sessionID }),
+      children: async (parentID) => (await ctx.session.list({ parentID, limit: MAX_LISTED })).data,
+      roots: async () =>
+        (await ctx.session.list({ parentID: null, archived: false, directory: ctx.location.directory, limit: MAX_LISTED })).data,
+    })
+    void tree.refreshAll().catch(reportTreeError)
+    void followSessions(ctx, { sidecar, tree, compacted }, controller.signal)
     return () => controller.abort()
   },
 })
@@ -116,34 +137,27 @@ async function injectAfterCompaction(
   })
 }
 
-interface Known {
+interface Followers {
+  sidecar: ReturnType<typeof createSidecar>
+  tree: ReturnType<typeof createSessionTree>
   /** Sessions whose next model call gets the list. */
   compacted: Set<string>
-  /** What each followed session is called, as of its last event. */
-  names: Map<string, { title: string; directory: string }>
 }
 
-async function followSessions(
-  ctx: Context,
-  sidecar: ReturnType<typeof createSidecar>,
-  { compacted, names }: Known,
-  signal: AbortSignal,
-) {
+async function followSessions(ctx: Context, { sidecar, tree, compacted }: Followers, signal: AbortSignal) {
   if (signal.aborted) return
   try {
     for await (const event of ctx.event.subscribe({ types: [...EVENT_TYPES], signal })) {
       const { sessionID } = event.data
+      void tree.refresh(sessionID).catch(reportTreeError)
       // OpenCode writes a summary in the background, long before it applies it. Only this event says
       // that the messages are gone. The next model call may follow at once, so nothing waits here.
       if (event.type === "session.compaction.ended") compacted.add(sessionID)
       else if (event.type === "session.deleted") {
         sidecar.forget(sessionID)
         compacted.delete(sessionID)
-        names.delete(sessionID)
-      } else {
-        const session = await findFollowed(ctx, sessionID)
-        if (!session || signal.aborted) continue
-        names.set(sessionID, { title: session.title ?? "", directory: session.location.directory })
+      } else if (!isStateEvent(event)) {
+        if (!(await isFollowed(ctx, sessionID)) || signal.aborted) continue
         // The last step of a turn holds the final message. The look at the end of the turn reads it,
         // and only that look knows that the main model has stopped.
         if (event.type === "session.step.ended" && event.data.finish !== "tool-calls") continue
@@ -157,18 +171,25 @@ async function followSessions(
 
 // The stream carries the sessions of every location, and each location has its own copy of this
 // plugin. A subagent is part of its parent's task, so it gets no list.
-async function findFollowed(ctx: Context, sessionID: string) {
+async function isFollowed(ctx: Context, sessionID: string): Promise<boolean> {
   try {
     const session = await ctx.session.get({ sessionID })
-    return !session.parentID && session.location.directory === ctx.location.directory ? session : undefined
+    return !session.parentID && session.location.directory === ctx.location.directory
   } catch {
-    return undefined // The session was deleted after the event.
+    return false // The session was deleted after the event.
   }
 }
 
+type StateEvent = (typeof STATE_EVENTS)[number]
+
+const isStateEvent = <Event extends { type: string }>(event: Event): event is Extract<Event, { type: StateEvent }> =>
+  (STATE_EVENTS as readonly string[]).includes(event.type)
+
+const reportTreeError = (error: unknown) => console.error("tasklist-sidecar: a session file was not written", error)
+
 function dispatch(
   sidecar: ReturnType<typeof createSidecar>,
-  type: Exclude<(typeof EVENT_TYPES)[number], "session.compaction.ended" | "session.deleted">,
+  type: Exclude<(typeof EVENT_TYPES)[number], StateEvent | "session.compaction.ended" | "session.deleted">,
   sessionID: string,
 ) {
   switch (type) {
