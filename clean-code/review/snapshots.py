@@ -73,12 +73,14 @@ class Snapshots:
         tree = self.take()
         self.saved.write_text(tree)
 
-    def diff_since_saved(self, context_lines):
+    def diff_since_saved(self, context_lines, excluded=()):
         """Nothing, not an error, for a repo that was not there when the prompt arrived."""
         if not self.saved.exists():
             return ""
+        exclusions = [f":(exclude,literal){path}" for path in excluded]
         return git(self.repo, "diff", f"--unified={context_lines}", "--no-color", "--no-ext-diff",
-                   "--no-prefix", self.saved.read_text(), self.take(), "--", *CODE_PATHSPECS, env=self.env)
+                   "--no-prefix", self.saved.read_text(), self.take(), "--", *CODE_PATHSPECS, *exclusions,
+                   env=self.env)
 
 
 def unquote_path(path):

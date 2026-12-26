@@ -8,6 +8,7 @@ import json
 import sys
 from pathlib import Path
 
+from generated_files import is_generated
 from long_comments import MAX_COMMENT_LINES, find_long_comments
 from reviewer import ReviewerUnavailable, review
 from session import Session, remove_old_sessions
@@ -22,12 +23,25 @@ WAKE_MAIN_AGENT = 2
 AGENT_TASKS = {"subagent", "workflow", "teammate"}
 
 
-def list_long_comments(repo, added_lines):
+def read_source(path):
+    """Nothing for a link, a submodule or a file deleted since: none holds code of its own."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def read_written_sources(repo, paths):
+    """{path: source} of the files an author wrote."""
+    sources = {path: read_source(repo / path) for path in paths}
+    return {path: source for path, source in sources.items()
+            if source is not None and not is_generated(source)}
+
+
+def list_long_comments(repo, sources, added_lines):
     return [f"- {repo / path}:{line}: a comment of {length} lines. "
             f"Shorten it to {MAX_COMMENT_LINES}, or move its reasoning to a document."
-            for path, added in added_lines.items()
-            for line, length in find_long_comments(
-                (repo / path).read_text(encoding="utf-8", errors="replace"), Path(path).suffix, added)]
+            for path, source in sources.items()
+            for line, length in find_long_comments(source, Path(path).suffix, added_lines[path])]
 
 
 def find_problems(cwd, request):
@@ -36,9 +50,11 @@ def find_problems(cwd, request):
     for repo in find_repos(cwd):
         snapshots = Snapshots(repo, request.folder)
         added_lines = parse_added_lines(snapshots.diff_since_saved(context_lines=0))
-        added_count += sum(map(len, added_lines.values()))
-        long_comments += list_long_comments(repo, added_lines)
-        diffs.append(f"Repository {repo}\n{snapshots.diff_since_saved(DIFF_CONTEXT_LINES)}")
+        sources = read_written_sources(repo, added_lines)
+        added_count += sum(len(added_lines[path]) for path in sources)
+        long_comments += list_long_comments(repo, sources, added_lines)
+        diff = snapshots.diff_since_saved(DIFF_CONTEXT_LINES, excluded=added_lines.keys() - sources.keys())
+        diffs.append(f"Repository {repo}\n{diff}")
     measured = "\n".join(long_comments)
     if added_count < MIN_ADDED_LINES:
         return measured
