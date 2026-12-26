@@ -22,8 +22,8 @@ opencode plugin add 'github:Vortiago/Verktoykasse#main::path:opencode-auto-compa
 
 ## Options
 
-Every option has a default. This example shows the defaults, and one model with
-its own maximum:
+Every option has a default. This example shows the defaults, and a lower
+maximum for OpenAI, which doubles the input price of a request above 272k tokens:
 
 ```jsonc
 {
@@ -33,7 +33,7 @@ its own maximum:
     "max": 300000,
     "idle": { "min": 150000 },
     "models": {
-      "openai/gpt-6.2-sol": { "max": 260000 }
+      "openai/*": { "max": 260000 }
     }
   }
 }
