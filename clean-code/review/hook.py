@@ -81,15 +81,11 @@ def review_turn(event, session):
     request.stop()
     if event.get("stop_hook_active"):
         return ""
-    held = session.take_held()
-    if not request.claim_review():
-        return held
-    findings = find_problems(event["cwd"], request)
-    note = "\n\n".join(filter(None, [held, findings and write_note(request.text(), findings)]))
-    if note and session.is_working():
-        session.hold(request, note)
-        return ""
-    return note
+    if request.claim_review():
+        findings = find_problems(event["cwd"], request)
+        if findings:
+            session.hold(request, write_note(request.text(), findings))
+    return "" if session.is_working() else session.take_held()
 
 
 def main():

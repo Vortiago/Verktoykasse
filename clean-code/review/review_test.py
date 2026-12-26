@@ -71,8 +71,13 @@ class FindLongComments(unittest.TestCase):
 
 class ParseAddedLines(unittest.TestCase):
     def test_reads_the_added_lines_of_each_file(self):
-        diff = "+++ a.js\n@@ -0,0 +3,2 @@\n+x\n+y\n+++ c.sh\n@@ -4,2 +3,0 @@\n"
+        diff = ("diff --git a.js a.js\n+++ a.js\n@@ -0,0 +3,2 @@\n+x\n+y\n"
+                "diff --git c.sh c.sh\n+++ c.sh\n@@ -4,2 +3,0 @@\n")
         self.assertEqual(parse_added_lines(diff), {"a.js": {3, 4}})
+
+    def test_reads_an_added_line_that_looks_like_a_header(self):
+        diff = "diff --git a.c a.c\n+++ a.c\n@@ -0,0 +1 @@\n+++ i;\n@@ -5,0 +7 @@\n+x\n"
+        self.assertEqual(parse_added_lines(diff), {"a.c": {1, 7}})
 
 
 class ParseAnswer(unittest.TestCase):
@@ -275,6 +280,19 @@ class Hook(unittest.TestCase):
         self.add_code()
         self.commit()
         self.assertIn("a finding", self.fire("Stop"))
+
+    def test_reviews_a_file_whose_name_git_quotes(self):
+        self.prompt()
+        (self.repo / 'say"hello\\.py').write_text("x = 1\n" * 10)
+        self.assertIn("a finding", self.fire("Stop"))
+
+    def test_a_repeated_stop_leaves_a_held_note_alone(self):
+        self.prompt()
+        self.add_code()
+        self.prompt("Now the docs", prompt_id="newer")
+        self.assertEqual(self.fire("Stop"), "")
+        self.assertEqual(self.fire("Stop"), "")
+        self.assertIn("a finding", self.fire("Stop", prompt_id="newer"))
 
     def test_leaves_a_document_out_of_the_diff(self):
         self.prompt()

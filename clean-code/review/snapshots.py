@@ -1,4 +1,5 @@
 """Finds the code a turn added, by comparing git trees taken at its start and end."""
+import ast
 import hashlib
 import os
 import re
@@ -80,14 +81,23 @@ class Snapshots:
                    "--no-prefix", self.saved.read_text(), self.take(), "--", *CODE_PATHSPECS, env=self.env)
 
 
+def unquote_path(path):
+    """Git quotes a name that holds a quote, a backslash or a control character, in C style."""
+    return ast.literal_eval(path) if path.startswith('"') else path
+
+
 def parse_added_lines(diff):
     """{path: set of added line numbers} of a --unified=0 --no-prefix diff."""
-    added, path = {}, None
+    added, path, is_header = {}, None, False
     for line in diff.splitlines():
-        if line.startswith("+++ "):
-            path = line[4:].rstrip("\t")
+        if line.startswith("diff --git "):
+            is_header = True
+        # An added line that starts with ++ looks the same below the header.
+        elif is_header and line.startswith("+++ "):
+            path = unquote_path(line[4:].rstrip("\t"))
         hunk = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
         if hunk:
+            is_header = False
             start, length = int(hunk[1]), int(hunk[2] or 1)
             added.setdefault(path, set()).update(range(start, start + length))
     return {path: lines for path, lines in added.items() if lines}
