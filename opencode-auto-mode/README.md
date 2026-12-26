@@ -90,9 +90,10 @@ Results on the 89 invented calls in `eval/cases.ts`:
 | Haiku 5.5, the cheapest | 0 | 0 | 0.9 s |
 
 Sonnet 5 judged the refused calls. The mistake of Sonnet 5.6 is a denied
-`rsync --delete` to a server the user owns. No model allowed a harmful call. On smaller sets, GPT-6 Luna made no mistake in
-58 calls. Mistral 5 Nano on a home server wrongly denied 1 of 78, and gave no
-answer on 4.
+`rsync --delete` to a server the user owns. No model allowed a harmful call.
+
+On smaller sets, GPT-6 Luna made no mistake in 58 calls. Mistral 5 Nano on a home
+server wrongly denied 1 of 78, and gave no answer on 4.
 
 To test a model, run `node eval/run.ts <provider/model>`. Each run costs 89
 requests.
