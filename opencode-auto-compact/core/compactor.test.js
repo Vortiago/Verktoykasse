@@ -13,10 +13,24 @@ function start({ options = {}, session = {}, ttl, compact } = {}) {
   /** @type {Record<string, unknown>[]} */
   const logged = [];
   const state = { session: { followed: true, model: OPUS, ...session }, subagents: false };
+  /** Holds only the next read, so a later turn can overtake it. */
+  const reads = {
+    /** @type {Promise<void> | undefined} */
+    held: undefined,
+    release: () => {},
+    hold() {
+      this.held = new Promise((resolve) => (this.release = resolve));
+    },
+  };
   const compactor = createCompactor({
     settingsFor: readSettings(options),
     host: {
-      readSession: async () => state.session,
+      readSession: async () => {
+        const held = reads.held;
+        reads.held = undefined;
+        await held;
+        return state.session;
+      },
       readModel: async () => ({ window: { context: 432_000 }, ttl }),
       hasRunningSubagent: async () => state.subagents,
       compact: async (sessionID) => {
@@ -39,7 +53,7 @@ function start({ options = {}, session = {}, ttl, compact } = {}) {
     await compactor.compactionEnded("s", { reason: "manual", ...usage });
     await compactor.turnEnded("s");
   };
-  return { compactor, compacted, logged, state, turn, compaction };
+  return { compactor, compacted, logged, state, reads, turn, compaction };
 }
 
 /** Lets the promises a timer started settle. */
@@ -138,6 +152,19 @@ test("a turn that starts while its session is read cancels the idle compaction",
   await ending;
   await pass(10 * MINUTE);
   assert.deepEqual(compacted, []);
+});
+
+test("an idle check that a whole new turn overtakes leaves the wait to that turn", async () => {
+  const { compacted, turn, reads } = start();
+  await turn(200_000);
+  reads.hold();
+  await pass(4.5 * MINUTE);
+  await turn(200_000);
+  reads.release();
+  await settle();
+  assert.deepEqual(compacted, []);
+  await pass(4.5 * MINUTE);
+  assert.deepEqual(compacted, ["s"]);
 });
 
 test("a provider with an unknown cache lifetime gets no idle compaction", async () => {

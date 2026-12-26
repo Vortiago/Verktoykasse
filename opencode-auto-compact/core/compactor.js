@@ -69,10 +69,13 @@ export function createCompactor({ host, settingsFor }) {
   async function compactIdle(sessionID, session, lifetime) {
     // The machine may have slept. Without a cache, the compaction costs what it should save.
     if (Date.now() >= session.sentAt + lifetime) return;
+    const ownTimer = session.idleTimer;
     const { followed, model } = await host.readSession(sessionID);
     // The next request goes to another model, which has no cache of this session to save.
     const sameModel = model?.providerID === session.model.providerID && model.id === session.model.id;
-    if (!followed || !sameModel || !session.idleTimer) return;
+    if (!followed || !sameModel) return;
+    // A new turn cancelled this timer during the read, and may have started its own.
+    if (!ownTimer || session.idleTimer !== ownTimer) return;
     await compact(sessionID, session, "idle");
   }
 
