@@ -29,7 +29,7 @@ const READ_ONLY_ACTIONS = new Set([
 const MAX_PLAIN_URL = 200
 
 const PROTECTED_FILE =
-  /(^|\/)(\.git|\.github|\.githooks|\.husky|\.opencode|\.claude|\.codex|\.vscode)\/|(^|\/)(AGENTS|CLAUDE)(\.local)?\.md$|(^|\/)opencode\.jsonc?$/
+  /(^|\/)(\.git|\.github|\.githooks|\.husky|\.opencode|\.claude|\.codex|\.vscode)\/|(^|\/)(AGENTS|CLAUDE)(\.local)?\.md$|(^|\/)auto-mode\.md$|(^|\/)opencode\.jsonc?$/
 
 // These tools run project code. Only a plain relative path and a flag listed here stay routine,
 // because a flag such as `--config` or `-exec` can load code from anywhere.

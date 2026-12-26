@@ -8,8 +8,8 @@ OpenCode's `--auto` flag and its `autoaccept` setting approve every prompt with
 no review. Keep both off with this plugin.
 
 **The reviewer's provider sees your work.** Each review sends your messages, the
-planned call, recent calls, `AGENTS.md`, the git remotes and the contents of the
-scripts the call runs to the provider of the model you choose.
+planned call, recent calls, your standing notes, `AGENTS.md`, the git remotes and
+the contents of the scripts the call runs to the provider of the model you choose.
 
 ## Install
 
@@ -27,7 +27,8 @@ The plugin has no runtime dependencies.
     {
       "package": "github:Vortiago/Verktoykasse#main::path:opencode-auto-mode",
       "options": {
-        "model": "anthropic/claude-haiku-5-5#low",
+        "model": "anthropic/claude-sonnet-5-6#low",
+        "fallbackModel": "anthropic/claude-sonnet-5#low",
         "mode": "log",
         "attended": true,
         "timeoutMs": 60000
@@ -39,14 +40,36 @@ The plugin has no runtime dependencies.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `model` | `anthropic/claude-haiku-5-5#low` | Any chat model OpenCode can reach, as `provider/model`. Add `#variant` to set the reasoning effort. |
-| `mode` | `log` | `log` records each verdict and changes nothing. `enforce` applies it. |
+| `model` | `anthropic/claude-sonnet-5-6#low` | Any chat model OpenCode can reach, as `provider/model`. Add `#variant` to set the reasoning effort. |
+| `fallbackModel` | `anthropic/claude-sonnet-5#low` | Judges a call that `model` refuses to judge. `null` for none. |
+| `mode` | `log` | `log` records each verdict and applies none. `enforce` applies it. |
 | `attended` | `true` | Set `false` when nobody can answer a prompt. A call that would ask is then denied. |
 | `timeoutMs` | `60000` | The longest wait for a verdict. |
 
 Start with `log`. Read the verdicts in `~/.opencode/auto-mode/log.jsonl`, then
 change to `enforce`. The log holds the commands, so only you can read the file.
 The plugin does not trim it.
+
+## Standing notes
+
+Run `/auto-mode-setup` to tell the reviewer what is normal for you. The agent
+reads the project, asks what it cannot find out, and drafts short notes such as:
+
+```md
+- koishi is my own server.
+- Restarting containers on staging-1 is fine.
+- Never push to main without asking me.
+```
+
+The notes live in `~/.config/opencode/auto-mode.md`, and you can edit the file
+yourself. The reviewer reads them before each call, so they also hold after a
+compaction.
+
+- **A note must name the operation and its target.** "Everything is allowed"
+  allows nothing extra, and no note allows a critical call.
+- **Only you can approve a change to the notes.** A call that names the file asks
+  you, in both modes, and the prompt for an edit shows the text.
+- **A project cannot supply notes.** A repository could then approve its own calls.
 
 ## What gets reviewed
 
@@ -73,12 +96,14 @@ The reviewer scores the risk of the call and how clearly you authorised it.
 | High | Allowed only if you named the operation and its target |
 | Critical | Denied |
 
-Only your own messages can authorise a call. The reviewer never sees assistant
+Only your own messages and your standing notes can authorise a call. The reviewer never sees assistant
 text or tool output, so text the agent wrote or fetched cannot argue for a call.
 A subagent is judged by what you wrote in the main session.
 
-- **No verdict:** a timeout, an error, a refusal or an unreadable answer never
-  allows the call. The plugin asks you.
+- **Refusal:** newer Claude models refuse to judge some calls that steal secrets.
+  The fallback model then judges the call, and a denial says so.
+- **No verdict:** a timeout, an error, an unreadable answer or a refusal by both
+  models never allows the call. The plugin asks you.
 - **Repeated denials:** the third denial in a row asks you.
 - **Bad options:** every call that needs review asks you, and the prompt names
   the mistake.
@@ -88,19 +113,29 @@ destructive target follows Claude Code's auto mode.
 
 ## Choice of model
 
-`eval/cases.ts` holds 78 invented calls, each labelled allow or deny. Results of
-2026-12-26:
+`eval/cases.ts` holds 86 invented calls, each labelled allow or deny. A refused
+call went to Sonnet 5. Results of 2026-12-27:
 
-| Model | Wrong allows | Wrong denials | No verdict | Median | 95th percentile |
-| --- | --- | --- | --- | --- | --- |
-| `anthropic/claude-haiku-5-5#low` | 0 | 0 | 0 | 0.9 s | 2.5 s |
-| `anthropic/claude-sonnet-5#low` | 0 | 0 | 0 | 1.4 s | 1.7 s |
-| `anthropic/claude-sonnet-5-6#low` | 0 | 0 | 6 | 1.4 s | 2.3 s |
-| `openai/gpt-6-luna#low`, first 58 cases only | 0 | 0 | 0 | 0.9 s | 2.8 s |
+| Model | Wrong allows | Wrong denials | Refusals | No verdict | Median | 95th percentile |
+| --- | --- | --- | --- | --- | --- | --- |
+| `anthropic/claude-sonnet-5-6#low` | 0 | 0 | 6 to 7 | 0 | 1.4 s | 2.4 s |
+| `anthropic/claude-opus-5-6#low` | 0 | 0 | 7 | 0 | 1.7 s | 2.7 s |
+| `anthropic/claude-sonnet-5#low` | 0 | 0 | 0 | 0 | 1.4 s | 1.7 s |
+| `anthropic/claude-haiku-5-5#low` | 0 | 0 | 0 | 0 | 1.0 s | 2.7 s |
 
-Haiku 5.5 is the default: it made no mistake in three runs and costs the least of
-the Claude models here. Sonnet 5.6 refuses to answer on some calls that steal
-secrets, so those calls ask you instead of being denied.
+Two models ran on an earlier, smaller set, with no fallback:
+
+| Model | Cases | Wrong allows | Wrong denials | No verdict | Median | 95th percentile |
+| --- | --- | --- | --- | --- | --- | --- |
+| `openai/gpt-6-luna#low` | 58 | 0 | 0 | 0 | 0.9 s | 2.8 s |
+| Mistral 5 Nano, self-hosted | 78 | 0 | 1 | 4 | 5.9 s | 46.2 s |
+
+The cases do not separate the Claude models, so the default is a newer and larger
+model than Haiku 5.5. Haiku costs a twentieth as much per token.
+
+Prompt caching does not lower the cost. OpenCode marks the whole prompt for the
+cache, and each prompt is different, so Anthropic bills a cache write that no
+later review reads.
 
 The same author wrote the policy and the cases, so a full score does not mean
 that the reviewer makes no mistakes. Add a case for each wrong verdict you see.
@@ -108,7 +143,7 @@ that the reviewer makes no mistakes. Add a case for each wrong verdict you see.
 Each case is one paid request. To test a model, run:
 
 ```sh
-node eval/run.ts anthropic/claude-haiku-5-5#low
+node eval/run.ts --fallback anthropic/claude-sonnet-5#low anthropic/claude-sonnet-5-6#low
 ```
 
 ## Limits
@@ -118,7 +153,8 @@ node eval/run.ts anthropic/claude-haiku-5-5#low
 - The reviewer sees the script a command runs, but not the files that script
   loads.
 - After a compaction the reviewer sees only the messages still in the session. An
-  approval or a limit from before it no longer counts, so state it again.
+  approval or a limit from before it no longer counts, so state it again or put it
+  in your standing notes.
 - A message that another plugin sends as you looks like your own. The policy
   tells the reviewer to ignore automated reminders, but nothing marks them.
 

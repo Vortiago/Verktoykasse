@@ -3,6 +3,8 @@
 export interface Options {
   /** `provider/model`, or `provider/model#variant` to set the reasoning effort. */
   model: string
+  /** Judges a call that `model` refuses to judge. Null for none. */
+  fallbackModel: string | null
   /** `log` records verdicts and changes nothing. `enforce` applies them. */
   mode: "log" | "enforce"
   /** False when nobody can answer a prompt. A call that would ask is then denied. */
@@ -16,12 +18,23 @@ export interface ModelRef {
   variant?: string
 }
 
-export const DEFAULT_MODEL = "anthropic/claude-haiku-5-5#low"
+export const DEFAULT_MODEL = "anthropic/claude-sonnet-5-6#low"
+// Sonnet 5 answers the calls that the newer Claude models refuse.
+const DEFAULT_FALLBACK_MODEL = "anthropic/claude-sonnet-5#low"
 const DEFAULT_TIMEOUT_MS = 60_000
 
 export function resolveOptions(input: Readonly<Record<string, unknown>>): Options {
-  const { model = DEFAULT_MODEL, mode = "log", attended = true, timeoutMs = DEFAULT_TIMEOUT_MS } = input
+  const {
+    model = DEFAULT_MODEL,
+    fallbackModel = DEFAULT_FALLBACK_MODEL,
+    mode = "log",
+    attended = true,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+  } = input
   if (typeof model !== "string") throw new Error(`expected model as text, got ${JSON.stringify(model)}`)
+  if (fallbackModel !== null && typeof fallbackModel !== "string") {
+    throw new Error(`expected fallbackModel as text or null, got ${JSON.stringify(fallbackModel)}`)
+  }
   if (mode !== "log" && mode !== "enforce") {
     throw new Error(`expected mode "log" or "enforce", got ${JSON.stringify(mode)}`)
   }
@@ -31,7 +44,7 @@ export function resolveOptions(input: Readonly<Record<string, unknown>>): Option
   if (typeof timeoutMs !== "number" || !(timeoutMs > 0)) {
     throw new Error(`expected timeoutMs above 0, got ${JSON.stringify(timeoutMs)}`)
   }
-  return { model, mode, attended, timeoutMs }
+  return { model, fallbackModel, mode, attended, timeoutMs }
 }
 
 export function parseModel(name: string): ModelRef {

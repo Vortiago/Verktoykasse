@@ -12,6 +12,7 @@ import {
 } from "./evidence.ts"
 import type { Host, PermissionEvent } from "./host.ts"
 import { appendLog } from "./log.ts"
+import { namesNotes, readNotes, setupCommand } from "./notes.ts"
 import { resolveOptions, type Options } from "./options.ts"
 import { describeProject, type Project } from "./project.ts"
 import { createDenialCounter, decisionFor, review, type Decision, type ReviewResult } from "./reviewer.ts"
@@ -36,17 +37,28 @@ export default {
     } catch (error) {
       // OpenCode skips a plugin whose setup throws, and every call would then run without review.
       const message = `Auto mode is off: ${error instanceof Error ? error.message : error}`
-      await installHooks(host, "enforce", async () => ({ effect: "ask", message }))
+      await installHooks(host, { mode: "enforce", attended: true }, async () => ({ effect: "ask", message }))
       return
     }
     const project = await describeProject(host.location.directory)
-    await installHooks(host, options.mode, createDecider(host, options, project))
+    await installHooks(host, options, createDecider(host, options, project))
+    await host.command.transform((editor) => editor.add(setupCommand(host)))
   },
 }
 
-async function installHooks(host: Host, mode: Options["mode"], decide: Decide): Promise<void> {
+async function installHooks(
+  host: Host,
+  { mode, attended }: Pick<Options, "mode" | "attended">,
+  decide: Decide,
+): Promise<void> {
   await host.permission.hook("evaluate", async (event) => {
     if (!needsReview(event)) return
+    // The notes steer every later review, so only the user can approve a change to them.
+    if (namesNotes(event.resources)) {
+      event.effect = attended ? "ask" : "deny"
+      event.message = "This call names your standing notes for auto mode. They steer every later review."
+      return
+    }
     if (mode === "log") {
       void decide({ ...event })
       return
@@ -155,6 +167,7 @@ async function evidenceFor(event: PermissionEvent, session: SessionEvidence, pro
   const isSubagent = rootID !== event.sessionID
   return {
     ...project,
+    userNotes: await readNotes(),
     userMessages: firstAndNewest(userMessages(rootMessages), MAX_USER_MESSAGES).map((text) =>
       clip(text, MAX_USER_MESSAGE_CHARS),
     ),

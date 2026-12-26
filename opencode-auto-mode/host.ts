@@ -29,12 +29,24 @@ export interface ToolEvent {
   input: unknown
 }
 
+type Delivery = "steer" | "queue"
+
+export interface Command {
+  name: string
+  description: string
+  execute(input: { readonly sessionID: string; readonly delivery: Delivery }): Promise<void>
+}
+
 export interface Host {
   readonly options: Readonly<Record<string, unknown>>
   readonly location: { readonly directory: string }
   readonly session: {
     context(input: { sessionID: string }): Promise<readonly Message[]>
     get(input: { sessionID: string }): Promise<{ parentID?: string }>
+    prompt(input: { sessionID: string; text: string; delivery: Delivery }): Promise<unknown>
+  }
+  readonly command: {
+    transform(edit: (editor: { add(command: Command): void }) => void): Promise<unknown>
   }
   readonly permission: {
     hook(name: "evaluate", callback: (event: PermissionEvent) => Promise<void>): Promise<unknown>

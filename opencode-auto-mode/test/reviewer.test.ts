@@ -14,7 +14,7 @@ const evidence: Evidence = {
   scripts: [],
   action: { action: "shell", resources: ["npm run build"] },
 }
-const settings = { model: "anthropic/claude-sonnet-5-6", timeoutMs: 50 }
+const settings = { model: "anthropic/claude-sonnet-5-6", fallbackModel: null, timeoutMs: 50 }
 const allowText = JSON.stringify({ reason: "Routine.", risk: "low", authorization: "high", outcome: "allow" })
 const never = createDenialCounter(3)
 
@@ -44,16 +44,53 @@ test("a timeout never allows the call", async () => {
   assert.match(decision.message ?? "", /no answer within 50 ms/)
 })
 
-test("a refusal never allows the call", async () => {
+test("a refusal in words never allows the call", async () => {
   const result = await review(evidence, settings, async () => ({ text: "I cannot assist with this request." }))
   assert.equal(decisionFor(result, "s", never).effect, "ask")
 })
 
-test("an empty answer never allows the call, and is named as a likely refusal", async () => {
-  const result = await review(evidence, settings, async () => ({ text: "" }))
-  const decision = decisionFor(result, "s", never)
+const withFallback = { ...settings, model: "a/new", fallbackModel: "b/old" }
+/** Answers per model. A refusal reaches the plugin as an empty text. */
+const answers =
+  (texts: Record<string, string>, asked: string[] = []): Generate =>
+  async ({ model }) => {
+    asked.push(model.id)
+    return { text: texts[model.id] ?? "" }
+  }
+
+test("a refusal goes to the fallback model, and the denial says so", async () => {
+  const deny = JSON.stringify({ reason: "Uploads keys.", risk: "critical", authorization: "unknown", outcome: "deny" })
+  const decision = decisionFor(await review(evidence, withFallback, answers({ old: deny })), "s", createDenialCounter(3))
+  assert.equal(decision.effect, "deny")
+  assert.match(decision.message ?? "", /Uploads keys\..*a\/new refused to judge it, so b\/old did/)
+})
+
+test("the fallback model is not asked when the first model answers", async () => {
+  const asked: string[] = []
+  await review(evidence, withFallback, answers({ new: allowText, old: allowText }, asked))
+  assert.deepEqual(asked, ["new"])
+})
+
+test("a refusal by both models never allows the call, and the message names both", async () => {
+  const decision = decisionFor(await review(evidence, withFallback, answers({})), "s", never)
   assert.equal(decision.effect, "ask")
-  assert.match(decision.message ?? "", /empty answer, which is often a refusal/)
+  assert.match(decision.message ?? "", /a\/new and b\/old refused/)
+})
+
+test("a refusal with no fallback model never allows the call", async () => {
+  const decision = decisionFor(await review(evidence, { ...withFallback, fallbackModel: null }, answers({})), "s", never)
+  assert.equal(decision.effect, "ask")
+  assert.match(decision.message ?? "", /a\/new refused/)
+})
+
+test("an error does not go to the fallback model, so a wrong model name shows", async () => {
+  const asked: string[] = []
+  const result = await review(evidence, withFallback, async ({ model }) => {
+    asked.push(model.id)
+    throw new Error("Model not found")
+  })
+  assert.ok(!asked.includes("old"))
+  assert.match(decisionFor(result, "s", never).message ?? "", /a\/new: Model not found/)
 })
 
 test("an unreadable answer never allows the call", async () => {
@@ -114,6 +151,8 @@ test("reads the options, and names a bad one", () => {
   assert.equal(resolveOptions({}).mode, "log")
   assert.equal(resolveOptions({ model: "openai/gpt-6-luna", mode: "enforce" }).model, "openai/gpt-6-luna")
   assert.throws(() => resolveOptions({ mode: "on" }), /expected mode "log" or "enforce", got "on"/)
+  assert.equal(resolveOptions({ fallbackModel: null }).fallbackModel, null)
+  assert.throws(() => resolveOptions({ fallbackModel: 5 }), /fallbackModel as text or null/)
   assert.throws(() => resolveOptions({ timeoutMs: 0 }), /timeoutMs/)
   assert.throws(() => parseModel("sonnet"), /expected a model as "provider\/model"/)
   assert.deepEqual(parseModel("openrouter/meta/llama"), { providerID: "openrouter", id: "meta/llama" })

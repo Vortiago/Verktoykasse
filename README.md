@@ -130,7 +130,8 @@ A directory is a skill when it holds a `SKILL.md`.
 
 - **[opencode-auto-mode](opencode-auto-mode/README.md)**: an OpenCode 2 plugin
   where a model you choose reviews risky tool calls. It allows the call, denies
-  it with a reason, or asks you. It starts in a log mode that changes nothing.
+  it with a reason, or asks you. `/auto-mode-setup` drafts standing notes for the
+  reviewer. The plugin starts in a log mode that applies no verdict.
   Install it with `opencode plugin add` from the path in its
   [README](opencode-auto-mode/README.md).
 

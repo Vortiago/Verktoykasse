@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
 import type { Evidence, Message } from "../evidence.ts"
-import type { Host, PermissionEvent, ToolEvent } from "../host.ts"
+import type { Command, Host, PermissionEvent, ToolEvent } from "../host.ts"
 
 const home = mkdtempSync(join(tmpdir(), "auto-mode-home-"))
 // Set before the import: the log's path is fixed when its module loads.
@@ -29,6 +29,8 @@ interface Setup {
 /** Loads the plugin into a fake host and records each prompt the reviewer model gets. */
 async function load({ options = { mode: "enforce" }, answer = verdict("allow"), sessions = {} }: Setup) {
   const prompts: string[] = []
+  const commands: Command[] = []
+  const sent: string[] = []
   const hooks: { evaluate?: (event: PermissionEvent) => Promise<void>; before?: (event: ToolEvent) => Promise<void> } = {}
   const sessionOf = (id: string) => sessions[id] ?? { messages: [] }
   const host: Host = {
@@ -37,7 +39,9 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
     session: {
       context: async ({ sessionID }) => sessionOf(sessionID).messages,
       get: async ({ sessionID }) => ({ parentID: sessionOf(sessionID).parentID }),
+      prompt: async ({ text }) => void sent.push(text),
     },
+    command: { transform: async (edit) => edit({ add: (command) => void commands.push(command) }) },
     permission: {
       hook: async (_name, callback) => void (hooks.evaluate = callback),
       assert: async (input) => {
@@ -62,7 +66,7 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
     await hooks.evaluate?.(full)
     return full
   }
-  return { prompts, evaluate, before: (event: ToolEvent) => hooks.before?.(event) }
+  return { prompts, commands, sent, evaluate, before: (event: ToolEvent) => hooks.before?.(event) }
 }
 
 function evidenceIn(prompt: string | undefined): Evidence {
@@ -171,4 +175,44 @@ test("bad options stop every call that needs review, and name the mistake", asyn
   const snippet = { tool: "execute", sessionID: "s", agent: "build", messageID: "m", id: "c1", input: { code: "1" } }
   await assert.rejects(async () => before(snippet), /Auto mode is off/)
   assert.equal(prompts.length, 0)
+})
+
+const notesFile = join(home, ".config", "opencode", "auto-mode.md")
+
+test("the user's notes reach the reviewer, as they are at the time of the call", async () => {
+  const { evaluate, prompts } = await load({})
+  await evaluate({ resources: ["node a.js"] })
+  mkdirSync(join(home, ".config", "opencode"), { recursive: true })
+  writeFileSync(notesFile, "Koishi is my own server.")
+  await evaluate({ resources: ["node b.js"] })
+  rmSync(notesFile)
+  assert.deepEqual(prompts.map((prompt) => evidenceIn(prompt).userNotes), [undefined, "Koishi is my own server."])
+})
+
+test("a change to the notes always asks the user, in both modes and with no review", async () => {
+  for (const mode of ["log", "enforce"]) {
+    const { evaluate, prompts } = await load({ options: { mode } })
+    for (const event of [
+      { action: "edit", resources: [notesFile] },
+      { action: "edit", resources: ["auto-mode.md"] },
+      { action: "shell", resources: ["cp x ~/.config/opencode/auto-mode.md"] },
+    ]) {
+      const { effect, message } = await evaluate(event)
+      assert.equal(effect, "ask")
+      assert.match(message ?? "", /standing notes/)
+    }
+    assert.equal(prompts.length, 0)
+  }
+})
+
+test("unattended, a change to the notes is denied", async () => {
+  const { evaluate } = await load({ options: { mode: "enforce", attended: false } })
+  assert.equal((await evaluate({ action: "edit", resources: [notesFile] })).effect, "deny")
+})
+
+test("/auto-mode-setup asks the agent to draft the notes file", async () => {
+  const { commands, sent } = await load({})
+  assert.deepEqual(commands.map((command) => command.name), ["auto-mode-setup"])
+  await commands[0]?.execute({ sessionID: "s", delivery: "queue" })
+  assert.ok(sent[0]?.includes(notesFile))
 })

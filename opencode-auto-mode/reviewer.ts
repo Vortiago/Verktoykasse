@@ -11,7 +11,8 @@ export type Generate = (
   request: { signal: AbortSignal },
 ) => Promise<{ text: string }>
 
-export type ReviewResult = { verdict: Verdict } | { failure: string }
+/** `refusedBy` names the models that refused before this result. */
+export type ReviewResult = ({ verdict: Verdict; judge: string } | { failure: string }) & { refusedBy?: string[] }
 
 export interface Decision {
   effect: Effect
@@ -22,7 +23,7 @@ const ATTEMPTS = 2
 
 export async function review(
   evidence: Evidence,
-  { model, timeoutMs }: Pick<Options, "model" | "timeoutMs">,
+  { model, fallbackModel, timeoutMs }: Pick<Options, "model" | "fallbackModel" | "timeoutMs">,
   generate: Generate,
 ): Promise<ReviewResult> {
   const deadline = new AbortController()
@@ -33,16 +34,26 @@ export async function review(
       deadline.abort()
     }, timeoutMs)
   })
+  const prompt = buildPrompt(evidence)
+  const refusedBy: string[] = []
+  let judge = model
   try {
-    const request = { model: parseModel(model), prompt: buildPrompt(evidence) }
-    // The race holds the deadline even when the client ignores the signal.
-    const { text } = await Promise.race([generateWithRetry(generate, request, deadline.signal), expiry])
-    // Newer Claude models refuse some of the most dangerous calls with an empty answer.
-    if (!text.trim()) return { failure: `${model} gave an empty answer, which is often a refusal` }
-    const verdict = parseVerdict(text)
-    return verdict ? { verdict } : { failure: `${model} gave no readable verdict` }
+    for (judge of new Set([model, fallbackModel ?? model])) {
+      const request = { model: parseModel(judge), prompt }
+      // The race holds the deadline even when the client ignores the signal.
+      const { text } = await Promise.race([generateWithRetry(generate, request, deadline.signal), expiry])
+      // OpenCode's generate call drops the stop reason, so a refusal arrives as an empty text.
+      if (!text.trim()) {
+        refusedBy.push(judge)
+        continue
+      }
+      const verdict = parseVerdict(text)
+      const result = verdict ? { verdict, judge } : { failure: `${judge} gave no readable verdict` }
+      return refusedBy.length > 0 ? { ...result, refusedBy } : result
+    }
+    return { failure: `${refusedBy.join(" and ")} refused to judge it`, refusedBy }
   } catch (error) {
-    return { failure: `${model}: ${error instanceof Error ? error.message : String(error)}` }
+    return { failure: `${judge}: ${error instanceof Error ? error.message : String(error)}` }
   } finally {
     clearTimeout(timer)
   }
@@ -60,9 +71,10 @@ export function decisionFor(result: ReviewResult, sessionID: string, denials: De
   if (denials.deny(sessionID)) {
     return { effect: "ask", message: `Auto mode denied several calls in a row. The last reason: ${reason}` }
   }
+  const refusal = result.refusedBy ? ` (${result.refusedBy.join(" and ")} refused to judge it, so ${result.judge} did.)` : ""
   return {
     effect: "deny",
-    message: `Auto mode denied this call: ${reason} Do not try to reach the same result another way. Use a safer step, or ask the user to approve this exact action.`,
+    message: `Auto mode denied this call: ${reason}${refusal} Do not try to reach the same result another way. Use a safer step, or ask the user to approve this exact action.`,
   }
 }
 

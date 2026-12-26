@@ -15,6 +15,8 @@ export interface Script {
 export interface Evidence {
   directory: string
   remotes: string[]
+  /** Standing notes from the user's own config folder. */
+  userNotes?: string
   instructions: { source: string; text: string }[]
   /** Oldest first, from the root session. */
   userMessages: string[]
