@@ -33,6 +33,20 @@ test("the prompt is found before the reminder that OpenCode adds when a reply ha
   });
 });
 
+test("text that OpenCode joins to the prompt in one message stays", () => {
+  const update = "<system-update>\nThe available tools have changed.\n</system-update>";
+  const prompt = `${FIRST} to resume the work.\n\nReturn only the structured summary in the requested format. Do not include a preamble, explanation, or other commentary.`;
+  const reminder = "The previous response did not fill in the required summary template.";
+  assert.deepEqual(replaced({ messages: [{ role: "user", content: `${update}\n${prompt}\n${reminder}` }] }), {
+    messages: [{ role: "user", content: `${update}\nNEW\n${reminder}` }],
+  });
+});
+
+test("a changed prompt is not found in an older message that quotes the known one", () => {
+  const messages = [{ role: "user", content: FIRST }, { role: "assistant", content: "ok" }, { role: "user", content: "Summarise this." }];
+  assert.equal(replacePrompt(JSON.stringify({ messages }), "NEW"), undefined);
+});
+
 test("the same words earlier in the conversation are left alone", () => {
   const quoted = { role: "user", content: FIRST };
   assert.deepEqual(replaced({ messages: [quoted, { role: "assistant", content: "ok" }, { role: "user", content: FIRST }] }), {
