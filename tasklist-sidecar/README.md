@@ -49,7 +49,9 @@ The sidecar looks at the session:
 
 Each look sends the new messages and the current list to the model. The model
 returns changes: `add`, `start`, `complete` or `drop`. The sidecar tries a
-failed look again after 2 seconds, and again after 10.
+failed look again after 2 seconds, and again after 10. In each look the model
+also decides again for every open task, so it can close one that an earlier look
+missed.
 
 - **Every change needs a quote from the conversation.** A change without one is
   rejected, so an invented task does not reach the list.

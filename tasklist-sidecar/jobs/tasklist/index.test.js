@@ -37,3 +37,10 @@ test("no reminder for a finished list", () => {
 test("a reply without a list of changes throws", () => {
   assert.throws(() => dataAfter({ waiting: "nobody" }), /expected changes as a list/);
 });
+
+test("the review in a reply changes nothing by itself, because it has no evidence", () => {
+  const data = dataAfter({ changes: [add], waiting: "nobody" });
+  const reply = { review: [{ id: "1", state: "done" }], changes: [], waiting: "nobody" };
+  const { data: after } = tasklistJob.applyReply(data, reply, { unread: [], earlier: [], hasTurnEnded: false });
+  assert.deepEqual(after.list, data.list);
+});
