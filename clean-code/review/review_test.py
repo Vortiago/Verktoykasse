@@ -262,6 +262,20 @@ class Hook(unittest.TestCase):
         self.add_code()
         self.assertIn("a finding", self.fire("Stop", prompt_id="later"))
 
+    def test_reviews_a_turn_that_starts_in_a_merge_conflict(self):
+        document = self.repo / "README.md"
+        for branch in ("ours", "theirs"):
+            self.git("checkout", "-q", "-B", branch, "HEAD" if branch == "ours" else "HEAD~1")
+            document.write_text(f"{branch}\n")
+            self.commit()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("merge", "ours")
+        self.prompt()
+        document.write_text("resolved\n")
+        self.add_code()
+        self.commit()
+        self.assertIn("a finding", self.fire("Stop"))
+
     def test_leaves_a_document_out_of_the_diff(self):
         self.prompt()
         self.add_code()

@@ -52,15 +52,20 @@ class Snapshots:
         path = git(self.repo, "rev-parse", "--git-path", name).strip()
         return str((self.repo / path).resolve())
 
+    def _paths_to_update(self):
+        """The changed code, and every conflicted file: git writes no tree while one is unmerged."""
+        changed = git(self.repo, "ls-files", "-z", "--modified", "--others", "--exclude-standard")
+        conflicted = git(self.repo, "diff", "--name-only", "--diff-filter=U", "-z", "--no-relative")
+        code = {path for path in changed.split("\0") if Path(path).suffix in CODE_SUFFIXES}
+        return code | set(filter(None, conflicted.split("\0")))
+
     def take(self):
         (self.folder / "objects").mkdir(parents=True, exist_ok=True)
         index = Path(self._repo_path("index"))
         if index.exists():
             shutil.copyfile(index, self.env["GIT_INDEX_FILE"])
-        listed = git(self.repo, "ls-files", "-z", "--modified", "--others", "--exclude-standard")
-        changed = [path for path in listed.split("\0") if Path(path).suffix in CODE_SUFFIXES]
         git(self.repo, "update-index", "--add", "--remove", "-z", "--stdin",
-            stdin="".join(f"{path}\0" for path in changed), env=self.env)
+            stdin="".join(f"{path}\0" for path in self._paths_to_update()), env=self.env)
         return git(self.repo, "write-tree", env=self.env).strip()
 
     def save(self):
