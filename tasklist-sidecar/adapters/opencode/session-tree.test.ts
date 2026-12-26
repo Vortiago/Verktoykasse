@@ -101,3 +101,14 @@ test("a slow refresh cannot overwrite a newer one", async (t) => {
   await Promise.all([slow, tree.refresh("root")])
   assert.equal(read("root").title, "new")
 })
+
+test("a prune removes the file of a session that another server deleted, and rewrites no other", async (t) => {
+  const sessions = [info("kept"), info("gone")]
+  const { tree, has, read } = track(sessions, t)
+  await tree.refreshAll()
+  sessions.pop()
+  sessions[0] = info("kept", { title: "changed" })
+  await tree.prune()
+  assert.deepEqual([has("kept"), has("gone")], [true, false])
+  assert.equal(read("kept").title, "title of kept")
+})

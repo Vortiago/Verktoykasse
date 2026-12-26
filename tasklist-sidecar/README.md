@@ -95,7 +95,8 @@ Each session has these files in `~/.opencode/tasklist-sidecar/`:
   changes rejected and why, the reminders, the model, and the time it took. The
   lines quote the conversation.
 - `sessions/<sessionID>.json` holds the state of the session and its subagents as
-  a tree, for a dashboard. An archived or deleted session loses this file.
+  a tree, for a dashboard. An archived or deleted session loses this file, within
+  a minute when another OpenCode server deleted it.
 
 ## Layout
 

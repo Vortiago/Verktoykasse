@@ -1,6 +1,6 @@
 // One small file per root session, with its state and its subagents as a tree. A dashboard reads the
 // files, so it needs no access to OpenCode itself.
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { SessionInfo } from "@opencode/client"
 
@@ -52,6 +52,19 @@ export function createSessionTree({ directory, location, now, get, children, roo
     await write(root)
   }
 
+  function listFiles(): { id: string; directory: string }[] {
+    const names = readdirSync(directory).filter((name) => name.endsWith(".json"))
+    return names.map((name) => JSON.parse(readFileSync(join(directory, name), "utf8")))
+  }
+
+  async function isGone(sessionID: string): Promise<boolean> {
+    try {
+      return (await get(sessionID)).time.archived !== undefined
+    } catch {
+      return true
+    }
+  }
+
   // One at a time: a slow refresh that ended last would put an old state over a new one.
   let last: Promise<void> = Promise.resolve()
   function inTurn(step: () => Promise<void>): Promise<void> {
@@ -66,6 +79,16 @@ export function createSessionTree({ directory, location, now, get, children, roo
     refreshAll: () =>
       inTurn(async () => {
         for (const root of await roots()) await write(root)
+      }),
+    /**
+     * Another OpenCode server can delete a session, and its events do not arrive here. The other
+     * files keep their `updatedAt`, because a run on a server that died must grow old.
+     */
+    prune: () =>
+      inTurn(async () => {
+        for (const file of listFiles()) {
+          if (file.directory === location && (await isGone(file.id))) remove(file.id)
+        }
       }),
   }
 }

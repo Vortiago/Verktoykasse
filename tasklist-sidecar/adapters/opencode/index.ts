@@ -18,6 +18,7 @@ const STATE_DIRECTORY = join(homedir(), ".opencode", "tasklist-sidecar")
 const GENERATE_TIMEOUT_MS = 180_000
 /** Sessions per request: subagents of one parent, or recent sessions of one directory. */
 const MAX_LISTED = 50
+const PRUNE_INTERVAL_MS = 60_000
 
 // What only changes how a session looks from the outside, for example its title.
 const STATE_EVENTS = [
@@ -95,6 +96,11 @@ export default Plugin.define({
         (await ctx.session.list({ parentID: null, archived: false, directory: ctx.location.directory, limit: MAX_LISTED })).data,
     })
     void tree.refreshAll().catch(reportTreeError)
+    const prune = () => void tree.prune().catch(reportTreeError)
+    prune()
+    const pruning = setInterval(prune, PRUNE_INTERVAL_MS)
+    pruning.unref()
+    controller.signal.addEventListener("abort", () => clearInterval(pruning))
     void followSessions(ctx, { sidecar, tree, compacted }, controller.signal)
     return () => controller.abort()
   },
