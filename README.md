@@ -136,6 +136,13 @@ A directory is a skill when it holds a `SKILL.md`.
   `opencode plugin add` from the path in its
   [README](opencode-tasklist/README.md).
 
+- **[opencode-auto-compact](opencode-auto-compact/README.md)**: an OpenCode 2
+  plugin that compacts a session when a turn ends with a large context, or when
+  the session is idle and its prompt cache is about to expire. It also replaces
+  the compaction prompt. The limits can differ for each model. Install it with
+  `opencode plugin add` from the path in its
+  [README](opencode-auto-compact/README.md).
+
 ## Install
 
 ```sh

@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { replacePrompt } from "./prompt.js";
+
+const FIRST = "You MUST summarize the conversation above into a structured summary that will be given to another agent";
+const UPDATE = "Update the existing checkpoint in the conversation above into one consolidated summary.";
+/** @param {object} body */
+const replaced = (body) => JSON.parse(replacePrompt(JSON.stringify(body), "NEW") ?? "null");
+
+test("the prompt is replaced in an Anthropic request, and its cache marker stays", () => {
+  const history = { role: "user", content: [{ type: "text", text: "hello" }] };
+  const marker = { cache_control: { type: "ephemeral" } };
+  assert.deepEqual(
+    replaced({ messages: [history, { role: "user", content: [{ type: "text", text: `${FIRST} ...`, ...marker }] }] }),
+    { messages: [history, { role: "user", content: [{ type: "text", text: "NEW", ...marker }] }] },
+  );
+});
+
+test("the prompt is replaced in OpenAI Responses and OpenAI-compatible requests", () => {
+  assert.deepEqual(replaced({ input: [{ role: "user", content: [{ type: "input_text", text: UPDATE }] }] }), {
+    input: [{ role: "user", content: [{ type: "input_text", text: "NEW" }] }],
+  });
+  assert.deepEqual(replaced({ messages: [{ role: "user", content: UPDATE }] }), {
+    messages: [{ role: "user", content: "NEW" }],
+  });
+});
+
+test("the prompt is found before the reminder that OpenCode adds when a reply had no headings", () => {
+  const reminder = { role: "user", content: "The previous response did not fill in the required summary template." };
+  assert.deepEqual(replaced({ messages: [{ role: "user", content: FIRST }, reminder] }), {
+    messages: [{ role: "user", content: "NEW" }, reminder],
+  });
+});
+
+test("the same words earlier in the conversation are left alone", () => {
+  const quoted = { role: "user", content: FIRST };
+  assert.deepEqual(replaced({ messages: [quoted, { role: "assistant", content: "ok" }, { role: "user", content: FIRST }] }), {
+    messages: [quoted, { role: "assistant", content: "ok" }, { role: "user", content: "NEW" }],
+  });
+});
+
+test("a request without the known prompt gives nothing, so OpenCode's own prompt is used", () => {
+  assert.equal(replacePrompt(JSON.stringify({ messages: [{ role: "user", content: "Summarise this." }] }), "NEW"), undefined);
+  assert.equal(replacePrompt("not json", "NEW"), undefined);
+});
+
+test("the prompt keeps a heading OpenCode checks for, or it rejects every reply", () => {
+  const prompt = readFileSync(new URL("../prompt.md", import.meta.url), "utf8");
+  assert.ok(prompt.split("\n").includes("## Objective"));
+});
