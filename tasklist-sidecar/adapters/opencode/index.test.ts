@@ -19,7 +19,7 @@ type Hook = (event: object) => unknown
 /** Loads the plugin into a fake OpenCode that knows one session with one open task. */
 async function loadPlugin(sessionID: string) {
   const task = { id: "1", subject: "Fix the login bug", status: "pending", source: "user" }
-  store.save(sessionID, { seen: [], data: { list: { tasks: [task], nextID: 2 }, isWaitingOnUser: false } })
+  store.save(sessionID, { seen: [], data: { list: { tasks: [task], nextID: 2, clearsOnAdd: false }, isWaitingOnUser: false } })
 
   const hooks = new Map<string, Hook>()
   const stream = new TransformStream<object, object>()

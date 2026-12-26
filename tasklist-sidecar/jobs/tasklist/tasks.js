@@ -4,13 +4,14 @@
 /** @typedef {"pending" | "in_progress" | "completed"} Status */
 /** `source` says who wanted the task: the user asked for it, or the main model planned it. */
 /** @typedef {{ id: string, subject: string, status: Status, source: "user" | "model" }} Task */
-/** @typedef {{ tasks: Task[], nextID: number }} TaskList */
+/** `clearsOnAdd` is true once the user speaks while nothing is open: the next task starts a new list. */
+/** @typedef {{ tasks: Task[], nextID: number, clearsOnAdd: boolean }} TaskList */
 /** @typedef {{ change: unknown, reason: string }} Rejection */
 
 const STATUSES = ["pending", "in_progress", "completed"];
 
 /** @returns {TaskList} */
-export const emptyList = () => ({ tasks: [], nextID: 1 });
+export const emptyList = () => ({ tasks: [], nextID: 1, clearsOnAdd: false });
 
 /** @param {Task} task */
 export const isOpen = (task) => task.status !== "completed";
@@ -32,9 +33,9 @@ export function applyChanges(list, changes, { unread, earlier }) {
     .filter((message) => message.role !== "reminder")
     .map((message) => comparable(message.text))
     .join("\n");
-  const isNewRequest = unread.some((message) => message.role === "user");
+  const isNewRequest = unread.some((message) => message.role === "user") && !list.tasks.some(isOpen);
 
-  let next = list;
+  let next = isNewRequest ? { ...list, clearsOnAdd: true } : list;
   /** @type {unknown[]} */
   const applied = [];
   /** @type {Rejection[]} */
@@ -43,7 +44,7 @@ export function applyChanges(list, changes, { unread, earlier }) {
     try {
       const fields = asRecord(change);
       requireEvidence(fields.evidence, conversation);
-      next = applyChange(isNewRequest && fields.op === "add" ? withoutFinishedList(next, list) : next, fields);
+      next = applyChange(next, fields);
       applied.push(change);
     } catch (error) {
       rejected.push({ change, reason: /** @type {Error} */ (error).message });
@@ -75,11 +76,12 @@ function addTask(list, { subject, source, status = "pending" }) {
     throw new Error(`expected source user or model, got ${JSON.stringify(source)}`);
   }
   if (!isStatus(status)) throw new Error(`expected status ${STATUSES.join(", ")}, got ${JSON.stringify(status)}`);
-  const known = list.tasks.find((task) => comparable(task.subject) === comparable(subject));
+  const tasks = list.clearsOnAdd ? list.tasks.filter(isOpen) : list.tasks;
+  const known = tasks.find((task) => comparable(task.subject) === comparable(subject));
   if (known) throw new Error(`already on the list as #${known.id}`);
   /** @type {Task} */
   const task = { id: String(list.nextID), subject: subject.trim(), status, source };
-  return { tasks: [...list.tasks, task], nextID: list.nextID + 1 };
+  return { tasks: [...tasks, task], nextID: list.nextID + 1, clearsOnAdd: false };
 }
 
 /** @param {TaskList} list @param {unknown} id @param {Status} status @returns {TaskList} */
@@ -93,13 +95,6 @@ function findTask(list, id) {
   const task = list.tasks.find((candidate) => candidate.id === String(id).replace(/^#/, ""));
   if (!task) throw new Error(`expected the id of a task, got ${JSON.stringify(id)}`);
   return task;
-}
-
-/** Clears only what was finished before this look. @param {TaskList} current @param {TaskList} before */
-function withoutFinishedList(current, before) {
-  if (before.tasks.some(isOpen)) return current;
-  const finishedIDs = new Set(before.tasks.map((task) => task.id));
-  return { ...current, tasks: current.tasks.filter((task) => isOpen(task) || !finishedIDs.has(task.id)) };
 }
 
 /** @param {unknown} evidence @param {string} conversation */

@@ -91,3 +91,11 @@ test("an id may be written the way the list shows it", () => {
   const { rejected } = apply([{ op: "complete", id: "#1", evidence: "fix the login bug" }], list);
   assert.deepEqual(rejected, []);
 });
+
+test("a finished list clears when the new task comes in a later look than the user prompt", () => {
+  let { list } = apply([add({ status: "completed" })]);
+  ({ list } = apply([], list));
+  const messages = [message("assistant", "Next I update the README")];
+  const plan = add({ subject: "Update the README", source: "model", evidence: "update the README" });
+  assert.deepEqual(apply([plan], list, messages).list.tasks.map((task) => task.id), ["2"]);
+});

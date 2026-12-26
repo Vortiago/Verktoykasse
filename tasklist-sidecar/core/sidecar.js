@@ -37,7 +37,8 @@ import { splitUnread } from "./transcript.js";
 
 /**
  * @typedef {object} Run
- * @property {{ isFinished: boolean }} turn Replaced when a turn starts, so a look can tell its turn is over.
+ * @property {{ isFinished: boolean, isReminderDue: boolean }} turn Replaced when a turn starts, so a look
+ *   can tell its turn is over.
  * @property {number} stepCount
  * @property {boolean} isLookWanted
  * @property {Promise<void> | null} looking
@@ -61,7 +62,7 @@ export function createSidecar({ job, host }) {
     if (known) return known;
     /** @type {Run} */
     const run = {
-      turn: { isFinished: false },
+      turn: newTurn(),
       stepCount: 0,
       isLookWanted: false,
       looking: null,
@@ -101,7 +102,11 @@ export function createSidecar({ job, host }) {
     const hasTurnEnded = turn.isFinished;
     const state = host.load(sessionID) ?? { seen: [], data: job.emptyData() };
     const { unread, earlier } = splitUnread(await host.readMessages(sessionID), new Set(state.seen));
-    if (unread.every((message) => message.role === "reminder")) return;
+    if (unread.every((message) => message.role === "reminder")) {
+      // The look of the last step can read the final message before the turn ends.
+      if (hasTurnEnded) await remindOnce(sessionID, run, turn, job.buildReminder(state.data));
+      return;
+    }
 
     const look = { unread, earlier, hasTurnEnded };
     const startedAt = Date.now();
@@ -116,6 +121,8 @@ export function createSidecar({ job, host }) {
 
   /** @param {string} sessionID @param {Run} run @param {Run["turn"]} turn @param {Reminder | null} reminder */
   async function remindOnce(sessionID, run, turn, reminder) {
+    if (!turn.isReminderDue) return;
+    turn.isReminderDue = false;
     if (!reminder) return;
     const sent = run.reminded.openItems === reminder.openItems ? run.reminded.sent : 0;
     if (sent >= MAX_REMINDERS_WITHOUT_PROGRESS) return;
@@ -130,7 +137,7 @@ export function createSidecar({ job, host }) {
     /** @param {string} sessionID */
     turnStarted(sessionID) {
       const run = runFor(sessionID);
-      run.turn = { isFinished: false };
+      run.turn = newTurn();
       run.stepCount = 0;
     },
     /** @param {string} sessionID */
@@ -146,6 +153,7 @@ export function createSidecar({ job, host }) {
     turnEnded(sessionID) {
       const run = runFor(sessionID);
       run.turn.isFinished = true;
+      run.turn.isReminderDue = true;
       return requestLook(sessionID, run);
     },
     /** A person or a failure stopped the main model, so no reminder follows. @param {string} sessionID */
@@ -154,6 +162,8 @@ export function createSidecar({ job, host }) {
     forget: (sessionID) => void runs.delete(sessionID),
   };
 }
+
+const newTurn = () => ({ isFinished: false, isReminderDue: false });
 
 /** @param {unknown} error */
 function errorText(error) {

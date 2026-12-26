@@ -195,3 +195,26 @@ test("no reminder when a new turn started during the look", async () => {
   await look;
   assert.deepEqual(records.reminders, []);
 });
+
+/** Ends a turn whose last step already started the look that reads the final message. */
+async function endTurnDuringStepLook() {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  sidecar.turnStarted(SESSION);
+  records.messages = [message("1", "assistant", "stopped")];
+  void sidecar.stepEnded(SESSION);
+  await sidecar.turnEnded(SESSION);
+  return { sidecar, records };
+}
+
+test("a turn gets its reminder when the look of its last step read everything", async () => {
+  const { records } = await endTurnDuringStepLook();
+  assert.equal(records.prompts.length, 1);
+  assert.equal(records.reminders.length, 1);
+});
+
+test("a later trigger does not remind again about the same turn", async () => {
+  const { sidecar, records } = await endTurnDuringStepLook();
+  await sidecar.promptDelivered(SESSION);
+  assert.equal(records.reminders.length, 1);
+});
