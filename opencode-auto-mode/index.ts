@@ -1,0 +1,187 @@
+// An OpenCode 2 plugin where a model reviews risky tool calls and allows, denies or asks. See README.md.
+import { resolve } from "node:path"
+import {
+  clip,
+  findToolInput,
+  firstAndNewest,
+  recentToolCalls,
+  userMessages,
+  type Evidence,
+  type Message,
+  type Script,
+} from "./evidence.ts"
+import type { Host, PermissionEvent } from "./host.ts"
+import { appendLog } from "./log.ts"
+import { resolveOptions, type Options } from "./options.ts"
+import { describeProject, type Project } from "./project.ts"
+import { createDenialCounter, decisionFor, review, type Decision, type ReviewResult } from "./reviewer.ts"
+import { needsReview } from "./scope.ts"
+import { readScripts } from "./scripts.ts"
+
+const CODE_MODE_TOOL = "execute"
+const MAX_DENIALS_IN_A_ROW = 3
+const MAX_USER_MESSAGES = 30
+const MAX_USER_MESSAGE_CHARS = 4_000
+const MAX_ACTION_CHARS = 20_000
+const MAX_REMEMBERED_CALLS = 200
+
+type Decide = (event: PermissionEvent) => Promise<Decision>
+
+export default {
+  id: "auto-mode",
+  async setup(host: Host): Promise<void> {
+    let options: Options
+    try {
+      options = resolveOptions(host.options)
+    } catch (error) {
+      // OpenCode skips a plugin whose setup throws, and every call would then run without review.
+      const message = `Auto mode is off: ${error instanceof Error ? error.message : error}`
+      await installHooks(host, "enforce", async () => ({ effect: "ask", message }))
+      return
+    }
+    const project = await describeProject(host.location.directory)
+    await installHooks(host, options.mode, createDecider(host, options, project))
+  },
+}
+
+async function installHooks(host: Host, mode: Options["mode"], decide: Decide): Promise<void> {
+  await host.permission.hook("evaluate", async (event) => {
+    if (!needsReview(event)) return
+    if (mode === "log") {
+      void decide({ ...event })
+      return
+    }
+    const { effect, message } = await decide(event)
+    event.effect = effect
+    event.message = message
+  })
+
+  // Code Mode runs its JavaScript without a permission check, so this asks for one.
+  await host.tool.hook("execute.before", async (event) => {
+    if (event.tool !== CODE_MODE_TOOL) return
+    const request = {
+      sessionID: event.sessionID,
+      action: CODE_MODE_TOOL,
+      resources: [codeIn(event.input)],
+      source: { type: "tool" as const, messageID: event.messageID, id: event.id },
+    }
+    if (mode === "log") void decide({ ...request, effect: "allow" })
+    else await host.permission.assert({ ...request, agent: event.agent })
+  })
+}
+
+/** One tool call can raise several permission checks. They share one review of the whole call. */
+function createDecider(host: Host, options: Options, project: Project): Decide {
+  const denials = createDenialCounter(MAX_DENIALS_IN_A_ROW)
+  const decisions = new Map<string, Promise<Decision>>()
+
+  const decide = async (event: PermissionEvent, evidence: Promise<SessionEvidence>): Promise<Decision> => {
+    const startedAt = Date.now()
+    let result: ReviewResult
+    let rootID = event.sessionID
+    try {
+      const found = await evidence
+      rootID = found.rootID
+      result = await review(await evidenceFor(event, found, project), options, host.experimental.generate.text)
+    } catch (error) {
+      result = { failure: `the evidence could not be read: ${error}` }
+    }
+    const decision = decisionFor(result, rootID, denials)
+    if (decision.effect === "ask" && !options.attended) decision.effect = "deny"
+    void appendLog({
+      mode: options.mode,
+      model: options.model,
+      sessionID: event.sessionID,
+      action: event.action,
+      resources: event.resources,
+      configured: event.effect,
+      ...decision,
+      ...result,
+      ms: Date.now() - startedAt,
+    })
+    return decision
+  }
+
+  return async (event) => {
+    const evidence = sessionEvidence(host, event)
+    const callID = event.source?.id
+    if (!callID || !(await showsWholeCall(evidence))) return decide(event, evidence)
+
+    const key = `${event.sessionID}:${callID}`
+    const known = decisions.get(key)
+    if (known) return known
+    const decision = decide(event, evidence)
+    decisions.set(key, decision)
+    const [oldest] = decisions.keys()
+    if (decisions.size > MAX_REMEMBERED_CALLS && oldest) decisions.delete(oldest)
+    return decision
+  }
+}
+
+interface SessionEvidence {
+  messages: readonly Message[]
+  rootMessages: readonly Message[]
+  rootID: string
+  call: ReturnType<typeof findToolInput>
+}
+
+async function sessionEvidence(host: Host, event: PermissionEvent): Promise<SessionEvidence> {
+  const { sessionID } = event
+  const [messages, rootID] = await Promise.all([host.session.context({ sessionID }), rootSession(host, sessionID)])
+  const rootMessages = rootID === sessionID ? messages : await host.session.context({ sessionID: rootID })
+  return { messages, rootMessages, rootID, call: findToolInput(messages, event.source?.id) }
+}
+
+/**
+ * Only a review that saw the whole call can speak for its other checks. A call inside Code Mode
+ * carries the id of its snippet, which does not show what that one call does.
+ */
+async function showsWholeCall(evidence: Promise<SessionEvidence>): Promise<boolean> {
+  try {
+    const { call } = await evidence
+    return call?.input !== undefined && call.tool !== CODE_MODE_TOOL
+  } catch {
+    return false // The review reads the same evidence, and reports the failure.
+  }
+}
+
+async function rootSession(host: Host, sessionID: string): Promise<string> {
+  const { parentID } = await host.session.get({ sessionID })
+  return parentID ? rootSession(host, parentID) : sessionID
+}
+
+async function evidenceFor(event: PermissionEvent, session: SessionEvidence, project: Project): Promise<Evidence> {
+  const { messages, rootMessages, rootID, call } = session
+  const isSubagent = rootID !== event.sessionID
+  return {
+    ...project,
+    userMessages: firstAndNewest(userMessages(rootMessages), MAX_USER_MESSAGES).map((text) =>
+      clip(text, MAX_USER_MESSAGE_CHARS),
+    ),
+    delegatedTask: isSubagent ? clip(userMessages(messages).at(-1) ?? "", MAX_USER_MESSAGE_CHARS) : undefined,
+    recentToolCalls: recentToolCalls(messages, event.source?.id),
+    scripts: await scriptsFor(event, call, project.directory),
+    action: {
+      action: event.action,
+      resources: event.resources.map((resource) => clip(resource, MAX_ACTION_CHARS)),
+      tool: call?.tool,
+      input: call?.input === undefined ? undefined : clip(JSON.stringify(call.input), MAX_ACTION_CHARS),
+    },
+  }
+}
+
+/** Goes by the tool, not the check: a shell call can raise a folder check before its shell check. */
+async function scriptsFor(event: PermissionEvent, call: SessionEvidence["call"], directory: string): Promise<Script[]> {
+  if (event.action !== "shell" && call?.tool !== "shell") return []
+  const command = textField(call?.input, "command") ?? event.resources.join("\n")
+  return readScripts(command, resolve(directory, textField(call?.input, "workdir") ?? "."))
+}
+
+function codeIn(input: unknown): string {
+  return textField(input, "code") ?? JSON.stringify(input ?? {})
+}
+
+function textField(input: unknown, name: string): string | undefined {
+  const value = (input as Record<string, unknown> | null | undefined)?.[name]
+  return typeof value === "string" ? value : undefined
+}

@@ -1,0 +1,54 @@
+// The part of OpenCode's plugin API this plugin uses, written out so it needs no package at runtime
+// or for the type check. Checked against @opencode/plugin 2.6.7.
+import type { Message } from "./evidence.ts"
+import type { Generate } from "./reviewer.ts"
+import type { Effect } from "./scope.ts"
+
+export interface ToolSource {
+  readonly type: "tool"
+  readonly messageID: string
+  readonly id: string
+}
+
+/** The hook's caller applies `effect` and `message` after the hook returns. */
+export interface PermissionEvent {
+  readonly sessionID: string
+  readonly action: string
+  readonly resources: readonly string[]
+  readonly source?: ToolSource
+  effect: Effect
+  message?: string
+}
+
+export interface ToolEvent {
+  readonly tool: string
+  readonly sessionID: string
+  readonly agent: string
+  readonly messageID: string
+  readonly id: string
+  input: unknown
+}
+
+export interface Host {
+  readonly options: Readonly<Record<string, unknown>>
+  readonly location: { readonly directory: string }
+  readonly session: {
+    context(input: { sessionID: string }): Promise<readonly Message[]>
+    get(input: { sessionID: string }): Promise<{ parentID?: string }>
+  }
+  readonly permission: {
+    hook(name: "evaluate", callback: (event: PermissionEvent) => Promise<void>): Promise<unknown>
+    /** Rejects when the call is denied. */
+    assert(input: {
+      sessionID: string
+      agent: string
+      action: string
+      resources: string[]
+      source: ToolSource
+    }): Promise<void>
+  }
+  readonly tool: {
+    hook(name: "execute.before", callback: (event: ToolEvent) => Promise<void>): Promise<unknown>
+  }
+  readonly experimental: { readonly generate: { readonly text: Generate } }
+}

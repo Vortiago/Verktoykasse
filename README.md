@@ -128,6 +128,12 @@ A directory is a skill when it holds a `SKILL.md`.
   `opencode plugin add` from the path in its
   [README](opencode-plan-accept/README.md).
 
+- **[opencode-auto-mode](opencode-auto-mode/README.md)**: an OpenCode 2 plugin
+  where a model you choose reviews risky tool calls. It allows the call, denies
+  it with a reason, or asks you. It starts in a log mode that changes nothing.
+  Install it with `opencode plugin add` from the path in its
+  [README](opencode-auto-mode/README.md).
+
 - **[opencode-tasklist](opencode-tasklist/README.md)**: an OpenCode 2 plugin
   that gives the agent a persistent task list with Claude Code's `Task*` tools.
   It injects the list once after a compaction, nudges the model when a stop
