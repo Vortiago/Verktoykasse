@@ -22,8 +22,8 @@ import { splitUnread, takeBatch } from "./transcript.js";
  * @property {(data: Data) => Reminder | null} buildReminder Null when there is nothing to say.
  */
 
-/** `seen` holds the ids of the messages the job has read. */
-/** @typedef {{ seen: string[], data: any }} SavedState */
+/** `seen` holds the ids of the messages the job has read. A host may add `session` for other readers. */
+/** @typedef {{ seen: string[], data: any, session?: { title: string, directory: string } }} SavedState */
 
 /**
  * What a tool provides.
@@ -38,9 +38,16 @@ import { splitUnread, takeBatch } from "./transcript.js";
  */
 
 /**
+ * @typedef {object} Turn
+ * @property {boolean} isFinished
+ * @property {boolean} isReminderDue
+ * @property {boolean} hasReminder The turn answers a reminder.
+ * @property {boolean} hasUsedTools
+ */
+
+/**
  * @typedef {object} Run
- * @property {{ isFinished: boolean, isReminderDue: boolean }} turn Replaced when a turn starts, so a look
- *   can tell its turn is over.
+ * @property {Turn} turn Replaced when a turn starts, so a look can tell its turn is over.
  * @property {number} stepCount
  * @property {boolean} isLookWanted
  * @property {Promise<void> | null} looking
@@ -51,10 +58,11 @@ const STEPS_PER_LOOK = 3;
 const MAX_REMINDERS_WITHOUT_PROGRESS = 2;
 
 /**
- * Every trigger resolves when the session has nothing left to look at.
- * @param {{ job: Job<any>, host: Host }} parts
+ * Every trigger resolves when the session has nothing left to look at. An aborted `signal` stops the
+ * sidecar for good: it drops a look in progress, because another copy may own the session by then.
+ * @param {{ job: Job<any>, host: Host, signal?: AbortSignal }} parts
  */
-export function createSidecar({ job, host }) {
+export function createSidecar({ job, host, signal }) {
   /** @type {Map<string, Run>} */
   const runs = new Map();
 
@@ -85,12 +93,13 @@ export function createSidecar({ job, host }) {
 
   /** @param {string} sessionID @param {Run} run */
   async function lookWhileWanted(sessionID, run) {
-    while (run.isLookWanted) {
+    while (run.isLookWanted && !signal?.aborted) {
       run.isLookWanted = false;
       const startedAt = Date.now();
       try {
         await lookOnce(sessionID, run);
       } catch (error) {
+        if (signal?.aborted) break;
         host.log(sessionID, { problem: errorText(error), ms: Date.now() - startedAt });
       }
     }
@@ -116,13 +125,26 @@ export function createSidecar({ job, host }) {
     const look = { unread: batch, earlier, hasTurnEnded };
     const startedAt = Date.now();
     const text = await host.generate(job.buildPrompt(state.data, look));
+    if (signal?.aborted) return;
     const { data, report } = job.applyReply(state.data, parseJsonReply(text), look);
     host.save(sessionID, { seen: [...earlier, ...batch].map((message) => message.id), data });
     host.log(sessionID, { report, read: batch.length, hasTurnEnded, ms: Date.now() - startedAt });
 
     if (!isLastBatch) run.isLookWanted = true;
+    turn.hasReminder ||= batch.some((message) => message.role === "reminder");
+    turn.hasUsedTools ||= batch.some((message) => message.role === "tool");
     if (batch.some((message) => message.role === "user")) run.reminded = { openItems: "", sent: 0 };
-    if (hasTurnEnded) await remindOnce(sessionID, run, turn, job.buildReminder(data));
+    if (!hasTurnEnded) return;
+    const reminder = job.buildReminder(data);
+    if (turn.hasReminder && !turn.hasUsedTools) settle(run, reminder);
+    await remindOnce(sessionID, run, turn, reminder);
+  }
+
+  // An answer without work says all there is to say about what is still open, so the same question
+  // again would only get the same answer.
+  /** @param {Run} run @param {Reminder | null} reminder */
+  function settle(run, reminder) {
+    if (reminder) run.reminded = { openItems: reminder.openItems, sent: MAX_REMINDERS_WITHOUT_PROGRESS };
   }
 
   /** @param {string} sessionID @param {Run} run @param {Run["turn"]} turn @param {Reminder | null} reminder */
@@ -169,7 +191,8 @@ export function createSidecar({ job, host }) {
   };
 }
 
-const newTurn = () => ({ isFinished: false, isReminderDue: false });
+/** @returns {Turn} */
+const newTurn = () => ({ isFinished: false, isReminderDue: false, hasReminder: false, hasUsedTools: false });
 
 /** @param {unknown} error */
 function errorText(error) {

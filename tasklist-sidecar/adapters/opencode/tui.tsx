@@ -13,7 +13,7 @@ const MARK: Record<string, string> = {
 function Tasks(props: { readonly sessionID: string }) {
   const context = usePlugin()
   const rpc = context.client.rpc(TasklistSidecar)
-  const [list, setList] = createSignal<WireList>({ tasks: [] })
+  const [list, setList] = createSignal<WireList>()
 
   const refresh = async () => {
     try {
@@ -49,8 +49,8 @@ function Tasks(props: { readonly sessionID: string }) {
     <box flexDirection="column">
       <text fg={muted()}>Tasks</text>
       <ErrorBoundary fallback={() => <text fg={muted()}>Task list failed to render.</text>}>
-        <Show when={list().tasks.length > 0} fallback={<text fg={muted()}>No tasks</text>}>
-          <For each={list().tasks}>
+        <Show when={list()?.tasks.length} fallback={<text fg={muted()}>No tasks</text>}>
+          <For each={list()?.tasks}>
             {(task) => (
               <text fg={color(task)} wrapMode="none">
                 {MARK[task.status] ?? "·"} {task.subject}
@@ -58,8 +58,13 @@ function Tasks(props: { readonly sessionID: string }) {
             )}
           </For>
         </Show>
-        <Show when={list().problem}>
-          <text fg={muted()}>Sidecar failed: {list().problem}</text>
+        <Show when={list()?.problem}>
+          <text fg={muted()}>Sidecar failed: {list()?.problem}</text>
+        </Show>
+        <Show when={list()?.model}>
+          <text fg={muted()} wrapMode="none">
+            {list()?.model} · {list()?.effort ?? "default effort"}
+          </text>
         </Show>
       </ErrorBoundary>
     </box>

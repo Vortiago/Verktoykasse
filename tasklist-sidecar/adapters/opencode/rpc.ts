@@ -9,6 +9,10 @@ export interface WireTask {
 
 export interface WireList {
   tasks: WireTask[]
+  /** The sidecar's model, as `provider/model`. */
+  model: string
+  /** Absent when the model uses its own default. */
+  effort?: string
   /** Why the last look failed. Absent when it worked. */
   problem?: string
 }
@@ -43,9 +47,11 @@ export const TasklistSidecar = Rpc.define({
               additionalProperties: false,
             },
           },
+          model: { type: "string" },
+          effort: { type: "string" },
           problem: { type: "string" },
         },
-        required: ["tasks"],
+        required: ["tasks", "model"],
         additionalProperties: false,
       },
     },

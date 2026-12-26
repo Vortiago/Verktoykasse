@@ -30,10 +30,13 @@ Rules:
 7. "evidence" is 3 to 15 words in a row, copied exactly from one message. To add or drop a task, quote [user] or [assistant].
 8. Often nothing changed. Then "changes" is [].
 
-"waiting" is true when the assistant's last message asks the user for something, or when open work needs the user before it can go on. Otherwise it is false.
+"waiting" says what holds up the open work after the assistant's last message:
+- "user": the assistant asked the user something, or the work needs the user first, for example to approve or merge.
+- "background": the work goes on without the assistant, for example in a subagent, a background command, a test run or a CI job, and the assistant continues when it reports back.
+- "nobody": the assistant could go on right now.
 
 Reply with one JSON object and nothing else:
-{"changes":[],"waiting":false}`;
+{"changes":[],"waiting":"nobody"}`;
 
 /** @param {import("./tasks.js").TaskList} list @param {Look} look */
 export function buildPrompt(list, { unread, earlier, hasTurnEnded }) {

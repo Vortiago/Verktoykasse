@@ -250,3 +250,50 @@ test("a trigger that arrives as the last look finishes still gets its look", asy
     assert.equal(records.reminders.length, depth + 1, `${depth} microtasks after the look`);
   }
 });
+
+/** Ends a turn without a reminder of its own, then ends the turn that the reminder started. */
+async function answerReminder(/** @type {import("./sidecar.js").Message[]} */ answer) {
+  const { host, records } = fakeHost();
+  const replies = [{ openItems: "a b" }, { openItems: "b" }];
+  host.generate = async () => JSON.stringify(replies.shift() ?? { openItems: "b" });
+  const sidecar = createSidecar({ job: echoJob(), host });
+  sidecar.turnStarted(SESSION);
+  records.messages = [message("1", "assistant", "stopped")];
+  await sidecar.turnEnded(SESSION);
+  sidecar.turnStarted(SESSION);
+  records.messages.push(message("2", "reminder", "still open"), ...answer);
+  await sidecar.turnEnded(SESSION);
+  return { sidecar, records };
+}
+
+test("an answer in words settles what is still open, even when it closed something", async () => {
+  const { sidecar, records } = await answerReminder([message("3", "assistant", "a is done, b waits for a run")]);
+  assert.equal(records.reminders.length, 1);
+  sidecar.turnStarted(SESSION);
+  records.messages.push(message("4", "notice", "another run finished"), message("5", "assistant", "still waiting"));
+  await sidecar.turnEnded(SESSION);
+  assert.equal(records.reminders.length, 1);
+});
+
+test("an answer that did work can get another reminder", async () => {
+  const { records } = await answerReminder([message("3", "tool", "edit a.js"), message("4", "assistant", "a is done")]);
+  assert.equal(records.reminders.length, 2);
+});
+
+test("a stopped sidecar drops the look it is in, and starts no other", async () => {
+  const controller = new AbortController();
+  const { host, records } = fakeHost({
+    generate: async () => {
+      controller.abort();
+      return "{}";
+    },
+  });
+  const sidecar = createSidecar({ job: echoJob(), host, signal: controller.signal });
+  records.messages = [message("1", "user", "one")];
+  await sidecar.turnEnded(SESSION);
+  assert.equal(records.states.size, 0);
+  assert.deepEqual(records.logs, []);
+  assert.deepEqual(records.reminders, []);
+  host.generate = async () => assert.fail("looked after the stop");
+  await sidecar.promptDelivered(SESSION);
+});

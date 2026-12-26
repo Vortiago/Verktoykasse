@@ -27,12 +27,20 @@ const EVENT_TYPES = [
   "session.deleted",
 ] as const
 
+// OpenCode can load the plugin again and drop the older copy without its cleanup, for example when a
+// config change and a reload overlap. Two copies would then follow each session. The global is shared
+// by every copy, also when OpenCode imports the module anew. It holds the running copy per location.
+const RUNNING = Symbol.for("tasklist-sidecar.running")
+const shared = globalThis as { [RUNNING]?: Map<string, AbortController> }
+
 export default Plugin.define({
   id: "tasklist-sidecar",
   async setup(ctx) {
     const settings = readSettings(ctx.options)
+    const controller = takeOver(ctx.location)
     const store = createFileStore(STATE_DIRECTORY)
     const problems = new Map<string, string>()
+    const names = new Map<string, { title: string; directory: string }>()
     const tasksOf = (sessionID: string) => (store.load(sessionID)?.data ?? tasklistJob.emptyData()).list.tasks
 
     // The sidebar reads the list through this method, so it works against a remote server.
@@ -40,15 +48,16 @@ export default Plugin.define({
       list: async (input) => {
         const { sessionID } = input as { sessionID: string }
         const problem = problems.get(sessionID)
-        // The contract has no undefined: a `problem` key without text fails the whole call.
-        return { tasks: tasksOf(sessionID), ...(problem === undefined ? {} : { problem }) }
+        // The contract has no undefined: a key without text fails the whole call.
+        return { tasks: tasksOf(sessionID), ...describe(settings), ...(problem === undefined ? {} : { problem }) }
       },
     })
 
     const host: Host = {
       ...store,
+      save: (sessionID, state) => store.save(sessionID, { ...state, session: names.get(sessionID) }),
       readMessages: async (sessionID) => toMessages(await ctx.session.context({ sessionID })),
-      generate: (prompt) => generate(ctx, settings, prompt),
+      generate: (prompt) => generate(ctx, settings, prompt, controller.signal),
       log(sessionID, entry) {
         store.log(sessionID, { ...settings, ...entry })
         if (typeof entry.problem === "string") problems.set(sessionID, entry.problem)
@@ -64,16 +73,29 @@ export default Plugin.define({
     const compacted = new Set<string>()
     await injectAfterCompaction(ctx, compacted, tasksOf)
 
-    const controller = new AbortController()
-    void followSessions(ctx, createSidecar({ job: tasklistJob, host }), compacted, controller.signal)
+    const sidecar = createSidecar({ job: tasklistJob, host, signal: controller.signal })
+    void followSessions(ctx, sidecar, { compacted, names }, controller.signal)
     return () => controller.abort()
   },
 })
 
-async function generate(ctx: Context, { model, effort }: Settings, prompt: string): Promise<string> {
+function takeOver({ directory, workspaceID }: Context["location"]): AbortController {
+  const running = (shared[RUNNING] ??= new Map())
+  const location = JSON.stringify([directory, workspaceID])
+  running.get(location)?.abort()
+  const controller = new AbortController()
+  running.set(location, controller)
+  return controller
+}
+
+function describe({ model, effort }: Settings) {
+  return { model: `${model.providerID}/${model.id}`, ...(effort === undefined ? {} : { effort }) }
+}
+
+async function generate(ctx: Context, { model, effort }: Settings, prompt: string, stopped: AbortSignal): Promise<string> {
   const result = await ctx.experimental.generate.text(
     { model: { ...model, variant: effort }, prompt },
-    { signal: AbortSignal.timeout(GENERATE_TIMEOUT_MS) },
+    { signal: AbortSignal.any([stopped, AbortSignal.timeout(GENERATE_TIMEOUT_MS)]) },
   )
   return result.text
 }
@@ -94,12 +116,20 @@ async function injectAfterCompaction(
   })
 }
 
+interface Known {
+  /** Sessions whose next model call gets the list. */
+  compacted: Set<string>
+  /** What each followed session is called, as of its last event. */
+  names: Map<string, { title: string; directory: string }>
+}
+
 async function followSessions(
   ctx: Context,
   sidecar: ReturnType<typeof createSidecar>,
-  compacted: Set<string>,
+  { compacted, names }: Known,
   signal: AbortSignal,
 ) {
+  if (signal.aborted) return
   try {
     for await (const event of ctx.event.subscribe({ types: [...EVENT_TYPES], signal })) {
       const { sessionID } = event.data
@@ -109,7 +139,16 @@ async function followSessions(
       else if (event.type === "session.deleted") {
         sidecar.forget(sessionID)
         compacted.delete(sessionID)
-      } else if (await isFollowed(ctx, sessionID)) dispatch(sidecar, event.type, sessionID)
+        names.delete(sessionID)
+      } else {
+        const session = await findFollowed(ctx, sessionID)
+        if (!session || signal.aborted) continue
+        names.set(sessionID, { title: session.title ?? "", directory: session.location.directory })
+        // The last step of a turn holds the final message. The look at the end of the turn reads it,
+        // and only that look knows that the main model has stopped.
+        if (event.type === "session.step.ended" && event.data.finish !== "tool-calls") continue
+        dispatch(sidecar, event.type, sessionID)
+      }
     }
   } catch (error) {
     if (!signal.aborted) console.error("tasklist-sidecar: the event stream ended", error)
@@ -118,12 +157,12 @@ async function followSessions(
 
 // The stream carries the sessions of every location, and each location has its own copy of this
 // plugin. A subagent is part of its parent's task, so it gets no list.
-async function isFollowed(ctx: Context, sessionID: string): Promise<boolean> {
+async function findFollowed(ctx: Context, sessionID: string) {
   try {
     const session = await ctx.session.get({ sessionID })
-    return !session.parentID && session.location.directory === ctx.location.directory
+    return !session.parentID && session.location.directory === ctx.location.directory ? session : undefined
   } catch {
-    return false // The session was deleted after the event.
+    return undefined // The session was deleted after the event.
   }
 }
 

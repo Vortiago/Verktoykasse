@@ -10,23 +10,30 @@ const add = { op: "add", subject: "Fix the login bug", evidence: "Fix the login 
 const dataAfter = (reply) => tasklistJob.applyReply(tasklistJob.emptyData(), reply, look).data;
 
 test("the prompt holds the open tasks and the new messages", () => {
-  const prompt = tasklistJob.buildPrompt(dataAfter({ changes: [add], waiting: false }), look);
+  const prompt = tasklistJob.buildPrompt(dataAfter({ changes: [add], waiting: "nobody" }), look);
   assert.match(prompt, /#1 \[pending\] Fix the login bug/);
   assert.match(prompt, /\[user\]\nFix the login bug/);
 });
 
 test("an open task gives a reminder that names it", () => {
-  assert.match(tasklistJob.buildReminder(dataAfter({ changes: [add], waiting: false }))?.text ?? "", /#1 .*Fix the login bug/);
+  assert.match(tasklistJob.buildReminder(dataAfter({ changes: [add], waiting: "nobody" }))?.text ?? "", /#1 .*Fix the login bug/);
 });
 
-test("no reminder while the main model waits on the user", () => {
-  assert.equal(tasklistJob.buildReminder(dataAfter({ changes: [add], waiting: true })), null);
+test("no reminder while the open work waits for the user or for background work", () => {
+  for (const waiting of ["user", "background"]) {
+    assert.equal(tasklistJob.buildReminder(dataAfter({ changes: [add], waiting })), null);
+  }
+});
+
+test("only waiting for the user counts as waiting on the user", () => {
+  assert.equal(dataAfter({ changes: [add], waiting: "user" }).isWaitingOnUser, true);
+  assert.equal(dataAfter({ changes: [add], waiting: "background" }).isWaitingOnUser, false);
 });
 
 test("no reminder for a finished list", () => {
-  assert.equal(tasklistJob.buildReminder(dataAfter({ changes: [{ ...add, status: "completed" }], waiting: false })), null);
+  assert.equal(tasklistJob.buildReminder(dataAfter({ changes: [{ ...add, status: "completed" }], waiting: "nobody" })), null);
 });
 
 test("a reply without a list of changes throws", () => {
-  assert.throws(() => dataAfter({ waiting: false }), /expected changes as a list/);
+  assert.throws(() => dataAfter({ waiting: "nobody" }), /expected changes as a list/);
 });

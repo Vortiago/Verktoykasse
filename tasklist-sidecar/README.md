@@ -36,12 +36,12 @@ Set the model and its effort in `opencode.jsonc`:
 
 If you set `model` without `effort`, the model uses its own default. If a look
 fails, the sidebar shows the reason, for example an effort the model does not
-have.
+have. The sidebar also shows the model and the effort in use.
 
 ## What it does
 
-The sidecar looks at the session after each user prompt, after the first step of
-a turn and every third step after that, and when the turn ends. Each look sends
+The sidecar looks at the session after each user prompt, after the first step
+with a tool in a turn and every third one after that, and when the turn ends. Each look sends
 the new messages and the current list to the model. The model returns changes:
 `add`, `start`, `complete` or `drop`.
 
@@ -59,13 +59,16 @@ the new messages and the current list to the model. The model returns changes:
 ### Reminders
 
 When a turn ends with open tasks, the main model gets one message that names
-them. It finishes each one, or says that it is done, no longer needed, or
-waiting on the user. The sidecar reads that answer in its next look.
+them. It goes on with what it can, and says for each other task that it is done,
+no longer needed, or what it waits for. The sidecar reads that answer in its next
+look.
 
 There is no reminder:
 
 - after two reminders without progress
-- when the main model waits on the user
+- after an answer in words alone, until something changes
+- when the open work waits for the user, or for background work such as a
+  subagent or a CI job
 - in the `plan` agent
 - after an interrupt or a failure
 - when a new turn has already started
@@ -79,7 +82,8 @@ message.
 
 Each session has two files in `~/.opencode/tasklist-sidecar/`:
 
-- `<sessionID>.json` holds the list and the ids of the messages already read.
+- `<sessionID>.json` holds the list, the title and the directory of the session,
+  and the ids of the messages already read.
 - `<sessionID>.log.jsonl` holds one line per decision: the changes applied, the
   changes rejected and why, the reminders, the model, and the time it took. The
   lines quote the conversation.

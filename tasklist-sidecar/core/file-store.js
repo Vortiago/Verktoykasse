@@ -1,6 +1,6 @@
 // Two files per session: `<id>.json` holds the current state, and `<id>.log.jsonl` holds every
 // decision, so a person can measure what the sidecar got right.
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** @typedef {import("./sidecar.js").SavedState} SavedState */
@@ -17,12 +17,15 @@ export function createFileStore(directory) {
       try {
         return JSON.parse(readFileSync(pathFor(sessionID, ".json"), "utf8"));
       } catch {
-        return undefined; // No file yet, or a half-written one. The next look starts afresh.
+        return undefined; // No file yet, or a damaged one. The next look starts afresh.
       }
     },
     /** @param {string} sessionID @param {SavedState} state */
     save(sessionID, state) {
-      writeFileSync(pathFor(sessionID, ".json"), `${JSON.stringify(state, null, 2)}\n`);
+      // Another program can read this file at any time, and a rename never shows it half a file.
+      const path = pathFor(sessionID, ".json");
+      writeFileSync(`${path}.tmp`, `${JSON.stringify(state, null, 2)}\n`);
+      renameSync(`${path}.tmp`, path);
     },
     /** @param {string} sessionID @param {Record<string, unknown>} entry */
     log(sessionID, entry) {
