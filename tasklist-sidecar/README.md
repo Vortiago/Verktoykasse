@@ -1,0 +1,106 @@
+# tasklist-sidecar
+
+A small model that follows a coding session, keeps its task list, and reminds
+the main model of what is open. The main model has no task tools and spends no
+tokens on the list.
+
+It runs in [OpenCode](https://opencode.ai) 2.6.7 or later. The core knows
+nothing about OpenCode, so another tool needs only an adapter, and another
+sidecar needs only a job.
+
+## Install
+
+```sh
+opencode plugin add 'github:Vortiago/Verktoykasse#main::path:tasklist-sidecar'
+```
+
+Install it on the machine that runs the OpenCode server.
+
+## Settings
+
+Set the model and its effort in `opencode.jsonc`:
+
+```jsonc
+"plugins": [
+  {
+    "package": "github:Vortiago/Verktoykasse#main::path:tasklist-sidecar",
+    "options": { "model": "anthropic/claude-haiku-5-5", "effort": "low" }
+  }
+]
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `model` | `anthropic/claude-haiku-5-5` | any model from `opencode models`, as `provider/model` |
+| `effort` | `low` for the default model | the name of a variant of that model |
+
+If you set `model` without `effort`, the model uses its own default. If a look
+fails, the sidebar shows the reason, for example an effort the model does not
+have.
+
+## What it does
+
+The sidecar looks at the session after each user prompt, after the first step of
+a turn and every third step after that, and when the turn ends. Each look sends
+the new messages and the current list to the model. The model returns changes:
+`add`, `start`, `complete` or `drop`.
+
+- **Every change needs a quote from the conversation.** A change without one is
+  rejected, so an invented task does not reach the list.
+- **One look runs at a time in each session.** Triggers that arrive meanwhile
+  become one more look, so a slow model looks less often.
+- **A failed look loses nothing.** Its messages are part of the next look.
+- **A finished list clears** when the user asks for new work.
+- **Subagents get no list.** Their work is part of the parent's task.
+
+### Reminders
+
+When a turn ends with open tasks, the main model gets one message that names
+them. It finishes each one, or says that it is done, no longer needed, or
+waiting on the user. The sidecar reads that answer in its next look.
+
+There is no reminder:
+
+- after two reminders without progress
+- when the main model waits on the user
+- in the `plan` agent
+- after an interrupt or a failure
+- when a new turn has already started
+
+### After a compaction
+
+The first model call after a finished compaction gets the list once, as its last
+message.
+
+## Files
+
+Each session has two files in `~/.opencode/tasklist-sidecar/`:
+
+- `<sessionID>.json` holds the list and the ids of the messages already read.
+- `<sessionID>.log.jsonl` holds one line per decision: the changes applied, the
+  changes rejected and why, the reminders, the model, and the time it took. The
+  lines quote the conversation.
+
+## Layout
+
+- `core/` holds the loop: triggers, unread messages, one look at a time, and the
+  reminder limit.
+- `jobs/tasklist/` holds the prompt, the checks on each change, and the reminder
+  text. Every function is pure.
+- `adapters/opencode/` connects both to OpenCode, and draws the sidebar.
+
+To build another sidecar, write a `Job`. To support another tool, write a
+`Host`. `core/sidecar.js` defines both types.
+
+Run the gate with `node tools/check.mjs`.
+
+## Limits
+
+- `opencode run --standalone` stops its server when the turn ends, so the last
+  look and the reminder do not run there.
+- A local server that takes one request at a time makes the sidecar and the main
+  model wait for each other. A look stops after three minutes.
+
+## Licence
+
+MIT

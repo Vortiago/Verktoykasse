@@ -1,11 +1,9 @@
-// The sidebar half of the package. One component in the `sidebar.content` slot shows the session's
-// task list. It reads the list from the server over RPC, so the sidebar works against a remote server.
+// The sidebar half. One component in the `sidebar.content` slot shows the session's task list. It
+// asks the server for the list, so it works against a remote server.
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import { ErrorBoundary, For, Show, createSignal, onCleanup, onMount } from "solid-js"
-import { Tasklist, type WireTask } from "./rpc"
+import { TasklistSidecar, type WireList, type WireTask } from "./rpc.ts"
 
-// One constant holds the state marks. The classic glyphs (☐ ◐ ☑) are the safe fallback; a colour
-// emoji may panic a renderer.
 const MARK: Record<string, string> = {
   pending: "⬜",
   in_progress: "🔄",
@@ -14,13 +12,12 @@ const MARK: Record<string, string> = {
 
 function Tasks(props: { readonly sessionID: string }) {
   const context = usePlugin()
-  const rpc = context.client.rpc(Tasklist)
-  const [tasks, setTasks] = createSignal<WireTask[]>([])
+  const rpc = context.client.rpc(TasklistSidecar)
+  const [list, setList] = createSignal<WireList>({ tasks: [] })
 
   const refresh = async () => {
     try {
-      const result = (await rpc.list({ sessionID: props.sessionID })) as { tasks?: WireTask[] }
-      setTasks(result.tasks ?? [])
+      setList((await rpc.list({ sessionID: props.sessionID })) as WireList)
     } catch {
       // The server half may be absent, or the server may be down. Keep the last list.
     }
@@ -45,14 +42,15 @@ function Tasks(props: { readonly sessionID: string }) {
     })
   })
 
-  const color = (task: WireTask) => (task.status === "completed" ? context.theme.text.muted : context.theme.text.base)
+  const muted = () => context.theme.text.muted
+  const color = (task: WireTask) => (task.status === "completed" ? muted() : context.theme.text.base)
 
   return (
     <box flexDirection="column">
-      <text fg={context.theme.text.muted}>Tasks</text>
-      <ErrorBoundary fallback={() => <text fg={context.theme.text.muted}>Task list failed to render.</text>}>
-        <Show when={tasks().length > 0} fallback={<text fg={context.theme.text.muted}>No tasks</text>}>
-          <For each={tasks()}>
+      <text fg={muted()}>Tasks</text>
+      <ErrorBoundary fallback={() => <text fg={muted()}>Task list failed to render.</text>}>
+        <Show when={list().tasks.length > 0} fallback={<text fg={muted()}>No tasks</text>}>
+          <For each={list().tasks}>
             {(task) => (
               <text fg={color(task)} wrapMode="none">
                 {MARK[task.status] ?? "·"} {task.subject}
@@ -60,13 +58,16 @@ function Tasks(props: { readonly sessionID: string }) {
             )}
           </For>
         </Show>
+        <Show when={list().problem}>
+          <text fg={muted()}>Sidecar failed: {list().problem}</text>
+        </Show>
       </ErrorBoundary>
     </box>
   )
 }
 
 export default Plugin.define({
-  id: "tasklist.tui",
+  id: "tasklist-sidecar.tui",
   setup(context) {
     return context.ui.slot({
       append: "sidebar.content",
