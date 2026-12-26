@@ -1,18 +1,15 @@
 # opencode-auto-compact
 
-An [OpenCode](https://opencode.ai) 2 plugin that compacts a session at a good
-moment, and with a better compaction prompt.
+[OpenCode](https://opencode.ai) compacts your session when the context is almost
+full, often while the agent is in the middle of something. This plugin does it
+at a better time:
 
-OpenCode compacts when the context is almost full, which is often in the middle
-of a turn. This plugin compacts at two other moments:
+- **When a turn ends** and the context has grown large.
+- **When you take a break**, just before the prompt cache expires. You come back
+  to a small context, and do not pay full price for the old one.
 
-- **When a turn ends** and the context is large. The agent has finished its
-  answer, so nothing is cut off.
-- **When a session is idle** and its prompt cache is about to expire. The
-  compaction still reads the cache, and your next message starts from a small
-  context.
-
-OpenCode's own compaction stays on for a turn that fills the context by itself.
+It also brings a better [compaction prompt](prompt.md). The agent keeps what you
+asked for, what you corrected, and where it stopped.
 
 ## Install
 
@@ -20,78 +17,43 @@ OpenCode's own compaction stays on for a turn that fills the context by itself.
 opencode plugin add 'github:Vortiago/Verktoykasse#main::path:opencode-auto-compact'
 ```
 
-## Options
+It works without any settings.
 
-Every option has a default. This example shows the defaults, and a lower
-maximum for OpenAI, which doubles the input price of a request above 272k tokens:
+## Settings
+
+Change the limits in your OpenCode config, for every model or for some:
 
 ```jsonc
 {
   "package": "github:Vortiago/Verktoykasse#main::path:opencode-auto-compact",
   "options": {
-    "threshold": "70%",
-    "max": 300000,
-    "idle": { "min": 150000 },
+    "threshold": "70%",          // compact at this share of the model's window
+    "max": 300000,               // but never later than this many tokens
+    "idle": { "min": 150000 },   // smallest context to compact in a break, or false
     "models": {
-      "openai/*": { "max": 260000 }
+      "openai/*": { "max": 260000 }  // OpenAI charges more above 272k
     }
   }
 }
 ```
 
-| Option | Meaning |
-| --- | --- |
-| `threshold` | The context size that starts a compaction when a turn ends. A share of the model's window, or a token count. |
-| `max` | The upper limit for `threshold`, in tokens. |
-| `idle.min` | The smallest context that an idle compaction is worth. `"idle": false` turns idle compaction off. |
-| `models` | The same options for one model (`provider/model`) or a group (`provider/*`). The longest match wins. |
-
-## Idle compaction
-
-The plugin waits for 90% of the cache lifetime, counted from the last request.
-The lifetime is the `cache.ttl` setting of the provider or model. Without that
-setting it is 5 minutes for Anthropic and 30 minutes for OpenAI. Another provider
-gets no idle compaction until you set `cache.ttl` for it.
-
-With 5 minutes, a short break is enough to compact the session. Set a longer
-lifetime for Claude to prevent that:
+**Do you use Claude?** Its cache lasts only 5 minutes by default, so a short
+break is enough to compact. Make it last an hour:
 
 ```jsonc
 "providers": { "anthropic": { "settings": { "cache": { "ttl": "1h" } } } }
 ```
 
-## What it leaves alone
+## Good to know
 
-- A subagent, and an archived session.
-- A turn that failed or that you interrupted.
-- A session that waits for a subagent.
-
-A command that runs in the background does not hold a compaction back, because a
-development server would then hold it back for good.
-
-## Compaction prompt
-
-[`prompt.md`](prompt.md) replaces OpenCode's compaction prompt for every
-compaction, also the ones you start with `/compact`. It keeps your requests and
-corrections word for word, and it records where the work stopped.
-
-OpenCode has no setting for the prompt, so the plugin replaces the text in the
-request. When an OpenCode update changes the wording, the plugin does not find
-the text. It then writes a warning to the server log, and OpenCode's own prompt is
-used.
-
-## Compaction model
-
-A compaction uses the model of the session. OpenCode's `agents.compaction.model`
-setting selects another one. A cheaper model often costs more here, because it
-cannot read the prompt cache of the session and pays full price for the whole
-conversation.
-
-## Log
-
-The plugin writes one line for each compaction to
-`~/.opencode/auto-compact/log.jsonl`: what started it, the size before, the cost
-and the tokens. A second line holds the size at the first response after it.
+- Compaction in a break works for Anthropic and OpenAI. For another provider, set
+  its `cache.ttl` first.
+- Subagents are left alone, and so is a session that waits for one.
+- The session's own model writes the summary. A cheaper one often costs more,
+  because it cannot read the cache.
+- `~/.opencode/auto-compact/log.jsonl` shows each compaction and its cost.
+- An OpenCode update can change the text this plugin replaces. You then get
+  OpenCode's own prompt, and a warning in the server log.
 
 ## Licence
 
