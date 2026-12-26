@@ -37,10 +37,23 @@ class FindLongComments(unittest.TestCase):
     def test_keeps_the_tags_a_type_checker_reads(self):
         self.assertEqual(self.find("/**\n * a\n" + " * @param {x} y\n" * 6 + " */\n", ".js"), [])
 
+    def test_ignores_the_contents_of_a_literal(self):
+        lines = "# a\n" * 6
+        sources = {".py": f'x = """\n{lines}"""\n', ".sh": f"cat <<'EOF'\n{lines}EOF\n",
+                   ".ps1": f"$x = @'\n{lines}'@\n", ".js": "x = `\n" + "// a\n" * 6 + "`;\n"}
+        for suffix, source in sources.items():
+            with self.subTest(suffix):
+                self.assertEqual(self.find(source, suffix), [])
+
+    def test_a_quote_in_a_comment_opens_no_literal(self):
+        for suffix, mark in {".py": "#", ".sh": "#", ".ps1": "#", ".js": "//"}.items():
+            with self.subTest(suffix):
+                self.assertEqual(self.find(f"{mark} the user's `x\n" * 5, suffix), [(1, 5)])
+
 
 class ParseAddedLines(unittest.TestCase):
-    def test_reads_added_lines_of_code_files_only(self):
-        diff = "+++ a.js\n@@ -0,0 +3,2 @@\n+x\n+y\n+++ b.md\n@@ -1 +1 @@\n+z\n+++ c.sh\n@@ -4,2 +3,0 @@\n"
+    def test_reads_the_added_lines_of_each_file(self):
+        diff = "+++ a.js\n@@ -0,0 +3,2 @@\n+x\n+y\n+++ c.sh\n@@ -4,2 +3,0 @@\n"
         self.assertEqual(parse_added_lines(diff), {"a.js": {3, 4}})
 
 
@@ -90,7 +103,8 @@ class Hook(unittest.TestCase):
         (self.repo / "new.js").write_text(TEN_LINES)
 
     def payload(self, event, **fields):
-        return json.dumps({"hook_event_name": event, "session_id": "s", "cwd": str(self.repo), **fields})
+        return json.dumps({"hook_event_name": event, "session_id": "s", "prompt_id": "first",
+                           "cwd": str(self.repo), **fields})
 
     def fire(self, event, **fields):
         path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
@@ -171,27 +185,50 @@ class Hook(unittest.TestCase):
     def test_a_notice_from_claude_code_is_not_a_request(self):
         self.prompt()
         self.add_code()
-        self.prompt("<task-notification>done</task-notification>")
-        self.assertIn('"Add the parser"', self.fire("Stop"))
+        self.prompt("<task-notification>done</task-notification>", prompt_id="notice")
+        self.assertIn('"Add the parser"', self.fire("Stop", prompt_id="notice"))
 
     def shell_to_fire(self, event, **fields):
         return f"echo '{self.payload(event, **fields)}' | '{sys.executable}' '{HOOK}'"
 
     def test_wakes_the_agent_when_a_newer_request_is_already_done(self):
-        newer_request = self.shell_to_fire("UserPromptSubmit", prompt="Now the docs")
-        its_stop = self.shell_to_fire("Stop")
+        newer_request = self.shell_to_fire("UserPromptSubmit", prompt="Now the docs", prompt_id="newer")
+        its_stop = self.shell_to_fire("Stop", prompt_id="newer")
         self.reviewer_answers("- new.js:1: a finding", during_review=f"{newer_request}\n{its_stop}")
         self.prompt()
         self.add_code()
         self.assertIn('"Add the parser"', self.fire("Stop"))
 
     def test_holds_the_note_while_the_agent_is_on_a_newer_request(self):
-        newer_request = self.shell_to_fire("UserPromptSubmit", prompt="Now the docs")
+        newer_request = self.shell_to_fire("UserPromptSubmit", prompt="Now the docs", prompt_id="newer")
         self.reviewer_answers("- new.js:1: a finding", during_review=newer_request)
         self.prompt()
         self.add_code()
         self.assertEqual(self.fire("Stop"), "")
-        self.assertIn("a finding", self.fire("Stop"))
+        self.assertIn("a finding", self.fire("Stop", prompt_id="newer"))
+
+    def test_a_late_stop_reviews_its_own_request(self):
+        self.prompt()
+        self.add_code()
+        self.prompt("Now the docs", prompt_id="newer")
+        self.assertEqual(self.fire("Stop"), "")
+        self.assertIn('"Add the parser"', self.fire("Stop", prompt_id="newer"))
+
+    def test_leaves_a_document_out_of_the_diff(self):
+        self.prompt()
+        self.add_code()
+        (self.repo / "README.md").write_text("a long document\n")
+        self.commit()
+        self.fire("Stop")
+        self.assertNotIn("a long document", (self.home / "diff").read_text())
+
+    def test_keeps_two_repos_with_similar_names_apart(self):
+        twins = [self.repo.parent / "repo-a", self.repo.parent / "repo_a"]
+        for twin in twins:
+            subprocess.run(["git", "clone", "-q", self.repo, twin], check=True)
+        self.prompt(cwd=str(self.repo.parent))
+        (twins[0] / "new.js").write_text(TEN_LINES)
+        self.assertIn("a finding", self.fire("Stop", cwd=str(self.repo.parent)))
 
     def test_reports_only_long_comments_without_a_reviewer(self):
         self.reviewer_answers("not signed in", is_error=True)

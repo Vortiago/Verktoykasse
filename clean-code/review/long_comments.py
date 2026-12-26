@@ -1,13 +1,35 @@
 """Finds the comments past the length limit, the one rule a script can check."""
+import re
+
 from snapshots import HASH_SUFFIXES
 
 MAX_COMMENT_LINES = 4
+
+# Each pattern matches a comment or a literal, whichever starts first, so a quote
+# inside a comment opens no literal and a # inside a literal opens no comment.
+SHELL_LITERAL = re.compile(r"""(?P<comment>(?<!\S)\#[^\n]*) | \\. | '[^']*' | "(?:\\.|[^"\\])*"
+    | <<-?[ ]*(?P<quote>['"]?)(?P<tag>\w+)(?P=quote)[^\n]*\n(?s:.*?)^\s*(?P=tag)$""", re.M | re.X)
+POWERSHELL_LITERAL = re.compile(r"""(?P<comment><\#(?s:.*?)\#>|\#[^\n]*)
+    | @'\n(?s:.*?)^'@ | @"\n(?s:.*?)^"@ | '[^'\n]*' | "(?:`.|[^"`\n])*" """, re.M | re.X)
+SCRIPT_LITERAL = re.compile(r"""(?P<comment>\#[^\n]*) | \"{3}(?s:.*?)\"{3} | '{3}(?s:.*?)'{3}
+    | "(?:\\.|[^"\\\n])*" | '(?:\\.|[^'\\\n])*'""", re.X)
+SLASH_LITERAL = re.compile(r"""(?P<comment>//[^\n]*|/\*(?s:.*?)\*/) | `(?s:\\.|[^`\\])*`
+    | "(?:\\.|[^"\\\n])*" | '(?:\\.|[^'\\\n])*'""", re.X)
+LITERALS = {".sh": SHELL_LITERAL, ".bash": SHELL_LITERAL, ".ps1": POWERSHELL_LITERAL,
+            ".psm1": POWERSHELL_LITERAL, ".py": SCRIPT_LITERAL, ".rb": SCRIPT_LITERAL}
+
+
+def blank_literals(source, suffix):
+    """Empties each string and heredoc, and keeps the line numbers."""
+    def blank(match):
+        return match[0] if match["comment"] else "\n" * match[0].count("\n")
+    return LITERALS.get(suffix, SLASH_LITERAL).sub(blank, source)
 
 
 def find_comment_lines(source, suffix):
     """Line numbers of whole-line prose comments. A tag or a directive is a tool's input, not prose."""
     numbers, in_block = [], False
-    for number, line in enumerate(source.splitlines(), 1):
+    for number, line in enumerate(blank_literals(source, suffix).splitlines(), 1):
         text = line.strip()
         if suffix in HASH_SUFFIXES:
             is_comment = text.startswith("#") and not text.startswith(("#!", "#requires"))

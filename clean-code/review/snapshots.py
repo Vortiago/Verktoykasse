@@ -1,4 +1,5 @@
 """Finds the code a turn added, by comparing git trees taken at its start and end."""
+import hashlib
 import os
 import re
 import shutil
@@ -9,6 +10,7 @@ SLASH_SUFFIXES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".cs", ".css", "
                   ".go", ".rs", ".c", ".h", ".cpp", ".hpp", ".kt", ".swift", ".php", ".scss"}
 HASH_SUFFIXES = {".sh", ".bash", ".ps1", ".psm1", ".py", ".rb"}
 CODE_SUFFIXES = SLASH_SUFFIXES | HASH_SUFFIXES
+CODE_PATHSPECS = [f"*{suffix}" for suffix in sorted(CODE_SUFFIXES)]
 
 
 def git(repo, *args, stdin=None, env=None):
@@ -36,9 +38,9 @@ def find_repos(cwd):
 class Snapshots:
     """Git trees of a repo's code files, kept outside the repo."""
 
-    def __init__(self, repo, session_folder):
+    def __init__(self, repo, request_folder):
         self.repo = repo
-        self.folder = session_folder / re.sub(r"\W", "_", str(repo))
+        self.folder = request_folder / hashlib.sha256(str(repo).encode()).hexdigest()
         self.saved = self.folder / "tree"
         self.env = {
             "GIT_INDEX_FILE": str(self.folder / "index"),
@@ -70,17 +72,17 @@ class Snapshots:
         if not self.saved.exists():
             return ""
         return git(self.repo, "diff", f"--unified={context_lines}", "--no-color", "--no-ext-diff",
-                   "--no-prefix", self.saved.read_text(), self.take(), env=self.env)
+                   "--no-prefix", self.saved.read_text(), self.take(), "--", *CODE_PATHSPECS, env=self.env)
 
 
 def parse_added_lines(diff):
-    """{path: set of added line numbers} for the code files in a --unified=0 --no-prefix diff."""
+    """{path: set of added line numbers} of a --unified=0 --no-prefix diff."""
     added, path = {}, None
     for line in diff.splitlines():
         if line.startswith("+++ "):
             path = line[4:].rstrip("\t")
         hunk = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
-        if hunk and Path(path).suffix in CODE_SUFFIXES:
+        if hunk:
             start, length = int(hunk[1]), int(hunk[2] or 1)
             added.setdefault(path, set()).update(range(start, start + length))
     return {path: lines for path, lines in added.items() if lines}

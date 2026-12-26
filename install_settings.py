@@ -59,7 +59,7 @@ def register_opencode_rules(config_dir, pattern):
     settings = Path(config_dir, "opencode.json")
     data = read_json(settings)
     instructions = data.setdefault("instructions", [])
-    if pattern in instructions or pattern in read_text(settings.with_suffix(".jsonc")):
+    if pattern in instructions:
         print("ok      OpenCode instructions already name the rules")
         return
     instructions.append(pattern)

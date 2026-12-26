@@ -49,11 +49,13 @@ check "opencode: a second install adds no second entry" count_is 1 "$GLOB" "$con
 
 home=$(new_home); config=$home/.config/opencode; mkdir -p "$config"
 echo '{"model": "a/b", "instructions": ["mine.md"]}' >"$config/opencode.json"
-echo '{ /* mine */ }' >"$config/opencode.jsonc"
+echo '{ /* mine: "~/.config/opencode/rules/*.md" */ }' >"$config/opencode.jsonc"
 install_into "$home" --target opencode clean-code
 check "opencode: the user's model stays" count_is 1 '"a/b"' "$config/opencode.json"
 check "opencode: the user's instructions stay" count_is 1 '"mine.md"' "$config/opencode.json"
-check "opencode: a commented config is left alone" count_is 1 '{ /* mine */ }' "$config/opencode.jsonc"
+check "opencode: a commented config is left alone" count_is 1 '{ /* mine: ' "$config/opencode.jsonc"
+check "opencode: a glob in a comment does not count as registered" \
+  count_is 1 "$GLOB" "$config/opencode.json"
 
 home=$(new_home); config=$home/.config/opencode; mkdir -p "$config"
 echo '{ /* mine */ }' >"$config/opencode.json"

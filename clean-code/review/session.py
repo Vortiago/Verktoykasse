@@ -1,0 +1,94 @@
+"""What the hook remembers between the events of one Claude Code session."""
+import shutil
+import time
+from pathlib import Path
+
+STATE_ROOT = Path.home() / ".cache" / "verktoykasse" / "clean-code-review"
+STATE_LIFETIME_SECONDS = 7 * 24 * 3600
+
+
+class Request:
+    """One message from the user, and the work the agent does for it."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self._text = folder / "text"
+        self._stopped = folder / "stopped"
+        self._claimed = folder / "claimed"
+
+    def start(self, text):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self._text.write_text(text, encoding="utf-8")
+
+    def text(self):
+        return self._text.read_text(encoding="utf-8")
+
+    def resume(self):
+        self._stopped.unlink(missing_ok=True)
+
+    def stop(self):
+        self._stopped.touch()
+
+    def is_stopped(self):
+        return self._stopped.exists()
+
+    def claim_review(self):
+        """False when this request already had its one review."""
+        try:
+            self._claimed.touch(exist_ok=False)
+        except FileExistsError:
+            return False
+        return True
+
+
+class Session:
+    """Finds a request by prompt_id: a background Stop can run after the next message arrived."""
+
+    def __init__(self, session_id):
+        self.folder = STATE_ROOT / session_id
+        self._prompts = self.folder / "prompts"
+        self._prompts.mkdir(parents=True, exist_ok=True)
+        self._newest = self.folder / "newest"
+        self._held = self.folder / "held"
+
+    def _request(self, request_id):
+        return Request(self.folder / "requests" / request_id)
+
+    def start_request(self, prompt_id, text):
+        request = self._request(prompt_id)
+        request.start(text)
+        (self._prompts / prompt_id).write_text(prompt_id)
+        self._newest.write_text(prompt_id)
+        return request
+
+    def resume_newest_request(self, prompt_id):
+        """For a prompt that Claude Code sent itself: the agent goes on with the user's request."""
+        if self._newest.exists():
+            newest = self._newest.read_text()
+            (self._prompts / prompt_id).write_text(newest)
+            self._request(newest).resume()
+
+    def find_request(self, prompt_id):
+        """None when the hook was installed after this prompt."""
+        prompt = self._prompts / prompt_id
+        return self._request(prompt.read_text()) if prompt.exists() else None
+
+    def is_working(self):
+        return not self._request(self._newest.read_text()).is_stopped()
+
+    def hold(self, note):
+        self._held.write_text(note, encoding="utf-8")
+
+    def take_held(self):
+        if not self._held.exists():
+            return ""
+        note = self._held.read_text(encoding="utf-8")
+        self._held.unlink()
+        return note
+
+
+def remove_old_sessions():
+    oldest = time.time() - STATE_LIFETIME_SECONDS
+    for session in STATE_ROOT.glob("*"):
+        if session.stat().st_mtime < oldest:
+            shutil.rmtree(session, ignore_errors=True)
