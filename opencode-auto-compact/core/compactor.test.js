@@ -91,12 +91,25 @@ test("a session this plugin does not follow is left alone", async () => {
   assert.deepEqual(compacted, []);
 });
 
-test("a turn that waits for a subagent has not ended", async () => {
-  const { compacted, state, turn } = start();
+test("a session that waits for a subagent is compacted, at the end of its turn and when idle", async () => {
+  for (const size of [310_000, 200_000]) {
+    const { compacted, state, turn } = start();
+    state.subagents = true;
+    await turn(size);
+    await pass(4.5 * MINUTE);
+    assert.deepEqual(compacted, ["s"]);
+  }
+});
+
+test("waitForSubagents holds the compaction back until the subagents are done", async () => {
+  const { compacted, state, turn } = start({ options: { waitForSubagents: true } });
   state.subagents = true;
   await turn(310_000);
   await pass(5 * MINUTE);
   assert.deepEqual(compacted, []);
+  state.subagents = false;
+  await turn(311_000);
+  assert.deepEqual(compacted, ["s"]);
 });
 
 test("an idle session is compacted at 90% of the cache lifetime", async () => {

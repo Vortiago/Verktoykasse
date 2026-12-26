@@ -1,10 +1,10 @@
 // The options a user writes in the OpenCode config, resolved for one model.
 
-/** @typedef {{ threshold: string | number, max: number, idle: { min: number } | false }} Settings */
+/** @typedef {{ threshold: string | number, max: number, idle: { min: number } | false, waitForSubagents: boolean }} Settings */
 /** @typedef {{ providerID: string, id: string }} ModelRef */
 
 /** @type {Settings} */
-const DEFAULTS = { threshold: "70%", max: 300_000, idle: { min: 150_000 } };
+const DEFAULTS = { threshold: "70%", max: 300_000, idle: { min: 150_000 }, waitForSubagents: false };
 
 /**
  * Reads the options once, so a mistake fails when the plugin loads and not at the end of a turn.
@@ -43,13 +43,14 @@ function matches(pattern, name) {
  * @returns {Settings}
  */
 function merge(base, value, where) {
-  const { threshold = base.threshold, max = base.max, idle, ...unknown } = value;
+  const { threshold = base.threshold, max = base.max, idle, waitForSubagents = base.waitForSubagents, ...unknown } = value;
   const [extra] = Object.keys(unknown);
-  if (extra) throw new Error(`${where}: expected threshold, max or idle, got ${extra}`);
+  if (extra) throw new Error(`${where}: expected threshold, max, idle or waitForSubagents, got ${extra}`);
   return {
     threshold: readThreshold(threshold, where),
     max: readTokens(max, `${where}.max`),
     idle: readIdle(idle, base.idle, where),
+    waitForSubagents: readBoolean(waitForSubagents, `${where}.waitForSubagents`),
   };
 }
 
@@ -78,6 +79,15 @@ function readIdle(value, base, where) {
   const [extra] = Object.keys(unknown);
   if (extra) throw new Error(`${where}.idle: expected min, got ${extra}`);
   return { min: readTokens(min, `${where}.idle.min`) };
+}
+
+/**
+ * @param {unknown} value
+ * @param {string} where
+ */
+function readBoolean(value, where) {
+  if (typeof value === "boolean") return value;
+  throw new Error(`${where}: expected true or false, got ${JSON.stringify(value)}`);
 }
 
 /**

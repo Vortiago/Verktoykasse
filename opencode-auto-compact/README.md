@@ -30,6 +30,7 @@ Change the limits in your OpenCode config, for every model or for some:
     "threshold": "70%",          // compact at this share of the model's window
     "max": 300000,               // but never later than this many tokens
     "idle": { "min": 150000 },   // smallest context to compact in a break, or false
+    "waitForSubagents": false,   // true: do not compact while a subagent runs
     "models": {
       "openai/*": { "max": 260000 }  // OpenAI charges more above 272k
     }
@@ -48,7 +49,8 @@ break is enough to compact. Make it last an hour:
 
 - Compaction in a break works for Anthropic and OpenAI. For another provider, set
   its `cache.ttl` first.
-- Subagents are left alone, and so is a session that waits for one.
+- A session that waits for a subagent or a command is compacted too. The summary
+  lists what still runs. The subagents themselves are left alone.
 - The session's own model writes the summary. A cheaper one often costs more,
   because it cannot read the cache.
 - `~/.opencode/auto-compact/log.jsonl` shows each compaction and its cost.

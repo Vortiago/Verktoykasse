@@ -125,7 +125,8 @@ export function createCompactor({ host, settingsFor }) {
       const canIdle = settings.idle !== false && size >= settings.idle.min && lifetime !== undefined;
       if (!isTooLarge && !canIdle) return;
 
-      if (!(await host.readSession(sessionID)).followed || (await host.hasRunningSubagent(sessionID))) return;
+      if (!(await host.readSession(sessionID)).followed) return;
+      if (settings.waitForSubagents && (await host.hasRunningSubagent(sessionID))) return;
       // A new turn started while this one was read.
       if (!session.hasResponse) return;
       if (isTooLarge) return compact(sessionID, session, "turn-end");

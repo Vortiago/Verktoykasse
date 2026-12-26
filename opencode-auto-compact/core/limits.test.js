@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { cacheLifetime, turnEndLimit } from "./limits.js";
 
 /** @type {import("./settings.js").Settings} */
-const settings = { threshold: "70%", max: 300_000, idle: false };
+const settings = { threshold: "70%", max: 300_000, idle: false, waitForSubagents: false };
 
 test("the limit is a share of the window, up to the maximum", () => {
   assert.equal(turnEndLimit({ context: 262_144 }, settings), 183_500.8);

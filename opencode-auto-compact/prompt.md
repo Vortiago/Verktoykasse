@@ -14,7 +14,7 @@ The requests, corrections and preferences that still apply, word for word, oldes
 What was decided and why, including the options the user rejected.
 
 ## Work State
-What is completed, active and blocked. Name the branch and the worktree, and say what is uncommitted, committed, pushed or merged.
+What is completed, active and blocked. Name the branch and the worktree, and say what is uncommitted, committed, pushed or merged. List each subagent and background command that still runs, with its ID and what to do with its result.
 
 ## Current Work
 What was being done right before this handoff. Quote the latest request of the user, and the point where the work stopped, word for word.
