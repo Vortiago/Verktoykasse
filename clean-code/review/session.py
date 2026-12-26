@@ -1,6 +1,8 @@
 """What the hook remembers between the events of one Claude Code session."""
+import contextlib
 import os
 import shutil
+import tempfile
 import time
 from pathlib import Path
 
@@ -85,11 +87,13 @@ class Session:
 
     def take_held(self):
         """Every held note, oldest first: reviews of several requests can overlap."""
-        held = sorted(self._held.iterdir(), key=lambda path: path.stat().st_mtime)
-        notes = [path.read_text(encoding="utf-8") for path in held]
-        for path in held:
-            path.unlink()
-        return "\n\n".join(notes)
+        with tempfile.TemporaryDirectory(dir=self.folder) as claimed:
+            for path in self._held.iterdir():
+                # A rename succeeds for one hook only, so two that stop together share no note.
+                with contextlib.suppress(FileNotFoundError):
+                    path.rename(Path(claimed, path.name))
+            notes = sorted(Path(claimed).iterdir(), key=lambda path: path.stat().st_mtime)
+            return "\n\n".join(path.read_text(encoding="utf-8") for path in notes)
 
 
 def remove_old_sessions():

@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from long_comments import find_long_comments
@@ -38,6 +39,14 @@ class FindLongComments(unittest.TestCase):
 
     def test_keeps_the_tags_a_type_checker_reads(self):
         self.assertEqual(self.find("/**\n * a\n" + " * @param {x} y\n" * 6 + " */\n", ".js"), [])
+
+    def test_keeps_the_directives_a_tool_reads(self):
+        directives = {".sh": "# shellcheck disable=SC2034\n", ".py": "# ruff: noqa: E501\n",
+                      ".ps1": "#requires -Version 7\n", ".js": "// eslint-disable-next-line x\n",
+                      ".cs": "/// <param name=\"x\">a</param>\n"}
+        for suffix, directive in directives.items():
+            with self.subTest(suffix):
+                self.assertEqual(self.find(directive * 5, suffix), [])
 
     def test_keeps_a_licence_header(self):
         self.assertEqual(self.find("#!/bin/sh\n# MIT Licence\n" + "# a\n" * 6, ".sh"), [])
@@ -87,6 +96,16 @@ class HeldNotes(unittest.TestCase):
                 session.hold(session.start_request(name, "text"), f"note {name}")
             self.assertEqual(session.take_held(), "note a\n\nnote b")
             self.assertEqual(session.take_held(), "")
+
+    def test_hooks_that_stop_together_deliver_a_note_once(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                unittest.mock.patch("session.STATE_ROOT", Path(folder)), ThreadPoolExecutor(8) as pool:
+            session = Session("s")
+            for number in range(50):
+                session.hold(session.start_request(str(number), "text"), f"note-{number}")
+            taken = pool.map(lambda _: session.take_held(), range(8))
+            notes = " ".join(taken).split()
+        self.assertCountEqual(notes, [f"note-{number}" for number in range(50)])
 
 
 class Hook(unittest.TestCase):

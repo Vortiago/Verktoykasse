@@ -4,6 +4,9 @@ import re
 from snapshots import HASH_SUFFIXES
 
 MAX_COMMENT_LINES = 4
+TOOL_INPUT = re.compile(r"""@|<\w|</|shellcheck\s|requires\s|noqa|type:|mypy:|ruff:|pylint:|fmt:|isort:
+    |pragma|region|endregion|eslint|prettier-|biome-|c8\s|v8\s|istanbul\s|ts-|go:|nolint|phpcs:|rubocop:
+    |canonical\ source:|GENERATED\ by""", re.X | re.I)
 LICENCE = re.compile(r"copyright|licen[cs]e", re.I)
 
 # Each pattern matches a comment or a literal, whichever starts first, so a quote
@@ -33,13 +36,13 @@ def find_comment_lines(source, suffix):
     for number, line in enumerate(blank_literals(source, suffix).splitlines(), 1):
         text = line.strip()
         if suffix in HASH_SUFFIXES:
-            is_comment = text.startswith("#") and not text.startswith(("#!", "#requires"))
+            is_comment = text.startswith("#") and not text.startswith("#!")
         else:
             opens = text.startswith("/*")
             is_comment = in_block or opens or text.startswith("//")
             in_block = (in_block or opens) and "*/" not in text
-        prose = text.strip("/*#<!- \t")
-        if is_comment and prose and not prose.startswith("@"):
+        prose = text.strip("/*#!- \t")
+        if is_comment and prose and not TOOL_INPUT.match(prose):
             numbers.append(number)
     return numbers
 
