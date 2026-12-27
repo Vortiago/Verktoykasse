@@ -1,7 +1,7 @@
 // Each touched Git worktree has one baseline, even when a session starts above several worktrees.
 import { execFile } from "node:child_process"
-import { lstat } from "node:fs/promises"
-import { join } from "node:path"
+import { lstat, realpath } from "node:fs/promises"
+import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { inside, type Access } from "./permissions.ts"
 import type { Change, Lookup } from "./reviewer.ts"
@@ -198,7 +198,9 @@ export function trackChanges(directory: string, access: Access, signal: AbortSig
   async function finish() {
     try {
       const results = await Promise.all([...trees].map(([root, tree]) => compare(root, tree)))
-      return evidenceFor(results.filter(tree => tree !== undefined), signal)
+      const changed = results.filter(tree => tree !== undefined)
+      const sessionRoot = changed.length > 1 ? await realpath(directory) : undefined
+      return evidenceFor(changed, signal, sessionRoot)
     } finally {
       release()
     }
@@ -211,14 +213,16 @@ function excerpt(source: string, start: number, end: number) {
   return source.split("\n").slice(start - 1, end).map((line, index) => `${start + index} ${line}`).join("\n")
 }
 
-function evidenceFor(trees: Tree[], signal: AbortSignal) {
+function evidenceFor(trees: Tree[], signal: AbortSignal, sessionRoot?: string) {
   const changes: Changes = {}
-  const locations = new Map<string, string>()
+  const paths = new Map<string, { absolute: string, display: string }>()
   const prefix = (index: number) => trees.length > 1 ? `tree${index + 1}/` : ""
   trees.forEach(({ root, changes: local }, index) => {
     for (const [path, change] of Object.entries(local)) {
-      changes[prefix(index) + path] = change
-      locations.set(prefix(index) + path, join(root, path))
+      const alias = prefix(index) + path
+      const absolute = join(root, path)
+      changes[alias] = change
+      paths.set(alias, { absolute, display: sessionRoot ? relative(sessionRoot, absolute) : path })
     }
   })
 
@@ -254,5 +258,5 @@ function evidenceFor(trees: Tree[], signal: AbortSignal) {
     return true
   }
 
-  return { changes, lookup, current, location: (path: string) => locations.get(path) }
+  return { changes, lookup, current, paths, location: (path: string) => paths.get(path)?.absolute }
 }

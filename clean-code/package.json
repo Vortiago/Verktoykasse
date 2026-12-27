@@ -3,10 +3,15 @@
   "version": "0.1.0",
   "description": "Review a Build turn against the clean-code rules in the background.",
   "type": "module",
-  "exports": { ".": "./opencode/index.ts" },
+  "exports": {
+    ".": "./opencode/index.ts",
+    "./rpc": "./opencode/rpc.ts",
+    "./tui": "./opencode/tui.tsx"
+  },
   "files": [
     "clean-code-rules.md",
     "opencode/*.ts",
+    "opencode/tui.tsx",
     "review/generated_files.py",
     "review/long_comments.py",
     "review/opencode.py",
@@ -17,9 +22,15 @@
     "check": "node tools/check.mjs",
     "smoke": "node --test opencode/test/smoke.ts"
   },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": "^1.9.12"
+  },
   "devDependencies": {
     "@opencode/client": "2.6.7",
     "@opencode/plugin": "2.6.7",
+    "@opencode/theme": "2.6.7",
     "@types/node": "24.10.1",
     "typescript": "5.9.3"
   }

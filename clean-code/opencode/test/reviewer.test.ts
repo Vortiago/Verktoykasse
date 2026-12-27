@@ -55,7 +55,7 @@ test("the reviewer gets the rules and added lines, and can search before it asks
   const search = { symbol: "show" }
   const file = { path: "caller.ts", start: 1, end: 300 }
   const { input, calls, requests } = trial({ lookups: [search] }, { lookups: [file] }, { findings: [finding] })
-  assert.deepEqual(await review(input), [finding])
+  assert.deepEqual(await review(input), { state: "findings", findings: [finding] })
   assert.deepEqual(requests, [search, { ...file, end: 80 }])
   assert.equal(calls.length, 3)
   for (const call of calls) {
@@ -70,9 +70,9 @@ test("the reviewer gets the rules and added lines, and can search before it asks
 test("nine lines cost no call, and a measured long comment still reaches Build", async () => {
   const { input, calls } = trial()
   input.changes[path] = change(9)
-  assert.deepEqual(await review(input), [])
+  assert.deepEqual(await review(input), { state: "local", findings: [] })
   input.changes[path].comments.push({ line: 3, length: 5 })
-  const reports = await review(input)
+  const { findings: reports } = await review(input)
   assert.equal(reports.length, 1)
   assert.equal(reports[0].line, 3)
   assert.match(reports[0].reason, /5 lines/)
@@ -81,14 +81,22 @@ test("nine lines cost no call, and a measured long comment still reaches Build",
 
 test("the ten lines can come from two files and a clean review stays silent", async () => {
   const { input, calls } = trial({ findings: [] })
-  assert.deepEqual(await review({ ...input, changes: { [path]: change(4), "two.ts": change(6) } }), [])
+  const result = await review({ ...input, changes: { [path]: change(4), "two.ts": change(6) } })
+  assert.deepEqual(result, { state: "clean", findings: [] })
   assert.equal(calls.length, 1)
 })
 
 test("wrong paths, old lines, invented quotes and duplicate findings cannot wake Build twice", async () => {
   const invalid = [{ ...finding, path: "else.ts" }, { ...finding, line: 1 }, { ...finding, quote: "made up" }]
   const { input } = trial({ findings: [...invalid, finding, finding] })
-  assert.deepEqual(await review(input), [finding])
+  assert.deepEqual(await review(input), { state: "partial", findings: [finding] })
+})
+
+test("a partial verdict keeps verified findings and cannot claim a complete check", async () => {
+  const { input } = trial({ findings: [{ ...finding, line: 1 }, finding] }, { findings: [] })
+  assert.deepEqual(await review(input), { state: "partial", findings: [finding] })
+  input.changes[path].excerpt += "x".repeat(100_001)
+  assert.deepEqual(await review(input), { state: "partial", findings: [] })
 })
 
 test("the plugin never follows a malformed reply or a fourth lookup", async () => {
@@ -99,11 +107,11 @@ test("the plugin never follows a malformed reply or a fourth lookup", async () =
     { findings: [{ ...finding, reason: "a\nb" }] }, { lookups: Array(4).fill(search) },
   ]) {
     const { input, requests } = trial(reply)
-    assert.deepEqual(await review(input), [])
+    assert.deepEqual(await review(input), { state: "invalid", findings: [] })
     assert.deepEqual(requests, [])
   }
   const { input, requests, calls } = trial({ lookups: [search, search, search] }, { lookups: [search] })
-  assert.deepEqual(await review(input), [])
+  assert.deepEqual(await review(input), { state: "invalid", findings: [] })
   assert.equal(requests.length, 3)
   assert.equal(calls.length, 2)
 })
@@ -111,15 +119,16 @@ test("the plugin never follows a malformed reply or a fourth lookup", async () =
 test("timeout and invalid model output keep the measured result", async () => {
   const { input } = trial("invalid")
   input.changes[path].comments.push({ line: 5, length: 7 })
-  const expected = await review(input)
-  assert.equal(expected[0].line, 5)
+  const { state, findings } = await review(input)
+  assert.equal(state, "invalid")
+  assert.equal(findings[0].line, 5)
   const stuck: Generate = () => new Promise(() => {})
-  assert.deepEqual(await review({ ...input, generate: stuck, timeoutMs: 10 }), expected)
+  assert.deepEqual(await review({ ...input, generate: stuck, timeoutMs: 10 }), { state: "timeout", findings })
 })
 
 test("a cancelled review stops before the first provider request", async () => {
   const { input, calls } = trial({ findings: [finding] })
-  assert.deepEqual(await review({ ...input, signal: AbortSignal.abort() }), [])
+  assert.deepEqual(await review({ ...input, signal: AbortSignal.abort() }), { state: "cancelled", findings: [] })
   assert.equal(calls.length, 0)
 })
 

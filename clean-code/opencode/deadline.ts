@@ -2,7 +2,7 @@
 export async function within<T>(parent: AbortSignal, ms: number, work: (signal: AbortSignal) => Promise<T>) {
   parent.throwIfAborted()
   const deadline = new AbortController()
-  const timer = setTimeout(() => deadline.abort(), ms)
+  const timer = setTimeout(() => deadline.abort(new DOMException("Review deadline exceeded", "TimeoutError")), ms)
   const signal = AbortSignal.any([parent, deadline.signal])
   const stopped = Promise.withResolvers<never>()
   const abort = () => stopped.reject(signal.reason)

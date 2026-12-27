@@ -125,7 +125,8 @@ A directory is a skill when it holds a `SKILL.md`.
   The optional [OpenCode plugin](clean-code/README.md) reviews a successful
   Build turn in the background. It can read permitted source and search for
   callers. It uses the session model and variant unless you choose another.
-  Both reviewers stay silent on a clean turn.
+  Click `review:` in the terminal status bar to see the result. Neither
+  reviewer adds a message on a clean turn.
 
 - **[opencode-plan-accept](opencode-plan-accept/README.md)**: an OpenCode 2
   plugin for plan-first work. One command, `/accept`, compacts the session,

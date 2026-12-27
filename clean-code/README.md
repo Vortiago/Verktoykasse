@@ -1,7 +1,7 @@
 # Clean-code review for OpenCode
 
-The plugin reviews code after Build finishes your request. A clean review stays
-silent. If it finds a problem, it sends Build one note with the file, line,
+The plugin reviews code after Build finishes your request. A clean review
+adds no message. If it finds a problem, it sends Build one note with the file, line,
 rule and suggested fix. **The note can start another Build turn.** Build checks
 the finding against your request before making a correction.
 
@@ -26,6 +26,26 @@ opencode plugin add 'github:Vortiago/Verktoykasse#main::path:clean-code'
 For a local checkout, use the absolute path to its `clean-code` directory as
 the package. Keep the directory in place while OpenCode uses it.
 Remove the plugin entry to stop background review. The rules stay installed.
+
+## Review status
+
+Click `review:` in the terminal status bar or choose **Show clean-code review**
+from the command palette. The dialog shows the model, elapsed time, changed
+files in the review and findings sent to Build. Opening it makes no model call.
+
+| Status | Meaning |
+| --- | --- |
+| `review: on` | The plugin is ready. No review result is available for this request. |
+| `review: 34s` | The review has run for 34 seconds, including time in the model queue. |
+| `review: ✓` | The model and local check finished with no findings in the reviewed lines. |
+| `review: local` | Only the local comment check ran. |
+| `review: 2 findings` | The plugin sent two findings to Build for verification. |
+| `review: cancelled` | The session or files changed during the review. |
+| `review: ⚠` | A check failed, timed out or was incomplete. The dialog explains what happened. |
+
+A warning can include a finding count. The plugin keeps the latest result
+in memory for up to 64 sessions per location. A new request clears the
+previous result. A plugin reload clears all results.
 
 ## Choose a reviewer
 
@@ -106,3 +126,5 @@ Python 3. The gate checks the TypeScript, Python adapter and plugin.
 
 Run `npm run smoke` with `opencode` on `PATH` to test the installed server.
 The test uses a temporary home and a local provider with scripted replies.
+With `tmux` on `PATH`, it also clicks the status bar in an isolated terminal
+and checks that the dialog updates when the review finishes.

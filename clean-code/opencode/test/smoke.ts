@@ -5,7 +5,8 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import type { Lookup } from "../reviewer.ts"
-import { openCode, type Request, WORKTREE } from "./server.ts"
+import { isolated, openCode, type Request, WORKTREE } from "./server.ts"
+import { hasTerminal, terminal } from "./terminal.ts"
 
 const QUOTE = "const unused = 1;"
 const CONTENT = [QUOTE, ...Array.from({ length: 9 }, (_, n) => `show(${n});`)].join("\n")
@@ -25,11 +26,13 @@ function model(findings: typeof FINDING[], lookups: Lookup[] =
   ["src/banner.js", "src/denied.js", "src/blocked.js"].map(path => ({ path, start: 1, end: 40 }))) {
   const main: Request[] = []
   const reviews: Request[] = []
+  const started = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   const done = Promise.withResolvers<void>()
   async function reply(input: Request) {
     if (!input.tools?.length && JSON.stringify(input.messages).includes("Numbered source:")) {
       reviews.push(input)
+      started.resolve()
       await release.promise
       if (reviews.length === 1) return { content: JSON.stringify({ lookups }) }
       if (!findings.length) done.resolve()
@@ -42,16 +45,24 @@ function model(findings: typeof FINDING[], lookups: Lookup[] =
     if (main.length === 4) done.resolve()
     return { content: "Done." }
   }
-  return { main, reviews, reply, release: release.resolve, done: done.promise }
+  return { main, reviews, reply, started: started.promise, release: release.resolve, done: done.promise }
 }
 
 test("OpenCode loads each rule once, reviews after idle and queues one follow-up for Build", async t => {
   const mock = model([FINDING])
   const configure = (plugin: string) => ({ plugins: [{ package: plugin, options: { model: "fixture/review#low" } }] })
   const { api, path, request, home, idle, until } = await openCode(t, configure, mock.reply)
+  const status = () => api(`rpc/clean-code-review/status?location[directory]=${encodeURIComponent(home)}`, {
+    input: { sessionID: path.split("/")[1] },
+  })
   assert.equal(mock.main.length, 2)
   const first = JSON.stringify(mock.main[0].messages)
   for (const heading of ["# Clean code", "# Simplified Technical English"]) assert.equal(first.split(heading).length, 2)
+  await until(mock.started)
+  const running = await status()
+  assert.equal(running.state, "running")
+  assert.equal(running.model, "fixture/review#low")
+  assert.deepEqual(running.files, [FILE])
   mock.release()
   await until(mock.done)
   await idle()
@@ -59,6 +70,11 @@ test("OpenCode loads each rule once, reviews after idle and queues one follow-up
   const notes = messages.filter((message: { type: string, metadata?: { source: string } }) =>
     message.type === "synthetic" && message.metadata?.source === "clean-code-review")
   assert.equal(notes.length, 1)
+  const result = await status()
+  assert.equal(result.state, "findings")
+  assert.equal(result.findings[0].rule, FINDING.rule)
+  assert.equal(result.findings[0].path, FILE)
+  assert.doesNotMatch(JSON.stringify(result), /const unused|restrictedExample|policyExample/)
   assert.equal(notes[0].metadata.requestID, request.id)
   assert.equal(mock.reviews.length, 2)
   assert.ok(mock.reviews.every(input => input.model === "review" && !input.tools?.length && input.reasoning_effort === "low"))
@@ -83,6 +99,25 @@ test("a permission plugin loaded later can withhold a search without waiting for
   assert.match(reply, /unavailable/)
   assert.doesNotMatch(reply, /show\(activeDelay\)/)
   assert.deepEqual(await api(`${path}/permission`), [])
+})
+
+test("the terminal opens a running review and updates the dialog on delivery", { skip: !hasTerminal }, async t => {
+  const mock = model([FINDING])
+  const configure = (plugin: string) => ({ plugins: [{ package: plugin, options: { model: "fixture/review#low" } }] })
+  const { host, until } = await isolated(t, configure, mock.reply, async (home, env) => terminal(t, home, env))
+  const running = await until(host.screen(/review: [1-9]\d*s/))
+  host.click(running, "review:")
+  const details = await until(host.screen(/Reviewing the added lines/))
+  assert.match(details, /fixture\/review#low/)
+  assert.match(details, /src\/time\.js/)
+  mock.release()
+  await until(mock.done)
+  const finished = await until(host.screen(/Suggested fix: Remove it./))
+  assert.match(finished, /src\/time\.js:1/)
+  assert.match(finished, /Dead code/)
+  host.press("Escape")
+  await until(host.screen(/review: 1 finding/))
+  assert.equal(mock.reviews.length, 2)
 })
 
 for (const variant of [undefined, "low"]) {

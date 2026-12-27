@@ -143,7 +143,12 @@ function serve(t: TestContext, home: string, env: NodeJS.ProcessEnv) {
   return listening.promise
 }
 
-export async function openCode(t: TestContext, configure: Configure, reply: Reply, selection = {}) {
+export async function isolated<T>(
+  t: TestContext,
+  configure: Configure,
+  reply: Reply,
+  start: (home: string, env: NodeJS.ProcessEnv) => Promise<T>,
+) {
   const home = mkdtempSync(join(tmpdir(), "opencode-review-"))
   const signal = AbortSignal.timeout(SERVER_TIMEOUT_MS)
   const failure = Promise.withResolvers<never>()
@@ -152,11 +157,17 @@ export async function openCode(t: TestContext, configure: Configure, reply: Repl
   const started = async () => {
     const baseURL = await provider(t, reply, failure.reject)
     const env = fixture(home, baseURL, configure)
-    return until(serve(t, home, env))
+    return until(start(home, env))
   }
-  const { url, authorization } = await started().finally(() => {
+  const host = await started().finally(() => {
     t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 3 }))
   })
+  return { host, home, signal, until }
+}
+
+export async function openCode(t: TestContext, configure: Configure, reply: Reply, selection = {}) {
+  const { host, home, signal, until } = await isolated(t, configure, reply, (home, env) => serve(t, home, env))
+  const { url, authorization } = host
   async function api(path: string, input?: object) {
     const response = await fetch(url + "/api/" + path, {
       signal, method: input ? "POST" : "GET", headers: { authorization, "Content-Type": "application/json" },
@@ -164,7 +175,8 @@ export async function openCode(t: TestContext, configure: Configure, reply: Repl
     })
     const text = await response.text()
     assert.ok(response.ok, `${path}: ${response.status} ${text.slice(0, 500)}`)
-    return text && JSON.parse(text).data
+    const body = text && JSON.parse(text)
+    return path.startsWith("rpc/") ? body.output : body.data
   }
   const session = await api("session", { title: "Review test", agent: "build", ...selection })
   const path = `session/${session.id}`

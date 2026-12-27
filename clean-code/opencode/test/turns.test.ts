@@ -1,13 +1,14 @@
 // A fake OpenCode host controls the order of tool hooks, input, model replies and idle events.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { followTurns } from "../turns.ts"
 import type { Generate } from "../reviewer.ts"
+import type { Status } from "../rpc.ts"
 
 type Hook = (event: object) => unknown
 const model = { providerID: "local", id: "session", variant: "high" }
@@ -34,9 +35,18 @@ async function host(t: TestContext, options = {}) {
   const messages: object[] = []
   const calls: Parameters<Generate>[0][] = []
   const notes: { text: string, id: string, delivery: string, metadata: object }[] = []
+  const updates: object[] = []
+  let status: (input: { sessionID?: string }) => Promise<Status>
   let answer = async () => ({ findings: [finding] })
   const ctx = {
     options, location: { directory }, tool: { hook },
+    rpc: {
+      async register(contract: { id: string }, methods: { status: typeof status }) {
+        assert.equal(contract.id, "clean-code-review")
+        status = methods.status
+        return { events: { emit: async (name: string, data: object) => void updates.push({ name, data }) } }
+      },
+    },
     agent: { get: async () => ({ data: { permissions: [{ action: "*", resource: "*", effect: "allow" }] } }) },
     permission: { hook, assert: async () => {} },
     session: {
@@ -51,7 +61,8 @@ async function host(t: TestContext, options = {}) {
   const dispatch = await followTurns(ctx as unknown as Context, controller.signal)
   const run = async (name: string, event: object = {}) => hooks.get(name)!(Object.assign(event, { sessionID }))
   return {
-    ctx, session, calls, notes, directory, controller, run,
+    ctx, session, calls, notes, directory, controller, run, updates,
+    status: (id = sessionID) => status({ sessionID: id }),
     reply: (fn: typeof answer) => { answer = fn },
     async prompt(messageID = "msg_request", source?: string) {
       const metadata = { source }
@@ -69,6 +80,195 @@ async function host(t: TestContext, options = {}) {
     },
   }
 }
+
+test("the status follows a review and exposes only the findings queued for Build", async t => {
+  const app = await host(t, { model: "koishi/current#low" })
+  const started = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  app.reply(async () => {
+    started.resolve()
+    await finish.promise
+    return { findings: [{ ...finding, extra: "raw model data" }] }
+  })
+  await app.prompt()
+  await app.write()
+  assert.equal((await app.status()).state, "idle")
+  await app.idle()
+  const pending = app.emit()
+  await started.promise
+  const running = await app.status()
+  assert.equal(running.state, "running")
+  assert.equal(running.model, "koishi/current#low")
+  assert.ok(running.remainingMs && running.remainingMs >= 239_000)
+  assert.deepEqual(running.files, [path])
+  assert.deepEqual(running.findings, [])
+  assert.equal(app.notes.length, 0)
+  finish.resolve()
+  await pending
+  const completed = await app.status()
+  assert.equal(completed.state, "findings")
+  assert.ok(completed.durationMs >= running.durationMs)
+  assert.deepEqual(completed.findings, [{ path, line: 1, rule: finding.rule, reason: finding.reason, fix: finding.fix }])
+  assert.equal(app.calls.length, 1)
+  assert.equal(app.notes.length, 1)
+  assert.deepEqual(app.updates, Array(2).fill({ name: "updated", data: { sessionID: app.session.id } }))
+  await app.prompt("msg_followup", "clean-code-review")
+  assert.deepEqual(await app.status(), completed)
+  await app.prompt("msg_second")
+  assert.equal((await app.status()).state, "idle")
+})
+
+test("status reads cannot expose another session's files and permission changes discard the result", async t => {
+  const app = await host(t)
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  await app.emit()
+  assert.equal((await app.status()).model, "local/session#high")
+  assert.deepEqual(await app.status("ses_other"), {})
+  app.session.agent = "plan"
+  assert.deepEqual(await app.status(), {})
+  app.session.agent = "build"
+  app.session.parentID = "ses_parent"
+  assert.deepEqual(await app.status(), {})
+  app.session.parentID = undefined
+  await app.emit("session.permissions")
+  assert.equal((await app.status()).state, "idle")
+  assert.deepEqual((await app.status()).files, [])
+})
+
+test("only the status resolves worktree aliases to paths relative to the session", async t => {
+  const app = await host(t)
+  await app.prompt()
+  const paths = ["first", "second"].map(folder => join(folder, path))
+  for (const name of ["first", "second"]) {
+    const cwd = join(app.directory, name)
+    mkdirSync(cwd)
+    execFileSync("git", ["init", "-q"], { cwd })
+    await app.run("execute.before", { agent: "build", tool: "write", input: { path: join(name, path) } })
+    writeFileSync(join(cwd, path), code)
+  }
+  app.reply(async () => ({ findings: [{ ...finding, path: "tree2/time.js" }] }))
+  await app.idle()
+  await app.emit()
+  const result = await app.status()
+  assert.deepEqual(result.files, paths)
+  assert.equal(result.findings[0].path, paths[1])
+  assert.match(app.calls[0].prompt, /tree2\/time\.js/)
+  assert.doesNotMatch(app.calls[0].prompt, /second\/time\.js/)
+})
+
+test("a provider parsing error is a failed call, not an invalid review", async t => {
+  const app = await host(t)
+  app.reply(async () => { throw new SyntaxError("provider error") })
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  await app.emit()
+  assert.equal((await app.status()).state, "failed")
+})
+
+test("a null lookup is an invalid answer", async t => {
+  const app = await host(t)
+  app.ctx.experimental.generate.text = async () => ({ text: '{"lookups":[null]}' })
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  await app.emit()
+  assert.equal((await app.status()).state, "invalid")
+})
+
+for (const state of ["clean", "local", "timeout", "invalid", "failed", "cancelled"]) {
+  test(`status reports ${state} without sending a note`, async t => {
+    const app = await host(t, state === "timeout" ? { timeoutMs: 10 } : {})
+    app.reply(async () => {
+      if (state === "timeout") return new Promise(() => {})
+      if (state === "failed") throw new Error("private provider error")
+      if (state === "invalid") return { findings: [{ ...finding, quote: "wrong line" }] }
+      if (state === "cancelled") writeFileSync(join(app.directory, path), "changed()")
+      return { findings: [] }
+    })
+    await app.prompt()
+    await app.write(state === "local" ? "one()\n" : code)
+    await app.idle()
+    await app.emit()
+    const result = await app.status()
+    assert.equal(result.state, state)
+    assert.doesNotMatch(JSON.stringify(result), /private provider error|wrong line/)
+    assert.equal(app.calls.length, state === "local" ? 0 : 1)
+    assert.deepEqual(app.notes, [])
+  })
+}
+
+test("a model failure still shows a measured finding and the failure", async t => {
+  const app = await host(t)
+  app.reply(async () => { throw new Error("unavailable") })
+  await app.prompt()
+  await app.write(`${code}\n${"// Too long.\n".repeat(5)}`)
+  await app.idle()
+  await app.emit()
+  const result = await app.status()
+  assert.equal(result.state, "failed")
+  assert.equal(result.findings[0].rule, "Comment length")
+  assert.equal(app.notes.length, 1)
+})
+
+test("a clean model reply cannot hide a measured finding", async t => {
+  const app = await host(t)
+  app.reply(async () => ({ findings: [] }))
+  await app.prompt()
+  await app.write(`${code}\n${"// Too long.\n".repeat(5)}`)
+  await app.idle()
+  await app.emit()
+  const result = await app.status()
+  assert.equal(result.state, "findings")
+  assert.equal(result.findings[0].rule, "Comment length")
+  assert.equal(app.notes.length, 1)
+})
+
+test("a failed baseline reports the skipped review even when the code changes", async t => {
+  const app = await host(t)
+  app.ctx.session.context = async () => { throw new Error("session unavailable") }
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  await app.emit()
+  assert.equal((await app.status()).state, "baseline")
+  assert.equal(app.calls.length, 0)
+})
+
+test("an earlier delivery cannot overwrite the next request's result", async t => {
+  const app = await host(t)
+  const queued = Promise.withResolvers<void>()
+  const done = Promise.withResolvers<void>()
+  app.ctx.session.synthetic = async () => {
+    queued.resolve()
+    await done.promise
+  }
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  const pending = app.emit()
+  await queued.promise
+  await app.prompt("msg_new")
+  await app.write(`${code}\nmore()`)
+  await app.idle()
+  await app.emit()
+  done.resolve()
+  await pending
+  assert.equal((await app.status()).state, "local")
+})
+
+test("a failed delivery cannot claim that Build received findings", async t => {
+  const app = await host(t)
+  app.ctx.session.synthetic = async () => { throw new Error("delivery failed") }
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  await app.emit()
+  assert.equal((await app.status()).state, "failed")
+  assert.deepEqual((await app.status()).findings, [])
+})
 
 test("a real Build request gets one queued synthetic note and the follow-up edit gets none", async t => {
   const app = await host(t)
@@ -245,6 +445,13 @@ for (const reason of ["changed code", "new request", "compaction", "reload", "bu
     await pending
     assert.equal(app.calls.length, 1)
     assert.deepEqual(app.notes, [])
+    if (reason !== "reload") assert.equal((await app.status()).state, "cancelled")
+    if (reason === "new request") {
+      await app.idle()
+      await app.emit()
+      assert.equal((await app.status()).state, "idle")
+      assert.deepEqual((await app.status()).files, [])
+    }
   })
 }
 

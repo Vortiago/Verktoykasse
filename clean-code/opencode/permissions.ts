@@ -3,8 +3,9 @@ import { realpath } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, sep } from "node:path"
 import type { SessionInfo } from "@opencode/client"
 import type { Context } from "@opencode/plugin/promise/plugin"
+import { ReviewRPC } from "./rpc.ts"
 
-export const SOURCE = "clean-code-review"
+export const SOURCE = ReviewRPC.id
 // Each assertion also runs the other installed permission hooks.
 const PARALLEL_CHECKS = 8
 
