@@ -300,6 +300,27 @@ test("dispose stops every idle timer", async () => {
   assert.deepEqual(compacted, []);
 });
 
+test("manual and native compactions without a tracked turn log usage without inventing a size", async () => {
+  const { compactor, logged, turn } = start();
+  await compactor.compactionEnded("s", { reason: "manual", cost: 0.1 });
+  await turn(40_000);
+  await compactor.compactionEnded("other", { reason: "auto", cost: 0.2 });
+  await compactor.compactionFailed("unknown", "too long", "auto");
+  assert.deepEqual(logged, [
+    { event: "compacted", sessionID: "s", trigger: "manual", model: "anthropic/claude-opus-5-6", cost: 0.1 },
+    { event: "resumed", sessionID: "s", size: 40_000 },
+    { event: "compacted", sessionID: "other", trigger: "mid-turn", model: "anthropic/claude-opus-5-6", cost: 0.2 },
+    { event: "failed", sessionID: "unknown", trigger: "mid-turn", error: "too long" },
+  ]);
+});
+
+test("untracked compactions in another location stay out of the log", async () => {
+  const { compactor, logged } = start({ session: { followed: false } });
+  await compactor.compactionEnded("s", { reason: "auto" });
+  await compactor.compactionFailed("s", "too long", "manual");
+  assert.deepEqual(logged, []);
+});
+
 test("dispose stops a turn end that still reads its session", async () => {
   for (const size of [310_000, 200_000]) {
     const { compactor, compacted, turn, reads } = start();

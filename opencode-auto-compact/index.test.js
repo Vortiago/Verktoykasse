@@ -47,6 +47,41 @@ function fakeContext({ subscribe, readModels = async () => models, compact }) {
 /** Lets the pending promises settle. */
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
+test("a reload restores the original idle deadline without replaying a turn", async (t) => {
+  const now = Date.now();
+  const sentAt = now - 60_000;
+  const compact = t.mock.fn();
+  const ctx = fakeContext({ async *subscribe() {}, compact });
+  ctx.options = { sidebar: true };
+  const register = t.mock.method(ctx.rpc, "register");
+  const ids = ["idle", "busy", "expired", "compacted", "changed", "failed", "large"];
+  ctx.session.list = async () => ({
+    data: ids.map((id) => ({
+      id, location: ctx.location, model, outcome: id === "failed" ? "failed" : "succeeded",
+      time: { idle: now - 1000, busy: id === "busy" ? now : sentAt },
+    })),
+  });
+  ctx.session.get = async () => ({ location: ctx.location, model, time: { idle: now - 1000, busy: sentAt } });
+  ctx.session.context = async ({ sessionID }) => [
+    {
+      type: "assistant", model: sessionID === "changed" ? { ...model, id: "old" } : model,
+      time: { created: sessionID === "expired" ? now - 310_000 : sentAt },
+      tokens: { input: sessionID === "large" ? 350_000 : 200_000, output: 0, cache: { read: 0, write: 0 } },
+    },
+    ...(sessionID === "compacted" ? [{ type: "compaction", status: "completed" }] : []),
+    { type: "idle", outcome: "succeeded" },
+  ];
+  const stop = await plugin.setup(ctx);
+  t.after(() => stop?.());
+  await settle();
+  const methods = register.mock.calls[0].arguments[1];
+  for (const sessionID of ids) {
+    const status = await methods.status({ sessionID });
+    assert.equal(status.idleAt, sessionID === "idle" ? sentAt + 270_000 : undefined, sessionID);
+  }
+  assert.equal(compact.mock.callCount(), 0);
+});
+
 test("the sidebar returns the active model override only when enabled", async (t) => {
   for (const sidebar of [false, true]) {
     const ctx = fakeContext({ async *subscribe() { yield* largeTurn; }, compact: () => {} });
@@ -61,6 +96,42 @@ test("the sidebar returns the active model override only when enabled", async (t
       size: 400_000, window: 432_000, limit: 260_000, min: 150_000, lifetime: 300_000, compacting: true,
     } : {});
   }
+});
+
+test("a reload during a request still checks the response when the turn ends", async (t) => {
+  const compact = t.mock.fn();
+  const ctx = fakeContext({
+    async *subscribe() {
+      yield { type: "session.step.ended", data: { ...largeTurn[2].data, assistantMessageID: "reply" } };
+      yield largeTurn[3];
+    },
+    compact,
+  });
+  ctx.session.context = async () => [{ type: "assistant", id: "reply", time: { created: Date.now() }, model }];
+  const stop = await plugin.setup(ctx);
+  t.after(() => stop?.());
+  await settle();
+  assert.deepEqual(compact.mock.calls.map(call => call.arguments), [["s"]]);
+});
+
+test("a new turn cancels recovery of the previous response", async (t) => {
+  const held = Promise.withResolvers();
+  const compact = t.mock.fn();
+  const ctx = fakeContext({
+    async *subscribe() {
+      yield { type: "session.step.ended", data: { ...largeTurn[2].data, assistantMessageID: "reply" } };
+      yield largeTurn[3];
+      yield largeTurn[0];
+    },
+    compact,
+  });
+  ctx.session.context = () => held.promise;
+  const stop = await plugin.setup(ctx);
+  t.after(() => stop?.());
+  await settle();
+  held.resolve([{ type: "assistant", id: "reply", time: { created: Date.now() }, model }]);
+  await settle();
+  assert.equal(compact.mock.callCount(), 0);
 });
 
 test("a call that fails during one turn does not stop the plugin from compacting the next", async (t) => {

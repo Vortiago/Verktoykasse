@@ -63,3 +63,10 @@ test("the prompt keeps a heading OpenCode checks for, or it rejects every reply"
   const prompt = readFileSync(new URL("../prompt.md", import.meta.url), "utf8");
   assert.ok(prompt.split("\n").includes("## Objective"));
 });
+
+test("successive handoffs retire old history and defer to messages after the checkpoint", () => {
+  const prompt = readFileSync(new URL("../prompt.md", import.meta.url), "utf8");
+  assert.match(prompt, /Drop superseded decisions/);
+  assert.match(prompt, /Before acting, read the messages after this checkpoint/);
+  assert.match(prompt, /Do not repeat completed actions/);
+});
