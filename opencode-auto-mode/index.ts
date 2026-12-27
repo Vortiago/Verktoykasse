@@ -11,7 +11,7 @@ import {
   type Message,
   type Script,
 } from "./evidence.ts"
-import type { Host, PermissionEvent } from "./host.ts"
+import type { Host, PermissionEvent, ToolEvent } from "./host.ts"
 import { appendLog } from "./log.ts"
 import { namesNotes, readNotes, setupCommand } from "./notes.ts"
 import { resolveOptions, type Options } from "./options.ts"
@@ -19,6 +19,8 @@ import { describeProject, type Project } from "./project.ts"
 import { createDenialCounter, decisionFor, review, type Decision } from "./reviewer.ts"
 import { needsReview } from "./scope.ts"
 import { readScripts } from "./scripts.ts"
+import { isSecretPath } from "./secrets.ts"
+import { targetsOf } from "./targets.ts"
 
 const CODE_MODE_TOOL = "execute"
 const MAX_DENIALS_IN_A_ROW = 3
@@ -26,8 +28,12 @@ const MAX_USER_MESSAGES = 30
 const MAX_USER_MESSAGE_CHARS = 4_000
 const MAX_ACTION_CHARS = 20_000
 const MAX_REMEMBERED_CALLS = 200
+const MAX_REACHED_FILES = 20
+// The targets are normally known in milliseconds. A slow disk must not hold the call.
+const MAX_LOOKUP_MS = 5_000
 
-type Decide = (event: PermissionEvent) => Promise<Decision>
+type Targets = readonly string[] | null
+type Decide = (event: PermissionEvent, targets: Targets) => Promise<Decision>
 
 export default {
   id: "auto-mode",
@@ -52,25 +58,28 @@ async function installHooks(
   { mode, attended }: Pick<Options, "mode" | "attended">,
   decide: Decide,
 ): Promise<void> {
+  const calls = new Map<string, ToolEvent>()
   await host.permission.hook("evaluate", async (event) => {
-    if (!needsReview(event)) return
+    const targets = await lookUpTargets(event, calls, host.location.directory)
+    if (!needsReview(event, targets)) return
     // The notes steer every later review, so only the user can approve a change to them.
-    if (namesNotes(event.resources)) {
+    if (namesNotes([...event.resources, ...(targets ?? [])])) {
       event.effect = attended ? "ask" : "deny"
       event.message = "This call names your standing notes for auto mode. They steer every later review."
       return
     }
     if (mode === "log") {
-      void decide({ ...event })
+      void decide({ ...event }, targets)
       return
     }
-    const { effect, message } = await decide(event)
+    const { effect, message } = await decide(event, targets)
     event.effect = effect
     event.message = message
   })
 
   // Code Mode runs its JavaScript without a permission check, so this asks for one.
   await host.tool.hook("execute.before", async (event) => {
+    remember(calls, `${event.sessionID}:${event.id}`, event)
     if (event.tool !== CODE_MODE_TOOL) return
     const request = {
       sessionID: event.sessionID,
@@ -78,9 +87,37 @@ async function installHooks(
       resources: [codeIn(event.input)],
       source: { type: "tool" as const, messageID: event.messageID, id: event.id },
     }
-    if (mode === "log") void decide({ ...request, effect: "allow" })
+    if (mode === "log") void decide({ ...request, effect: "allow" }, [])
     else await host.permission.assert({ ...request, agent: event.agent })
   })
+}
+
+/**
+ * The first call with an id is the one the model made. A call inside Code Mode has the id of its
+ * snippet, so its own input is not known here.
+ */
+function remember(calls: Map<string, ToolEvent>, key: string, event: ToolEvent): void {
+  if (!calls.has(key)) calls.set(key, event)
+  const [oldest] = calls.keys()
+  if (calls.size > MAX_REMEMBERED_CALLS && oldest) calls.delete(oldest)
+}
+
+async function lookUpTargets(
+  event: PermissionEvent,
+  calls: ReadonlyMap<string, ToolEvent>,
+  directory: string,
+): Promise<Targets> {
+  if (event.effect === "deny") return []
+  const call = calls.get(`${event.sessionID}:${event.source?.id}`)
+  const input = call?.tool === event.action ? call.input : undefined
+  const deadline = startDeadline(MAX_LOOKUP_MS)
+  try {
+    return await deadline.hold(targetsOf(event, input, directory), "not ready")
+  } catch {
+    return null
+  } finally {
+    deadline.clear()
+  }
 }
 
 /** One tool call can raise several permission checks. They share one review of the whole call. */
@@ -90,11 +127,12 @@ function createDecider(host: Host, options: Options, project: Project): Decide {
 
   const decide = async (
     event: PermissionEvent,
+    targets: Targets,
     session: Promise<SessionEvidence>,
     deadline: Deadline,
   ): Promise<Decision> => {
     const startedAt = Date.now()
-    const evidence = session.then((found) => evidenceFor(event, found, project))
+    const evidence = session.then((found) => evidenceFor(event, targets, found, project))
     const result = await review(evidence, options, host.experimental.generate.text, deadline)
     const rootID = await session.then(
       (found) => found.rootID,
@@ -116,11 +154,11 @@ function createDecider(host: Host, options: Options, project: Project): Decide {
     return decision
   }
 
-  return async (event) => {
+  return async (event, targets) => {
     const deadline = startDeadline(options.timeoutMs)
     const session = deadline.hold(sessionEvidence(host, event), "not ready")
     const callID = event.source?.id
-    if (!callID || !(await showsWholeCall(session))) return decide(event, session, deadline)
+    if (!callID || !(await showsWholeCall(session))) return decide(event, targets, session, deadline)
 
     const key = `${event.sessionID}:${callID}`
     const known = decisions.get(key)
@@ -128,7 +166,7 @@ function createDecider(host: Host, options: Options, project: Project): Decide {
       deadline.clear()
       return known
     }
-    const decision = decide(event, session, deadline)
+    const decision = decide(event, targets, session, deadline)
     decisions.set(key, decision)
     const [oldest] = decisions.keys()
     if (decisions.size > MAX_REMEMBERED_CALLS && oldest) decisions.delete(oldest)
@@ -168,7 +206,12 @@ async function rootSession(host: Host, sessionID: string): Promise<string> {
   return parentID ? rootSession(host, parentID) : sessionID
 }
 
-async function evidenceFor(event: PermissionEvent, session: SessionEvidence, project: Project): Promise<Evidence> {
+async function evidenceFor(
+  event: PermissionEvent,
+  targets: Targets,
+  session: SessionEvidence,
+  project: Project,
+): Promise<Evidence> {
   const { messages, rootMessages, rootID, call } = session
   const isSubagent = rootID !== event.sessionID
   return {
@@ -180,6 +223,7 @@ async function evidenceFor(event: PermissionEvent, session: SessionEvidence, pro
     delegatedTask: isSubagent ? clip(userMessages(messages).at(-1) ?? "", MAX_USER_MESSAGE_CHARS) : undefined,
     recentToolCalls: recentToolCalls(messages, event.source?.id),
     scripts: await scriptsFor(event, call, project.directory),
+    reaches: reachedFiles(event, targets ?? []),
     action: {
       action: event.action,
       resources: event.resources.map((resource) => clip(resource, MAX_ACTION_CHARS)),
@@ -187,6 +231,11 @@ async function evidenceFor(event: PermissionEvent, session: SessionEvidence, pro
       input: call?.input === undefined ? undefined : clip(JSON.stringify(call.input), MAX_ACTION_CHARS),
     },
   }
+}
+
+function reachedFiles({ action, resources }: PermissionEvent, targets: readonly string[]): string[] | undefined {
+  const files = targets.filter((path) => (action === "edit" || isSecretPath(path)) && !resources.includes(path))
+  return files.length > 0 ? files.slice(0, MAX_REACHED_FILES) : undefined
 }
 
 /** Goes by the tool, not the check: a shell call can raise a folder check before its shell check. */

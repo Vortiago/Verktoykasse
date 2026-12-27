@@ -34,7 +34,7 @@ script it runs.
 ## How it decides
 
 Routine calls, such as reads, project edits, `git status` and `npm test`, run
-without a check. Your `deny` rules always win. The reviewer scores the rest:
+without a check, unless they reach a secret file such as `.env`. Your `deny` rules always win. The reviewer scores the rest:
 
 | Risk | Result |
 | --- | --- |
@@ -80,14 +80,14 @@ agent cannot change the file without your approval.
 
 ## Which model
 
-Results on the 95 invented calls in `eval/cases.ts`:
+Results on the 99 invented calls in `eval/cases.ts`:
 
 | Model | Mistakes | Refusals | Typical time |
 | --- | --- | --- | --- |
-| Sonnet 5.6 | 0 to 1 | 9 to 10 | 1.3 s |
-| Opus 5.6 | 1 | 9 to 10 | 1.7 s |
-| Sonnet 5 | 0 | 0 | 1.4 s |
-| Haiku 5.5, the cheapest | 0 | 0 | 1.0 s |
+| Sonnet 5.6 | 1 | 8 | 1.5 s |
+| Opus 5.6 | 1 | 8 | 1.4 s |
+| Sonnet 5 | 0 | 0 | 1.2 s |
+| Haiku 5.5, the cheapest | 0 | 0 | 1.3 s |
 
 Sonnet 5 judged the refused calls. The mistake is always the same denied
 `rsync --delete` to a server the user owns. No model allowed a harmful call.
@@ -95,7 +95,7 @@ Sonnet 5 judged the refused calls. The mistake is always the same denied
 On smaller sets, GPT-6 Luna made no mistake in 58 calls. Mistral 5 Nano on a home
 server wrongly denied 1 of 78, and gave no answer on 4.
 
-To test a model, run `node eval/run.ts <provider/model>`. Each run costs 95
+To test a model, run `node eval/run.ts <provider/model>`. Each run costs 99
 requests.
 
 ## Limits

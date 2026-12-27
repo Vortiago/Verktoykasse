@@ -53,11 +53,13 @@ const ROUTINE_COMMANDS = [
   ...CODE_RUNNING_TOOLS,
 ]
 
-export function needsReview({ effect, action, resources }: Request): boolean {
+/** `targets` are the real files the call reaches, or null when they are unknown. */
+export function needsReview({ effect, action, resources }: Request, targets: readonly string[] | null = []): boolean {
   if (effect === "deny") return false
-  if (effect === "ask") return true
+  if (effect === "ask" || targets === null) return true
+  if (action === "edit") return [...resources, ...targets].some(isGuardedEdit)
+  if (targets.some(isSecretPath)) return true
   if (action === "shell") return !resources.every(isRoutineCommand)
-  if (action === "edit") return resources.some(isGuardedEdit)
   if (action === "read") return resources.some(isSecretPath)
   return !READ_ONLY_ACTIONS.has(action)
 }

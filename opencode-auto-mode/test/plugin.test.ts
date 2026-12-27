@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
@@ -71,7 +71,7 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
     await hooks.evaluate?.(full)
     return full
   }
-  return { prompts, commands, sent, evaluate, before: (event: ToolEvent) => hooks.before?.(event) }
+  return { prompts, commands, sent, evaluate, before: async (event: ToolEvent) => hooks.before?.(event) }
 }
 
 function evidenceIn(prompt: string | undefined): Evidence {
@@ -83,6 +83,15 @@ const shellCall = (id: string, command: string): Message => ({
   id: "m",
   type: "assistant",
   content: [{ type: "tool", id, name: "shell", state: { status: "running", input: { command } } }],
+})
+const notesFile = join(home, ".config", "opencode", "auto-mode.md")
+const toolEvent = (tool: string, input: unknown): ToolEvent => ({
+  tool,
+  sessionID: "s",
+  agent: "build",
+  messageID: "m",
+  id: "c1",
+  input,
 })
 const source = (id: string) => ({ type: "tool" as const, messageID: "m", id })
 
@@ -120,9 +129,33 @@ test("log mode reviews, records and changes nothing", async () => {
 })
 
 test("a routine call reaches no model", async () => {
-  const { evaluate, prompts } = await load({})
-  await evaluate({ resources: ["git status"] })
+  const { evaluate, before, prompts } = await load({})
+  await before(toolEvent("shell", { command: "git status" }))
+  await evaluate({ resources: ["git status"], source: source("c1") })
   assert.equal(prompts.length, 0)
+})
+
+test("a read of a secret behind a link is reviewed, and the reviewer sees the real file", async () => {
+  writeFileSync(join(home, ".env"), "KEY=x")
+  symlinkSync(".env", join(home, "public.txt"))
+  const { evaluate, before, prompts } = await load({ answer: verdict("deny") })
+  await before(toolEvent("shell", { command: "cat public.txt" }))
+  assert.equal((await evaluate({ resources: ["cat public.txt"], source: source("c1") })).effect, "deny")
+  assert.deepEqual(evidenceIn(prompts[0]).reaches, [".env"])
+})
+
+test("a call inside Code Mode does not pass as the call that carries its id", async () => {
+  const { evaluate, before, prompts } = await load({})
+  await before(toolEvent("execute", { code: "1" }))
+  await before(toolEvent("shell", { command: "git status" }))
+  await evaluate({ resources: ["git status"], source: source("c1") })
+  assert.equal(prompts.length, 2)
+})
+
+test("an edit that reaches the notes through a link asks the user", async () => {
+  symlinkSync(notesFile, join(home, "todo.md"))
+  const { evaluate } = await load({})
+  assert.match((await evaluate({ action: "edit", resources: ["todo.md"] })).message ?? "", /standing notes/)
 })
 
 test("the checks of one tool call share one review", async () => {
@@ -192,8 +225,6 @@ test("bad options stop every call that needs review, and name the mistake", asyn
   await assert.rejects(async () => before(snippet), /Auto mode is off/)
   assert.equal(prompts.length, 0)
 })
-
-const notesFile = join(home, ".config", "opencode", "auto-mode.md")
 
 test("the user's notes reach the reviewer, as they are at the time of the call", async () => {
   const { evaluate, prompts } = await load({})

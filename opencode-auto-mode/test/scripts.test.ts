@@ -34,6 +34,7 @@ test("finds the script each kind of command runs", () => {
   assert.deepEqual(scriptTargets("bash deploy").files, ["deploy"])
   assert.deepEqual(scriptTargets("./run.sh now").files, ["run.sh"])
   assert.deepEqual(scriptTargets("FOO=1 node 'a b.mjs'").files, ["a b.mjs"])
+  assert.deepEqual(scriptTargets(`node to"ol"s/'a b'.mjs`).files, ["tools/a b.mjs"])
   assert.deepEqual(scriptTargets("cd sub && ./deploy.sh").files, ["sub/deploy.sh"])
   assert.deepEqual(scriptTargets("uv run python x.py").files, ["x.py"])
   assert.deepEqual(scriptTargets("make ship").files, ["Makefile"])

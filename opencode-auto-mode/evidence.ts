@@ -24,6 +24,8 @@ export interface Evidence {
   delegatedTask?: string
   recentToolCalls: ToolCall[]
   scripts: Script[]
+  /** The secret files the call reaches, and the real files an edit changes, if the call does not name them. */
+  reaches?: string[]
   action: { action: string; resources: readonly string[]; tool?: string; input?: string }
 }
 
