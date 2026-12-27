@@ -272,6 +272,35 @@ test("a patch move compares with the source even when the tool creates a new ino
   assert.deepEqual(evidence.changes["src/title.js"].added, { 3: "extra()" })
 })
 
+function movePatch(repo: string, from: string, to: string) {
+  return { patchText: `*** Begin Patch\n*** Update File: ${repo}/${from}\n*** Move to: ${repo}/${to}\n*** End Patch` }
+}
+
+test("a file created and then moved in the same request counts as an addition", async t => {
+  const { repo, turn } = setup(t)
+  const moves = [["draft.js", "middle.js"], ["middle.js", "final.js"]]
+  await turn.before("write", { path: join(repo, "draft.js") })
+  writeFileSync(join(repo, "draft.js"), code)
+  for (const [from, to] of moves) {
+    await turn.before("patch", movePatch(repo, from, to))
+    writeFileSync(join(repo, to), code)
+    rmSync(join(repo, from))
+  }
+  const { changes } = await turn.finish()
+  assert.deepEqual(Object.keys(changes), ["final.js"])
+  assert.equal(Object.keys(changes["final.js"].added).length, 10)
+})
+
+test("a move that exposes an older ignored file contributes nothing", async t => {
+  const { repo, turn } = setup(t)
+  writeFileSync(join(repo, ".gitignore"), "local.js\n")
+  writeFileSync(join(repo, "local.js"), code)
+  await turn.before("patch", movePatch(repo, "local.js", "shared.js"))
+  writeFileSync(join(repo, "shared.js"), code)
+  rmSync(join(repo, "local.js"))
+  assert.deepEqual((await turn.finish()).changes, {})
+})
+
 test("a cancelled baseline stops submitting permission checks", async t => {
   const { host, repo, directory, checks, access } = setup(t)
   const controller = new AbortController()

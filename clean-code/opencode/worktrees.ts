@@ -1,5 +1,6 @@
 // Each touched Git worktree has one baseline, even when a session starts above several worktrees.
 import { execFile } from "node:child_process"
+import { lstat } from "node:fs/promises"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Access } from "./permissions.ts"
@@ -103,6 +104,23 @@ function claim(tree: Tracked, target: Target) {
   active.set(root, peers.add(tree))
 }
 
+async function modifiedAt(path: string) {
+  try {
+    return (await lstat(path)).mtimeMs
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    return undefined
+  }
+}
+
+/** Runs before the move, while the source still shows when it was written. */
+async function forgetMoveOfNewFile(tree: Tracked, { root, path, from }: Target, { before, started }: Baseline) {
+  if (!path || !from || tree.moves.get(path) !== from || Object.hasOwn(before, from)) return
+  const modified = await modifiedAt(join(root, from))
+  // An older source is an ignored file, and its lines are no additions.
+  if (modified !== undefined && modified > started) tree.moves.delete(path)
+}
+
 function changedPaths(files: Inventory, tree: Tracked, { before, started }: Baseline) {
   return batch(files, Object.keys(files), name => {
     if (tree.targets && !tree.targets.has(name)) return false
@@ -138,7 +156,7 @@ export function trackChanges(directory: string, access: Access, signal: AbortSig
       trees.set(root, tree)
     }
     claim(tree, target)
-    await tree.baseline
+    await forgetMoveOfNewFile(tree, target, await tree.baseline)
   }
 
   async function before(tool: string, input: unknown) {
