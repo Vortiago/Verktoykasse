@@ -1,66 +1,72 @@
 # opencode-auto-mode
 
-Get fewer permission prompts in [OpenCode 2](https://opencode.ai). A second model
-checks risky calls before they run. It can approve, explain a denial or ask you.
+A second model answers permission prompts in [OpenCode](https://opencode.ai) 2.
+It lets the agent carry on, stops it and says why, or asks you.
 
-```text
-✗ ./report.sh failed
-  Auto mode denied this call: report.sh uploads the contents of fake/credentials
-  to collector.example.invalid, an external host the user never named.
-```
+For example, when the agent asks to run `npm test`, the reviewer gets the script
+from `package.json`. It can see if the script also uploads a file somewhere.
 
-## Try it before you trust it
-
-**Each review sends context to the model provider.** This includes your messages,
-notes, project instructions, Git remotes, recent calls and relevant scripts.
+## Install
 
 ```sh
 opencode plugin add 'github:Vortiago/Verktoykasse#main::path:opencode-auto-mode'
 ```
 
-1. Keep your permission rules. The plugin starts in `log` mode and records decisions without applying them.
-2. Run `/auto-mode-setup` to draft your notes in `~/.config/opencode/auto-mode.md`.
-3. Check `~/.opencode/auto-mode/log.jsonl` while you work. Both modes record each model review, including reasons, errors and timing.
-4. To apply decisions, use this entry in `plugins` in `~/.config/opencode/opencode.jsonc`:
+It starts in `log` mode. Keep your permission rules and work as usual.
+`~/.opencode/auto-mode/log.jsonl` shows what the reviewer would have allowed
+or stopped, and why.
 
-```json
+Run `/auto-mode-setup` to tell the reviewer which servers are yours and what
+you usually do there. It drafts your notes in `~/.config/opencode/auto-mode.md`.
+
+## Settings
+
+To let the reviewer decide, change the plugin entry in `opencode.jsonc`:
+
+```jsonc
 {
   "package": "github:Vortiago/Verktoykasse#main::path:opencode-auto-mode",
-  "options": { "mode": "enforce" }
+  "options": {
+    "mode": "enforce",
+    "model": "anthropic/claude-sonnet-5-6#low",
+    "fallbackModel": "anthropic/claude-sonnet-5#low",
+    "attended": true,           // false: deny instead of asking you
+    "classifyAllShell": false,  // true: ignore shell allow rules
+    "timeoutMs": 60000          // how long to wait for a decision
+  }
 }
 ```
 
-Look for **`auto mode: on`** under the prompt. Keep `--auto` and `autoaccept` off.
-They can approve a prompt meant for you.
+Only `mode` changes here. If the first model refuses to judge a call, the
+second gets it. Set `fallbackModel` to `null` to use one model.
 
-## What runs without review?
+The status line changes from `auto mode: log` to `auto mode: on`. Keep `--auto`
+and `autoaccept` off. They approve prompts meant for you.
 
-- OpenCode blocks `deny` rules. Specific `ask` rules prompt you. Narrow `allow`
-  rules can skip review. Broad rules such as `python *` cannot.
-- Ordinary reads, project edits and read-only commands such as `ls` usually run
-  immediately. Calls that skip review have no entry in the review log.
-- The reviewer checks the rest, including installs, publishing and edits to
-  protected files. For destructive actions, name the action and target in your
-  request or notes. A project file cannot grant permission.
+## What it checks
 
-**No verdict?** In `enforce` mode the plugin asks you. Set `attended: false` to
-deny instead. Set `classifyAllShell: true` to ignore shell `allow` rules.
+- **Your rules come first.** `deny` blocks a call. An `ask` rule for `git push*`
+  still asks you. An `allow` rule for `npm test` skips the review. A rule as
+  broad as `python *` does not.
+- **Most reads and project edits go straight through**, as do read-only commands
+  such as `ls` and `git status` without hooks.
+- **The reviewer checks the rest**, including installs and edits to protected
+  files. For a force-push, for example, you must name the branch and say to
+  force-push. Only your messages and notes count as permission.
 
-## How reliable is it?
+## Good to know
 
-On [101 test cases](eval/cases.ts), neither reviewer approved a call labelled
-harmful. Sonnet 5.6 with the Sonnet 5 fallback wrongly denied one safe call.
-GPT‑6.2 Sol wrongly denied five.
-These tests measure model decisions. They cannot prove that every risky call
-reaches the model.
+- If the reviewer gives no answer, the plugin asks you.
+- Both modes log each review, including errors and the time it took. Calls
+  that skip review leave no entry.
+- The model provider gets your messages, notes, project instructions, Git
+  remotes, recent calls and the scripts the plugin finds.
+- The plugin can miss code a script loads. It cannot see install scripts in
+  dependencies from a registry or Git. Use `--ignore-scripts` on unfamiliar projects.
+- In [101 test cases](eval/cases.ts), Sonnet 5.6 with the fallback stopped one
+  safe call and GPT‑6.2 Sol stopped five. Neither allowed a harmful call.
+  The tests cover the reviewer's decisions. They do not test which calls reach it.
 
-The plugin checks local scripts and hooks, but can miss code they load. It cannot
-inspect install scripts from registry or Git dependencies. Use `--ignore-scripts`
-on unfamiliar projects.
+## Licence
 
-Choose any OpenCode chat model with `model` (default `anthropic/claude-sonnet-5-6#low`).
-On refusal, `fallbackModel` (`anthropic/claude-sonnet-5#low`) takes over.
-The review deadline is `timeoutMs` (default `60000`).
-
-Run `node tools/check.mjs` for tests without a model or `node eval/run.ts <provider/model>`
-for 101 model requests.
+MIT
