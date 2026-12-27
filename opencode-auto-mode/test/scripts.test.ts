@@ -40,6 +40,17 @@ test("finds the script each kind of command runs", () => {
   assert.deepEqual(scriptTargets("make ship").files, ["Makefile"])
 })
 
+test("reads the script when the interpreter has a path or version", async () => {
+  for (const python of [".venv/bin/python3", "/usr/bin/python3.12", "C:\\Tools\\Python3.EXE"]) {
+    assert.deepEqual(await readScripts(`${python} -X dev run.py`, directory), [
+      { path: join(directory, "run.py"), content: "print('hello')\n" },
+    ])
+  }
+  assert.deepEqual(scriptTargets("/usr/bin/node --conditions dev -r ./hook.js app.js").files, ["hook.js", "app.js"])
+  assert.deepEqual(scriptTargets("/bin/bash -c 'python run.py'").files, ["run.py"])
+  assert.deepEqual(scriptTargets(". deploy.sh").files, ["deploy.sh"])
+})
+
 test("does not take the value of an option for the script, and shows code that an option loads", () => {
   assert.deepEqual(scriptTargets("python3 -W ignore -X dev tools/report.py").files, ["tools/report.py"])
   assert.deepEqual(scriptTargets("bash -o pipefail run.sh").files, ["run.sh"])

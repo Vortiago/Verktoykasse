@@ -1,7 +1,7 @@
 // Finds and reads the local scripts a shell command runs, so the reviewer judges what runs and not
 // only its name. This is best effort: the policy tells the reviewer that an unseen script is unknown.
 import { dirname, relative } from "node:path"
-import { absolute, commandsIn, SHELL_INLINE_CODE, SHELLS, within } from "./commands.ts"
+import { absolute, commandsIn, programName, SHELL_INLINE_CODE, SHELLS, within } from "./commands.ts"
 import { clip, type Script } from "./evidence.ts"
 import { readShownFile } from "./files.ts"
 import { gitCall, hookFiles, type GitCall } from "./git-hooks.ts"
@@ -17,13 +17,12 @@ export interface ScriptTargets {
 const MAX_SCRIPTS = 16
 const MAX_SCRIPT_CHARS = 8_000
 
-const INTERPRETERS = new Set(["python", "python3", "node", "deno", "bun", "tsx", "ts-node", "ruby", "perl", "php", "pwsh"])
+const INTERPRETERS = new Set(["python", "node", "deno", "bun", "tsx", "ts-node", "ruby", "perl", "php", "pwsh"])
 const FOLDER_OPTION = /^(?:--(?:prefix|dir|cwd|directory)(?:=(.+))?|-C(.+)?)$/
 const NODE_VALUE_OPTIONS = ["-C", "--conditions", "--loader", "--experimental-loader", "--tsconfig", "--config", "--title"]
 /** The options whose value is the next word, for the programs that have them. */
 const VALUE_OPTIONS: Record<string, string[]> = {
   python: ["-W", "-X"],
-  python3: ["-W", "-X"],
   node: NODE_VALUE_OPTIONS,
   tsx: NODE_VALUE_OPTIONS,
   bun: ["-c", "--config", "--cwd"],
@@ -118,9 +117,10 @@ function takeFolderOption(args: readonly string[]): { chosen: string; rest: stri
 }
 
 /** The script a program runs, after any file that an option loads before it. */
-function scriptFiles(program: string, args: readonly string[]): string[] {
+function scriptFiles(executable: string, args: readonly string[]): string[] {
+  const program = programName(executable)
   const isShell = SHELLS.has(program)
-  if (!isShell && !INTERPRETERS.has(program)) return program.includes("/") ? [program] : []
+  if (!isShell && !INTERPRETERS.has(program)) return /[\\/]/.test(executable) ? [executable] : []
   const files: string[] = []
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? ""

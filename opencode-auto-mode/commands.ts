@@ -20,6 +20,12 @@ const WRAPPERS = new Set([
   ...["then", "do", "else", "{", "!"],
 ])
 
+/** `.venv/bin/python3.12` and `Python3.exe` both use Python's option rules. */
+export function programName(word = ""): string {
+  const name = (word.split(/[\\/]/).at(-1) ?? "").toLowerCase()
+  return name.replace(/\.(exe|cmd|bat|com|ps1)$/, "").replace(/\d[\d.]*$/, "")
+}
+
 export function commandsIn(command: string, startFolder = ""): SimpleCommand[] {
   const commands: SimpleCommand[] = []
   const outerFolders: string[] = []
@@ -30,7 +36,7 @@ export function commandsIn(command: string, startFolder = ""): SimpleCommand[] {
     if (program === "(") outerFolders.push(folder)
     if (program === ")") folder = outerFolders.pop() ?? startFolder
     if (program === "cd") folder = within(folder, args[0] ?? "~")
-    commands.push({ folder, words, program, args }, ...commandsIn(shellCode(program, args), folder))
+    commands.push({ folder, words, program, args }, ...commandsIn(shellCode(programName(program), args), folder))
   }
   return commands
 }

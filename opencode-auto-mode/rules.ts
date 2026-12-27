@@ -1,5 +1,7 @@
 // Finds the user's permission rule behind a call, and tells a rule about one thing from a blanket one.
 // The rules that auto mode sets aside follow Claude Code.
+import { programName } from "./commands.ts"
+
 export type Effect = "allow" | "ask" | "deny"
 
 export interface Rule {
@@ -66,9 +68,4 @@ export function runsAnything(pattern: string): boolean {
   if (words.length <= 1) return words.length === 0 || names(words[0], OPEN_PROGRAMS, true)
   const isPackageManager = names(words[0], [...PACKAGE_MANAGERS, "bun", "deno"], false)
   return words.length === 2 && isPackageManager && names(words[1], RUN_COMMANDS, true)
-}
-
-/** `.venv/bin/python3.12` is `python`. */
-function programName(word = ""): string {
-  return (word.split("/").at(-1) ?? "").toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, "").replace(/[\d.]+$/, "")
 }
