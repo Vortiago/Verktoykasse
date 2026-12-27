@@ -42,6 +42,11 @@ export async function followTurns(ctx: Context, signal: AbortSignal) {
     return inbox.has(sessionID) ? undefined : idle.get(sessionID)
   }
 
+  function invalidate(sessionID: string, created: number) {
+    const observation = idle.get(sessionID)
+    if (observation && created >= observation.observedAt) idle.delete(sessionID)
+  }
+
   const host: Pick<Host, "canRemind" | "remind"> = {
     async canRemind(sessionID) {
       const observation = idleWithoutInput(sessionID)
@@ -66,10 +71,7 @@ export async function followTurns(ctx: Context, signal: AbortSignal) {
   function accept(sidecar: Sidecar, event: TurnEvent): boolean {
     const { sessionID } = event.data
     if (event.type === "session.step.ended" && event.data.finish !== "tool-calls") return true
-    const observation = idle.get(sessionID)
-    if (event.type !== "session.execution.succeeded" && observation && event.created >= observation.observedAt) {
-      idle.delete(sessionID)
-    }
+    if (event.type !== "session.execution.succeeded") invalidate(sessionID, event.created)
     if (event.type === "session.inbox.enqueued") {
       const queued = inbox.get(sessionID) ?? new Set<string>()
       inbox.set(sessionID, queued.add(event.data.inboxID))
@@ -83,6 +85,7 @@ export async function followTurns(ctx: Context, signal: AbortSignal) {
     if (event.type === "session.shell.started") return false
 
     // Preserve turn order per session without holding up activity in the event stream.
+    const observation = event.type === "session.execution.succeeded" ? idle.get(sessionID) : undefined
     const previous = pending.get(sessionID) ?? Promise.resolve()
     const turn = previous.then(() => dispatch(sidecar, event, observation)).finally(() => {
       if (pending.get(sessionID) === turn) pending.delete(sessionID)
@@ -105,7 +108,7 @@ export async function followTurns(ctx: Context, signal: AbortSignal) {
     if (signal.aborted || !pending.has(sessionID)) return
     if (session.parentID) {
       idle.delete(sessionID)
-      if (type === "session.execution.started") idle.delete(session.parentID)
+      if (type === "session.execution.started") invalidate(session.parentID, created)
       return
     }
     if (session.location.directory !== ctx.location.directory) return
@@ -138,5 +141,5 @@ export async function followTurns(ctx: Context, signal: AbortSignal) {
     pending.delete(sessionID)
   }
 
-  return { host, accept, forget, invalidate: (sessionID: string) => idle.delete(sessionID) }
+  return { host, accept, forget, invalidate }
 }

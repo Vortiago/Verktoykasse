@@ -154,14 +154,14 @@ async function followSessions(ctx: Context, { sidecar, tree, compacted, turns }:
       // OpenCode writes a summary in the background, long before it applies it. Only this event says
       // that the messages are gone. The next model call may follow at once, so nothing waits here.
       if (event.type === "session.compaction.ended") {
-        turns.invalidate(sessionID)
+        turns.invalidate(sessionID, event.created)
         compacted.add(sessionID)
       } else if (event.type === "session.deleted") {
         turns.forget(sessionID)
         sidecar.forget(sessionID)
         compacted.delete(sessionID)
       } else if (isStateEvent(event)) {
-        if (event.type === "session.archived") turns.invalidate(sessionID)
+        if (event.type === "session.archived") turns.invalidate(sessionID, event.created)
       } else if (!turns.accept(sidecar, event)) continue
       void tree.refresh(sessionID).catch(reportTreeError)
     }

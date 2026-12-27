@@ -87,13 +87,21 @@ async function loadPlugin(sessionID: string, options: object = {}) {
         return answer()
       }
     },
+    delayLookup(id: string, wait: Promise<void>) {
+      const get = context.session.get
+      context.session.get = async (input) => {
+        if (input.sessionID === id) await wait
+        return get(input)
+      }
+    },
     idle: (background: object[] = []) => hooks.get("experimental.idle")?.({ sessionID, background }),
     list: () => methods.list({ sessionID }),
     runHook: async (name: string) => hooks.get(name)?.({ sessionID, system: [], messages: [] }),
     async emit(type: string, data: object = {}, event: object = {}) {
       const created = Date.now()
-      if (type === "session.execution.succeeded") session.time.idle = created
-      await writer.write({ type, created, data: { sessionID, ...data }, ...event })
+      const input = { sessionID, ...data }
+      if (type === "session.execution.succeeded" && input.sessionID === sessionID) session.time.idle = created
+      await writer.write({ type, created, data: input, ...event })
       await new Promise(setImmediate)
       await new Promise(setImmediate)
     },
@@ -234,6 +242,35 @@ test("a late step event from before the idle hook does not erase that hook", asy
   assert.equal(opencode.reminders.length, 1)
 })
 
+test("replaying a finished child's events preserves the parent's newer idle hook", async () => {
+  const opencode = await loadPlugin("late-child")
+  const child = { sessionID: "child" }
+  await opencode.idle()
+  await opencode.emit("session.execution.started", child, { created: 1 })
+  await opencode.emit("session.execution.succeeded", child, { created: 2 })
+  await opencode.emit("session.execution.succeeded")
+  assert.equal(opencode.reminders.length, 1)
+})
+
+for (const type of ["session.archived", "session.compaction.ended"]) {
+  test(`a delayed ${type} event preserves a newer idle hook`, async () => {
+    const opencode = await loadPlugin(`late-${type}`)
+    await opencode.idle()
+    await opencode.emit(type, {}, { created: 1 })
+    await opencode.emit("session.execution.succeeded")
+    assert.equal(opencode.reminders.length, 1)
+  })
+}
+
+test("an archived session stays silent even if the archive event predates the idle hook", async () => {
+  const opencode = await loadPlugin("still-archived")
+  Object.assign(opencode.session.time, { archived: 1 })
+  await opencode.idle()
+  await opencode.emit("session.archived", {}, { created: 1 })
+  await opencode.emit("session.execution.succeeded")
+  assert.deepEqual(opencode.reminders, [])
+})
+
 test("replaying an earlier enqueue and delivery preserves a newer idle hook", async () => {
   const opencode = await loadPlugin("late-inbox")
   const input = { inboxID: "m1" }
@@ -312,11 +349,7 @@ test("finishing compaction does not remove a queued prompt", async () => {
 test("a new execution cannot receive the previous turn's decision after a slow lookup", async () => {
   const opencode = await loadPlugin("overlap")
   const lookup = Promise.withResolvers<void>()
-  const get = opencode.api.get
-  opencode.api.get = async (input) => {
-    await lookup.promise
-    return get(input)
-  }
+  opencode.delayLookup(opencode.session.id, lookup.promise)
   await opencode.idle()
   await opencode.emit("session.execution.succeeded")
   await opencode.emit("session.execution.started")
@@ -337,17 +370,26 @@ test("an unresolved child start blocks the parent's pending reminder", async () 
   opencode.delayReply(reply.promise)
   await opencode.idle()
   await opencode.emit("session.execution.succeeded")
-  const get = opencode.api.get
-  opencode.api.get = async (input) => {
-    if (input.sessionID === "child") await lookup.promise
-    return get(input)
-  }
+  opencode.delayLookup("child", lookup.promise)
   await opencode.emit("session.execution.started", { sessionID: "child" })
   reply.resolve()
   await new Promise(setImmediate)
   lookup.resolve()
   await new Promise(setImmediate)
   assert.deepEqual(opencode.reminders, [])
+})
+
+test("a parent can become idle while the sidecar identifies an earlier child start", async () => {
+  const opencode = await loadPlugin("late-parent")
+  const lookup = Promise.withResolvers<void>()
+  opencode.delayLookup("child", lookup.promise)
+  await opencode.emit("session.execution.started", { sessionID: "child" }, { created: 1 })
+  await opencode.idle()
+  await opencode.emit("session.execution.succeeded")
+  assert.deepEqual(opencode.reminders, [])
+  lookup.resolve()
+  await new Promise(setImmediate)
+  assert.equal(opencode.reminders.length, 1)
 })
 
 test("a slow lookup elsewhere cannot hold up a shell event", async () => {
@@ -357,11 +399,7 @@ test("a slow lookup elsewhere cannot hold up a shell event", async () => {
   opencode.delayReply(reply.promise)
   await opencode.idle()
   await opencode.emit("session.execution.succeeded")
-  const get = opencode.api.get
-  opencode.api.get = async (input) => {
-    if (input.sessionID === "other") await lookup.promise
-    return get(input)
-  }
+  opencode.delayLookup("other", lookup.promise)
   await opencode.emit("session.inbox.delivered", { sessionID: "other" })
   const event = opencode.emit("session.shell.started")
   await new Promise(setImmediate)
