@@ -16,6 +16,15 @@ interface Source {
   roots: () => Promise<readonly SessionInfo[]>
 }
 
+interface Node {
+  id: string
+  subagents: Node[]
+}
+type SessionFile = Node & { directory: string }
+
+const holds = (node: Node, sessionID: string): boolean =>
+  node.subagents.some((child) => child.id === sessionID || holds(child, sessionID))
+
 export function createSessionTree({ directory, location, now, get, children, roots }: Source) {
   mkdirSync(directory, { recursive: true })
   const pathFor = (sessionID: string) => join(directory, `${sessionID.replace(/[^\w.-]/g, "_")}.json`)
@@ -47,14 +56,23 @@ export function createSessionTree({ directory, location, now, get, children, roo
     try {
       root = await findRoot(sessionID)
     } catch {
-      return remove(sessionID) // The session is gone.
+      return forget(sessionID)
     }
     await write(root)
   }
 
-  function listFiles(): { id: string; directory: string }[] {
+  /** A deleted subagent no longer says who its root is, but the file of the root still holds it. */
+  async function forget(sessionID: string): Promise<void> {
+    remove(sessionID)
+    const holder = listFiles().find((file) => holds(file, sessionID))
+    if (holder) await refresh(holder.id)
+  }
+
+  /** The files of this location. */
+  function listFiles(): SessionFile[] {
     const names = readdirSync(directory).filter((name) => name.endsWith(".json"))
-    return names.map((name) => JSON.parse(readFileSync(join(directory, name), "utf8")))
+    const files: SessionFile[] = names.map((name) => JSON.parse(readFileSync(join(directory, name), "utf8")))
+    return files.filter((file) => file.directory === location)
   }
 
   async function isGone(sessionID: string): Promise<boolean> {
@@ -87,7 +105,7 @@ export function createSessionTree({ directory, location, now, get, children, roo
     prune: () =>
       inTurn(async () => {
         for (const file of listFiles()) {
-          if (file.directory === location && (await isGone(file.id))) remove(file.id)
+          if (await isGone(file.id)) remove(file.id)
         }
       }),
   }

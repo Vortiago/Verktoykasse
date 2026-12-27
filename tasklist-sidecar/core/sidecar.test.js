@@ -370,3 +370,32 @@ test("a long step gets a look, also when it is not the third one", async (t) => 
   t.mock.timers.tick(60_000);
   assert.equal(await endStep("3"), 2);
 });
+
+test("a sidecar that stops while it asks whether it may remind sends no reminder", async () => {
+  const controller = new AbortController();
+  const { host, records } = fakeHost({
+    canRemind: async () => {
+      controller.abort();
+      return true;
+    },
+  });
+  const sidecar = createSidecar({ job: echoJob(), host, signal: controller.signal });
+  records.messages = [message("1", "assistant", "stopped")];
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.reminders, []);
+});
+
+test("an answer in words settles what is open, also when a look read it before the turn ended", async () => {
+  const { host, records } = fakeHost();
+  const replies = [{ openItems: "a b" }, { openItems: "b" }];
+  host.generate = async () => JSON.stringify(replies.shift());
+  const sidecar = createSidecar({ job: echoJob(), host });
+  sidecar.turnStarted(SESSION);
+  records.messages = [message("1", "assistant", "stopped")];
+  await sidecar.turnEnded(SESSION);
+  sidecar.turnStarted(SESSION);
+  records.messages.push(message("2", "reminder", "still open"), message("3", "assistant", "a is done, b waits"));
+  await sidecar.promptDelivered(SESSION);
+  await sidecar.turnEnded(SESSION);
+  assert.equal(records.reminders.length, 1);
+});

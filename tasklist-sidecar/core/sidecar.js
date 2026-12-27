@@ -153,22 +153,19 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
     turn.hasUsedTools ||= batch.some((message) => message.role === "tool");
     if (batch.some((message) => message.role === "user")) run.reminded = { openItems: "", sent: 0 };
     if (!hasTurnEnded) return;
-    const reminder = job.buildReminder(data);
-    if (turn.hasReminder && !turn.hasUsedTools) settle(run, reminder);
-    await remindOnce(sessionID, run, turn, reminder);
-  }
-
-  // An answer without work says all there is to say about what is still open, so the same question
-  // again would only get the same answer.
-  /** @param {Run} run @param {Reminder | null} reminder */
-  function settle(run, reminder) {
-    if (reminder) run.reminded = { openItems: reminder.openItems, sent: MAX_REMINDERS_WITHOUT_PROGRESS };
+    await remindOnce(sessionID, run, turn, job.buildReminder(data));
   }
 
   /** @param {string} sessionID @param {Run} run @param {Run["turn"]} turn @param {Reminder | null} reminder */
   async function remindOnce(sessionID, run, turn, reminder) {
     if (!turn.isReminderDue) return;
-    if (reminder) await remindWithinLimit(sessionID, run, turn, reminder);
+    if (reminder) {
+      // An answer without work says all there is to say about what is still open, so the same question
+      // again would only get the same answer.
+      const isSettled = turn.hasReminder && !turn.hasUsedTools;
+      if (isSettled) run.reminded = { openItems: reminder.openItems, sent: MAX_REMINDERS_WITHOUT_PROGRESS };
+      else await remindWithinLimit(sessionID, run, turn, reminder);
+    }
     // Only now, so that a reminder that failed is still due when the look is tried again.
     turn.isReminderDue = false;
   }
@@ -177,7 +174,7 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
   async function remindWithinLimit(sessionID, run, turn, reminder) {
     const sent = run.reminded.openItems === reminder.openItems ? run.reminded.sent : 0;
     if (sent >= MAX_REMINDERS_WITHOUT_PROGRESS) return;
-    if (!(await host.canRemind(sessionID))) return;
+    if (!(await host.canRemind(sessionID)) || signal?.aborted) return;
     if (run.turn !== turn) return; // The user or a queued prompt started a new turn during the look.
     await host.remind(sessionID, reminder.text);
     run.reminded = { openItems: reminder.openItems, sent: sent + 1 };

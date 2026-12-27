@@ -112,3 +112,16 @@ test("a prune removes the file of a session that another server deleted, and rew
   assert.deepEqual([has("kept"), has("gone")], [true, false])
   assert.equal(read("kept").title, "title of kept")
 })
+
+test("a deleted subagent leaves the tree of its root", async (t) => {
+  const sessions = [info("root"), info("child", { parentID: "root" }), info("nested", { parentID: "child" })]
+  const { tree, has, read } = track(sessions, t)
+  await tree.refresh("root")
+  sessions.pop()
+  await tree.refresh("nested")
+  assert.deepEqual(read("root").subagents[0].subagents, [])
+  sessions.pop()
+  await tree.refresh("child")
+  assert.deepEqual(read("root").subagents, [])
+  assert.equal(has("root"), true)
+})
