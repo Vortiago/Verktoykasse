@@ -24,10 +24,12 @@ interface Setup {
   options?: Record<string, unknown>
   answer?: string
   sessions?: Record<string, { parentID?: string; messages: Message[] }>
+  /** How long the host takes to return a session. */
+  sessionDelayMs?: number
 }
 
 /** Loads the plugin into a fake host and records each prompt the reviewer model gets. */
-async function load({ options = { mode: "enforce" }, answer = verdict("allow"), sessions = {} }: Setup) {
+async function load({ options = { mode: "enforce" }, answer = verdict("allow"), sessions = {}, sessionDelayMs }: Setup) {
   const prompts: string[] = []
   const commands: Command[] = []
   const sent: string[] = []
@@ -37,7 +39,10 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
     options,
     location: { directory: home },
     session: {
-      context: async ({ sessionID }) => sessionOf(sessionID).messages,
+      context: async ({ sessionID }) => {
+        if (sessionDelayMs) await new Promise((resolve) => setTimeout(resolve, sessionDelayMs))
+        return sessionOf(sessionID).messages
+      },
       get: async ({ sessionID }) => ({ parentID: sessionOf(sessionID).parentID }),
       prompt: async ({ text }) => void sent.push(text),
     },
@@ -91,6 +96,17 @@ test("enforce applies the verdict", async () => {
 test("enforce lets an approved call run without a prompt", async () => {
   const { evaluate } = await load({})
   assert.equal((await evaluate({ effect: "ask" })).effect, "allow")
+})
+
+test("a slow session ends at the deadline, and never allows the call", async () => {
+  const { evaluate, prompts } = await load({ options: { mode: "enforce", timeoutMs: 1_000 }, sessionDelayMs: 1_500 })
+  const startedAt = Date.now()
+  for (const event of await Promise.all([evaluate({}), evaluate({ source: source("c1") })])) {
+    assert.equal(event.effect, "ask")
+    assert.match(event.message ?? "", /not ready within 1000 ms/)
+  }
+  assert.ok(Date.now() - startedAt < 1_400)
+  assert.equal(prompts.length, 0)
 })
 
 test("log mode reviews, records and changes nothing", async () => {

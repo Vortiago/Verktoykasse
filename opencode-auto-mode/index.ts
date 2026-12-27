@@ -1,5 +1,6 @@
 // An OpenCode 2 plugin where a model reviews risky tool calls and allows, denies or asks. See README.md.
 import { resolve } from "node:path"
+import { startDeadline, type Deadline } from "./deadline.ts"
 import {
   clip,
   findToolInput,
@@ -15,7 +16,7 @@ import { appendLog } from "./log.ts"
 import { namesNotes, readNotes, setupCommand } from "./notes.ts"
 import { resolveOptions, type Options } from "./options.ts"
 import { describeProject, type Project } from "./project.ts"
-import { createDenialCounter, decisionFor, review, type Decision, type ReviewResult } from "./reviewer.ts"
+import { createDenialCounter, decisionFor, review, type Decision } from "./reviewer.ts"
 import { needsReview } from "./scope.ts"
 import { readScripts } from "./scripts.ts"
 
@@ -87,17 +88,18 @@ function createDecider(host: Host, options: Options, project: Project): Decide {
   const denials = createDenialCounter(MAX_DENIALS_IN_A_ROW)
   const decisions = new Map<string, Promise<Decision>>()
 
-  const decide = async (event: PermissionEvent, evidence: Promise<SessionEvidence>): Promise<Decision> => {
+  const decide = async (
+    event: PermissionEvent,
+    session: Promise<SessionEvidence>,
+    deadline: Deadline,
+  ): Promise<Decision> => {
     const startedAt = Date.now()
-    let result: ReviewResult
-    let rootID = event.sessionID
-    try {
-      const found = await evidence
-      rootID = found.rootID
-      result = await review(evidenceFor(event, found, project), options, host.experimental.generate.text)
-    } catch (error) {
-      result = { failure: `the evidence could not be read: ${error}` }
-    }
+    const evidence = session.then((found) => evidenceFor(event, found, project))
+    const result = await review(evidence, options, host.experimental.generate.text, deadline)
+    const rootID = await session.then(
+      (found) => found.rootID,
+      () => event.sessionID,
+    )
     const decision = decisionFor(result, rootID, denials)
     if (decision.effect === "ask" && !options.attended) decision.effect = "deny"
     void appendLog({
@@ -115,14 +117,18 @@ function createDecider(host: Host, options: Options, project: Project): Decide {
   }
 
   return async (event) => {
-    const evidence = sessionEvidence(host, event)
+    const deadline = startDeadline(options.timeoutMs)
+    const session = deadline.hold(sessionEvidence(host, event), "not ready")
     const callID = event.source?.id
-    if (!callID || !(await showsWholeCall(evidence))) return decide(event, evidence)
+    if (!callID || !(await showsWholeCall(session))) return decide(event, session, deadline)
 
     const key = `${event.sessionID}:${callID}`
     const known = decisions.get(key)
-    if (known) return known
-    const decision = decide(event, evidence)
+    if (known) {
+      deadline.clear()
+      return known
+    }
+    const decision = decide(event, session, deadline)
     decisions.set(key, decision)
     const [oldest] = decisions.keys()
     if (decisions.size > MAX_REMEMBERED_CALLS && oldest) decisions.delete(oldest)
@@ -148,9 +154,9 @@ async function sessionEvidence(host: Host, event: PermissionEvent): Promise<Sess
  * Only a review that saw the whole call can speak for its other checks. A call inside Code Mode
  * carries the id of its snippet, which does not show what that one call does.
  */
-async function showsWholeCall(evidence: Promise<SessionEvidence>): Promise<boolean> {
+async function showsWholeCall(session: Promise<SessionEvidence>): Promise<boolean> {
   try {
-    const { call } = await evidence
+    const { call } = await session
     return call?.input !== undefined && call.tool !== CODE_MODE_TOOL
   } catch {
     return false // The review reads the same evidence, and reports the failure.

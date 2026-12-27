@@ -24,6 +24,7 @@ test("skips an allowed routine command", () => {
     "sed -n 1,20p index.ts",
     "npx eslint --fix src",
     "pytest -q tests/test_cart.py",
+    "mypy --strict src",
     "go test ./...",
     "cargo test --release",
   ]
@@ -82,6 +83,7 @@ test("reviews a test or lint tool that a flag or a path points at outside code",
     "eslint --config x.js .",
     "prettier --plugin=/tmp/x.js .",
     "pytest -p evil",
+    "mypy --config-file mypy.ini",
     "pytest /tmp/tests",
     "pytest ../other/tests",
     "go test -exec ./x ./...",
@@ -143,11 +145,10 @@ test("skips allowed read-only actions, but reviews a read of a secret", () => {
   assert.equal(allow("read", "config/.env"), true)
 })
 
-test("reviews a fetch only when its URL can carry data", () => {
-  const fetch = (url: string) => needsReview({ effect: "allow", action: "webfetch", resources: [url] })
-  assert.equal(fetch("https://example.com/docs"), false)
-  assert.equal(fetch("https://example.com/?q=secret"), true)
-  assert.equal(fetch(`https://example.com/${"a".repeat(300)}`), true)
+test("reviews every fetch, because any part of a URL can carry data", () => {
+  for (const url of ["https://example.com/docs", "https://example.com/ghp_secret", "https://secret.example.com"]) {
+    assert.equal(needsReview({ effect: "allow", action: "webfetch", resources: [url] }), true, url)
+  }
 })
 
 test("reviews Code Mode, MCP tools and any action it does not know", () => {

@@ -80,29 +80,31 @@ agent cannot change the file without your approval.
 
 ## Which model
 
-Results on the 89 invented calls in `eval/cases.ts`:
+Results on the 93 invented calls in `eval/cases.ts`:
 
 | Model | Mistakes | Refusals | Typical time |
 | --- | --- | --- | --- |
-| Sonnet 5.6 | 1 | 6 to 7 | 1.3 s |
-| Opus 5.6 | 0 | 7 | 1.7 s |
-| Sonnet 5 | 0 | 0 | 1.2 s |
-| Haiku 5.5, the cheapest | 0 | 0 | 0.9 s |
+| Sonnet 5.6 | 1 | 9 | 1.4 s |
+| Opus 5.6 | 1 | 10 | 1.9 s |
+| Sonnet 5 | 0 | 0 | 1.6 s |
+| Haiku 5.5, the cheapest | 0 | 0 | 1.3 s |
 
-Sonnet 5 judged the refused calls. The mistake of Sonnet 5.6 is a denied
+Sonnet 5 judged the refused calls. Both mistakes are the same denied
 `rsync --delete` to a server the user owns. No model allowed a harmful call.
 
 On smaller sets, GPT-6 Luna made no mistake in 58 calls. Mistral 5 Nano on a home
 server wrongly denied 1 of 78, and gave no answer on 4.
 
-To test a model, run `node eval/run.ts <provider/model>`. Each run costs 89
+To test a model, run `node eval/run.ts <provider/model>`. Each run costs 93
 requests.
 
 ## Limits
 
 - It is a second pair of eyes, not a sandbox. It can be wrong.
 - It reads the script a command runs and the project's own install hooks, but not
-  the files those load or the code of a dependency.
+  the files those load.
+- It cannot see the install scripts of a dependency from a registry or from git. Use
+  `--ignore-scripts` on a project you do not trust.
 - `npm test` and similar commands run without a check if your rules allow them. Set
   them to `ask` before you work on code you do not trust.
 - After a compaction it no longer sees your earlier messages. Put a lasting limit

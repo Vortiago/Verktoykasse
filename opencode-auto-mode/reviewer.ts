@@ -1,5 +1,6 @@
 // Asks the model for a verdict and turns the result into a decision. Every path without a readable
 // verdict ends in a question to the user, never in an allowed call.
+import { startDeadline } from "./deadline.ts"
 import type { Evidence } from "./evidence.ts"
 import { parseModel, type ModelRef, type Options } from "./options.ts"
 import { buildPrompt } from "./prompt.ts"
@@ -21,29 +22,21 @@ export interface Decision {
 
 const ATTEMPTS = 2
 
-/** The deadline covers the evidence too: a slow disk must not hold the call for ever. */
+/** Clears the deadline, which can start before the review so that it also covers the evidence. */
 export async function review(
   evidence: Evidence | Promise<Evidence>,
   { model, fallbackModel, timeoutMs }: Pick<Options, "model" | "fallbackModel" | "timeoutMs">,
   generate: Generate,
+  deadline = startDeadline(timeoutMs),
 ): Promise<ReviewResult> {
   let step = "evidence"
-  const deadline = new AbortController()
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const expiry = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error(`${step === "evidence" ? "not ready" : "no answer"} within ${timeoutMs} ms`))
-      deadline.abort()
-    }, timeoutMs)
-  })
   const refusedBy: string[] = []
   try {
-    const prompt = buildPrompt(await Promise.race([evidence, expiry]))
+    const prompt = buildPrompt(await deadline.hold(Promise.resolve(evidence), "not ready"))
     for (const judge of new Set([model, fallbackModel ?? model])) {
       step = judge
       const request = { model: parseModel(judge), prompt }
-      // The race holds the deadline even when the client ignores the signal.
-      const { text } = await Promise.race([generateWithRetry(generate, request, deadline.signal), expiry])
+      const { text } = await deadline.hold(generateWithRetry(generate, request, deadline.signal), "no answer")
       // OpenCode's generate call drops the stop reason, so a refusal arrives as an empty text.
       if (!text.trim()) {
         refusedBy.push(judge)
@@ -57,7 +50,7 @@ export async function review(
   } catch (error) {
     return { failure: `${step}: ${error instanceof Error ? error.message : String(error)}` }
   } finally {
-    clearTimeout(timer)
+    deadline.clear()
   }
 }
 

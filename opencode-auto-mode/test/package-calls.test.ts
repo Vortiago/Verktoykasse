@@ -94,6 +94,21 @@ test("shows the other project files that a package manager runs", async () => {
   assert.deepEqual(await shown("npm install"), { "binding.gyp": "{}" })
 })
 
+test("shows the hooks of a local dependency, and of the one behind it", async () => {
+  write("package.json", { devDependencies: { a: "file:vendor/a", left: "^1.0.0" } })
+  write("vendor/a/package.json", { scripts: { postinstall: "a" }, dependencies: { b: "link:../b", root: "file:../.." } })
+  write("vendor/b/package.json", { scripts: { preinstall: "b" } })
+  const hooks = { "vendor/a/package.json#scripts.postinstall": "a", "vendor/b/package.json#scripts.preinstall": "b" }
+  assert.deepEqual(await shown("npm install"), hooks)
+  assert.deepEqual(await shown("cd vendor && npm install ./a"), hooks)
+  assert.deepEqual(await shown("npm test"), {})
+})
+
+test("says that a local archive is not shown", async () => {
+  write("package.json", { dependencies: { a: "file:a.tgz" } })
+  assert.deepEqual(await shown("npm install"), { "a.tgz/package.json": "[not shown: the file could not be read]" })
+})
+
 test("says so when it cannot show every script", async () => {
   write("package.json", "x".repeat(1_000_001))
   assert.deepEqual(await shown("npm install"), { "package.json": "[not shown: 1000001 bytes is too large]" })

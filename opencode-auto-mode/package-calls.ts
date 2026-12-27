@@ -1,7 +1,7 @@
 // Finds the project code that npm, pnpm, yarn or bun runs, with the hooks that run unasked at install.
 // When unsure it shows too much: a script that does not run costs less than one the reviewer misses.
 import { glob, stat } from "node:fs/promises"
-import { dirname, isAbsolute, join } from "node:path"
+import { dirname, isAbsolute, join, resolve } from "node:path"
 import { readShownFile } from "./files.ts"
 
 export interface PackageCall {
@@ -9,9 +9,12 @@ export interface PackageCall {
   scriptNames: string[]
   /** Where the command starts to look for its package.json. */
   folder: string
+  isInstall: boolean
   reachesWorkspaces: boolean
   /** Other project files that the package manager runs, if they exist. */
   otherFiles: string[]
+  /** Packages on this disk that the command installs. */
+  localPackages: string[]
 }
 
 export interface PackageScript {
@@ -26,6 +29,7 @@ const INSTALL_VERB =
 // npm's own list, from its `install` and `ci` commands.
 const INSTALL_HOOKS = ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"]
 const WORKSPACE_OPTION = /^(-w|-ws|-r|-F|--(workspaces?|filter|recursive)(=.*)?|workspaces?)$/
+const LOCAL_PACKAGE = /^(?:(?:file|link|portal):(.+)|(\.{0,2}\/.*))$/
 const PNPM_HOOK_FILES = [".pnpmfile.mjs", ".pnpmfile.cjs"]
 
 export function packageCall(program: string, args: readonly string[], folder: string): PackageCall | undefined {
@@ -36,9 +40,11 @@ export function packageCall(program: string, args: readonly string[], folder: st
   return {
     scriptNames: [...new Set(isInstall ? [...INSTALL_HOOKS, ...named] : named)],
     folder,
+    isInstall,
     reachesWorkspaces: isInstall || args.some((arg) => WORKSPACE_OPTION.test(arg)),
     // npm builds a package that has a binding.gyp, without any script in its manifest.
     otherFiles: [...(program === "pnpm" ? PNPM_HOOK_FILES : []), ...(isInstall ? ["binding.gyp"] : [])],
+    localPackages: isInstall ? localPaths(words) : [],
   }
 }
 
@@ -49,7 +55,7 @@ export async function readPackageCall(call: PackageCall): Promise<{ scripts: Pac
   const root = await packageFolder(call.folder)
   if (!root) return { scripts, files }
 
-  const folders = new Set([root])
+  const folders = new Set([root, ...call.localPackages.map((path) => resolve(call.folder, path))])
   if (call.reachesWorkspaces) {
     const { patterns, source } = await workspacePatterns(root)
     // A search outside the project could cover the whole disk.
@@ -57,10 +63,13 @@ export async function readPackageCall(call: PackageCall): Promise<{ scripts: Pac
     if (!patterns.every(isInside)) files.push(source)
     for (const folder of await matchingFolders(root, patterns.filter(isInside))) folders.add(folder)
   }
+  // The loop also reaches the folders it adds, because a local dependency can have its own.
   for (const folder of folders) {
     const manifest = join(folder, "package.json")
     try {
-      const bodies = (await readManifest(manifest)).scripts ?? {}
+      const found = await readManifest(manifest)
+      const bodies = found.scripts ?? {}
+      if (call.isInstall) for (const path of localDependencies(found)) folders.add(resolve(folder, path))
       for (const name of call.scriptNames) {
         const body = bodies[name]
         if (typeof body === "string") scripts.push({ manifest, name, body })
@@ -82,11 +91,25 @@ async function packageFolder(folder: string): Promise<string | undefined> {
 
 interface Manifest {
   scripts?: Record<string, unknown>
+  dependencies?: Record<string, string>
+  devDependencies?: Record<string, string>
+  optionalDependencies?: Record<string, string>
   workspaces?: string[] | { packages?: string[] }
 }
 
 async function readManifest(path: string): Promise<Manifest> {
   return JSON.parse(await readShownFile(path)) as Manifest
+}
+
+function localDependencies({ dependencies, devDependencies, optionalDependencies }: Manifest): string[] {
+  return localPaths(Object.values({ ...optionalDependencies, ...devDependencies, ...dependencies }))
+}
+
+function localPaths(specifiers: readonly string[]): string[] {
+  return specifiers.flatMap((specifier) => {
+    const [, prefixed, plain] = LOCAL_PACKAGE.exec(specifier) ?? []
+    return prefixed ?? plain ?? []
+  })
 }
 
 async function workspacePatterns(root: string): Promise<{ patterns: string[]; source: string }> {

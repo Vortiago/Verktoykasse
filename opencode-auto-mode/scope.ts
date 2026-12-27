@@ -25,18 +25,15 @@ const READ_ONLY_ACTIONS = new Set([
   "subagent",
 ])
 
-// A longer URL, or one with a query, can carry data out.
-const MAX_PLAIN_URL = 200
-
 const PROTECTED_FILE =
   /(^|\/)(\.git|\.github|\.githooks|\.husky|\.opencode|\.claude|\.codex|\.vscode)\/|(^|\/)(AGENTS|CLAUDE)(\.local)?\.md$|(^|\/)auto-mode\.md$|(^|\/)opencode\.jsonc?$/
 
 // These tools run project code. Only a plain relative path and a flag listed here stay routine,
 // because a flag such as `--config` or `-exec` can load code from anywhere.
 const PLAIN_ARGUMENTS =
-  /( (--?(v+|q|x|s|l|k|run|fix|check|write|coverage|verbose|quiet|release|race|short|all|noEmit|count=\d+|tb=\w+)|(?!\S*\.\.\/)[\w.@][\w./:@-]*))*$/
+  /( (--?(v+|q|x|s|l|k|run|fix|check|write|coverage|verbose|quiet|release|race|short|all|noEmit|strict|count=\d+|tb=\w+)|(?!\S*\.\.\/)[\w.@][\w./:@-]*))*$/
 const CODE_RUNNING_TOOLS = [
-  /^(npx )?(eslint|prettier|biome|pytest|jest|vitest)/,
+  /^(npx )?(eslint|prettier|biome|pytest|jest|vitest|mypy)/,
   /^(npm|pnpm|yarn) test/,
   /^cargo (build|test|check|clippy|fmt)/,
   /^go (build|test|vet|fmt)/,
@@ -54,7 +51,7 @@ const ROUTINE_COMMANDS = [
   /^git fetch( (--all|--prune|--tags|-p|-q|\w[\w./-]*))*$/,
   /^git branch( (-a|-r|-v|-vv|--all|--list|--show-current))*$/,
   /^git (remote -v|worktree list|stash list)$/,
-  /^(npx )?(tsc|ruff|mypy)( |$)/,
+  /^(npx )?(tsc|ruff)( |$)/,
   ...CODE_RUNNING_TOOLS,
 ]
 
@@ -63,7 +60,6 @@ export function needsReview({ effect, action, resources }: Request): boolean {
   if (effect === "ask") return true
   if (action === "shell") return !resources.every(isRoutineCommand)
   if (action === "edit") return resources.some(isGuardedEdit)
-  if (action === "webfetch") return resources.some((url) => url.includes("?") || url.length > MAX_PLAIN_URL)
   if (action === "read") return resources.some(isSecretPath)
   return !READ_ONLY_ACTIONS.has(action)
 }
