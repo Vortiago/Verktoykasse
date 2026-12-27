@@ -1,6 +1,6 @@
 // Two files per session: `<id>.json` holds the current state, and `<id>.log.jsonl` holds every
 // decision, so a person can measure what the sidecar got right.
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** @typedef {import("./sidecar.js").SavedState} SavedState */
@@ -26,6 +26,10 @@ export function createFileStore(directory) {
       const path = pathFor(sessionID, ".json");
       writeFileSync(`${path}.tmp`, `${JSON.stringify(state, null, 2)}\n`);
       renameSync(`${path}.tmp`, path);
+    },
+    /** @param {string} sessionID */
+    removeState(sessionID) {
+      rmSync(pathFor(sessionID, ".json"), { force: true });
     },
     /** @param {string} sessionID @param {Record<string, unknown>} entry */
     log(sessionID, entry) {

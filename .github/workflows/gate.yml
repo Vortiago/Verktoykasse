@@ -47,6 +47,10 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: tasklist-sidecar
         run: node tools/check.mjs
+      - name: gate — summary-sidecar
+        if: ${{ !cancelled() }}
+        working-directory: summary-sidecar
+        run: node tools/check.mjs
       - name: vendored-toolkit drift (sync-from-web.sh --check)
         if: ${{ !cancelled() }}
         working-directory: vanilla-components
