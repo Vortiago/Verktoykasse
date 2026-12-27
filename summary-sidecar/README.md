@@ -5,6 +5,11 @@ work. Click it to open **Elevator pitch**. The pitch explains the goal, why
 it matters and how the work achieves it. It usually takes 40 to 80 words,
 with a limit of 100.
 
+The pitch can use **bold** for a key finding, *italics* for a caveat,
+`inline code` for technical names and short bullet lists for comparisons.
+OpenCode renders this Markdown in the dialog with your current theme.
+The sidebar headline and the **Results** table use plain text.
+
 When the session has measurements, **Results** can show up to four metrics
 for one or two alternatives. The model includes the sample size when known
 and marks preliminary results. The sidecar checks figures against the text

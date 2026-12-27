@@ -24,6 +24,7 @@ const summary = {
   properties: {
     headline: text,
     pitch: text,
+    markdown: { type: "boolean" },
     results: {
       type: "object",
       properties: { scope: text, columns: strings, rows: { type: "array", items: strings } },

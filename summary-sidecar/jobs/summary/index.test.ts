@@ -54,6 +54,70 @@ test("the pitch can use all 100 words and keeps paragraph breaks", () => {
   assert.equal(apply({ ...summary, pitch }).data?.pitch, pitch)
 })
 
+test("the model uses Markdown sparingly in the pitch and keeps the other fields plain", () => {
+  const prompt = summaryJob.buildPrompt(null, look)
+  assert.match(prompt, /Markdown.*only.*pitch/i)
+  assert.match(prompt, /headline.*results.*plain text/i)
+  for (const style of ["bold", "italics", "inline code", "bullet"]) assert.ok(prompt.includes(style))
+  assert.doesNotMatch(prompt, /write plain prose/i)
+})
+
+test("the pitch keeps separate bullets, emphasis and inline code alongside a plain results table", () => {
+  const intro = "**Sol is faster** than `Luna`."
+  const pitch = `${intro}\r\n \r\n\r\n - Median: **2.4 s**   \r\n - *Preliminary*:\t101 cases.`
+  assert.deepEqual(apply({ ...summary, pitch, results }).data, {
+    ...summary,
+    pitch: `${intro}\n\n- Median: **2.4 s**\n- *Preliminary*: 101 cases.`,
+    markdown: true,
+    results,
+  })
+})
+
+test("bullet markers leave room for all 100 words without lifting the limit", () => {
+  const item = "word ".repeat(50).trim()
+  const pitch = `- ${item}\n- ${item}`
+  assert.equal(apply({ ...summary, pitch }).data?.pitch, pitch)
+  assert.throws(() => apply({ ...summary, pitch: `${pitch} extra` }), /long/)
+})
+
+test("emphasis cannot hide a change of sign, percentage or value", () => {
+  for (const pitch of ["Sol: -**2.4 s**", "Sol: **6**%", "Sol: **6**7 cases", "Sol: `8 s`", "***6***%", "**Gain: `6`%**"]) {
+    assert.throws(() => apply({ ...summary, pitch }), /figure/, pitch)
+  }
+})
+
+test("the visible percentage stays evidence after the conversation is compacted", () => {
+  const input = { ...look, unread: [{ ...look.unread[0], text: "Wrong denials: 6%." }] }
+  const previous = summaryJob.applyReply(null, { ...summary, pitch: "Wrong denials: **6**%." }, input).data
+  const compacted = { ...look, unread: [] }
+  const update = (pitch: string) => summaryJob.applyReply(previous, { ...summary, pitch }, compacted)
+  assert.equal(update("The rate is **6%**.").data?.pitch, "The rate is **6%**.")
+  assert.throws(() => update("There were 6 denials."), /figure/)
+})
+
+test("literal underscores and spaces in commands keep their meaning", () => {
+  const pitch = 'Compare model_6_7 with `grep "a  b" log`.'
+  assert.equal(apply({ ...summary, pitch }).data?.pitch, pitch)
+})
+
+test("the word limit counts what is visible inside inline code", () => {
+  const pitch = "word ".repeat(99) + "` foo `"
+  assert.equal(apply({ ...summary, pitch }).data?.pitch, pitch)
+  assert.throws(() => apply({ ...summary, pitch: `${pitch} extra` }), /long/)
+})
+
+test("the pitch cannot add another results table, links or HTML to the dialog", () => {
+  for (const pitch of ["# Results", "Sol | Luna\n--- | ---\n6 | 7", "[results](https://example.org)", "<b>Sol</b>", "```sh\nls\n```"]) {
+    assert.throws(() => apply({ ...summary, pitch }, summary), /Markdown/, pitch)
+  }
+})
+
+test("existing plain text keeps its literal punctuation when the model keeps the pitch", () => {
+  const previous = { ...summary, pitch: "Compute a*b*c." }
+  assert.deepEqual(apply({ unchanged: true }, previous).data, previous)
+  assert.deepEqual(apply(previous).data, { ...previous, markdown: true })
+})
+
 test("empty, oversized and malformed replies cannot replace a good summary", () => {
   for (const invalid of [
     { pitch: " " }, { pitch: "word ".repeat(101) }, { headline: 42 }, { headline: "" },

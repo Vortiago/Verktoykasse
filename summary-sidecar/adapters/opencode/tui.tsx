@@ -1,6 +1,6 @@
 // A single line opens the cached pitch. The dialog shares updates with the sidebar.
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import type { MouseEvent } from "@opentui/core"
+import { SyntaxStyle, type MouseEvent } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import type { Results, Summary } from "../../jobs/summary/index.ts"
@@ -45,6 +45,35 @@ function Measurements(props: { results: Results }) {
   )
 }
 
+function MarkdownPitch(props: { content: string }) {
+  const context = usePlugin()
+  const style = createMemo(() => {
+    const { text, markdown } = context.theme.surface("dialog")
+    const syntax = SyntaxStyle.fromStyles({
+      default: { fg: text.base },
+      "markup.strong": { fg: markdown.strong, bold: true },
+      "markup.italic": { fg: markdown.emphasis, italic: true },
+      "markup.raw": { fg: markdown.code },
+      "markup.list": { fg: markdown.listItem },
+    }, context.renderer.nativeScene)
+    // The last frame can still reference the style after the dialog closes.
+    onCleanup(() => void context.renderer.idle().then(() => syntax.destroy()))
+    return syntax
+  })
+  return <markdown syntaxStyle={style()} content={props.content} conceal flexShrink={0} />
+}
+
+function PitchText(props: { summary: Summary }) {
+  const context = usePlugin()
+  return (
+    <Show when={props.summary.markdown} fallback={
+      <text fg={context.theme.surface("dialog").text.base}>{props.summary.pitch}</text>
+    }>
+      <MarkdownPitch content={props.summary.pitch} />
+    </Show>
+  )
+}
+
 function Pitch(props: { status: Status, refresh: () => void }) {
   const context = usePlugin()
   const dimensions = useTerminalDimensions()
@@ -70,7 +99,7 @@ function Pitch(props: { status: Status, refresh: () => void }) {
             {(summary: () => Summary) => (
               <box gap={1} flexShrink={0}>
                 <text fg={theme().text.base}><strong>{summary().headline}</strong></text>
-                <text fg={theme().text.base}>{summary().pitch}</text>
+                <PitchText summary={summary()} />
                 <Show when={summary().results}>
                   {(results: () => Results) => <Measurements results={results()} />}
                 </Show>
