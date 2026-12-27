@@ -295,6 +295,24 @@ test("installs and packaging reach review even under a matching allow rule", asy
   }
 })
 
+test("a custom npm shell requires approval without sharing npm settings", async () => {
+  const cwd = join(home, "custom-shell")
+  mkdirSync(cwd)
+  writeFileSync(join(cwd, ".npmrc"), "script-shell=./custom.sh\n")
+  for (const attended of [true, false]) {
+    const command = "npm test"
+    const { before, evaluate, prompts } = await load({
+      rules: [{ action: "shell", resource: command, effect: "allow" }],
+      options: { mode: "enforce", attended },
+    })
+    await before(toolEvent("shell", { command, workdir: cwd }))
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, attended ? "ask" : "deny")
+    assert.match(event.message ?? "", /script-shell/)
+    assert.equal(prompts.length, 0)
+  }
+})
+
 test("git hooks reach review even under a matching allow rule", async () => {
   const cwd = join(home, "checkout")
   mkdirSync(join(cwd, "hooks"), { recursive: true })

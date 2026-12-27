@@ -57,6 +57,7 @@ and `autoaccept` off. They approve prompts meant for you.
 ## Good to know
 
 - If the reviewer gives no answer, the plugin asks you.
+- If `.npmrc` sets a `script-shell`, the plugin asks you before running npm.
 - Both modes log each review, including errors and the time it took. Calls
   that skip review leave no entry.
 - The model provider gets your messages, notes, project instructions, Git

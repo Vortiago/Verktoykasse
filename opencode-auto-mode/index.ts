@@ -22,7 +22,7 @@ import { createDenialCounter, decisionFor, review, type Decision } from "./revie
 import { AutoMode } from "./rpc.ts"
 import type { Rule } from "./rules.ts"
 import { routeOf } from "./scope.ts"
-import { needsHookReview, readScripts } from "./scripts.ts"
+import { hookRoute, readScripts } from "./scripts.ts"
 import { isSecretPath } from "./secrets.ts"
 import { targetsOf } from "./targets.ts"
 
@@ -76,11 +76,11 @@ async function installHooks(
       lookUp(targetsOf(event, input, host.location.directory)),
       lookUp(rulesFor(host, event)),
       event.action === "shell"
-        ? lookUp(needsHookReview(textField(input, "command") ?? "", resolve(host.location.directory, textField(input, "workdir") ?? ".")))
-        : false,
+        ? lookUp(hookRoute(textField(input, "command") ?? "", resolve(host.location.directory, textField(input, "workdir") ?? ".")))
+        : "run",
     ])
     const route = routeOf({ ...event, effect: event.effect }, { targets, rules, classifyAllShell })
-    if (route === "run" && hooks === false) {
+    if (route === "run" && hooks === "run") {
       if (mode === "enforce") event.effect = "allow"
       return
     }
@@ -88,6 +88,13 @@ async function installHooks(
     if (namesNotes([...event.resources, ...(targets ?? [])])) {
       event.effect = attended ? "ask" : "deny"
       event.message = "This call names your standing notes for auto mode. They steer every later review."
+      return
+    }
+    if (hooks === "ask" || hooks === null) {
+      if (mode === "enforce") {
+        event.effect = attended ? "ask" : "deny"
+        event.message = "Auto mode found a custom script-shell or could not check the hook settings."
+      }
       return
     }
     if (route === "ask") {

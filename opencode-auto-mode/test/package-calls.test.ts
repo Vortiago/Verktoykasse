@@ -58,6 +58,14 @@ test("finds an install behind a wrapper, a path, a version or a shell", async ()
   }
 })
 
+test("shows npm hooks around changes to node_modules", async () => {
+  const hooks = ["predependencies", "dependencies", "postdependencies"]
+  write("package.json", { scripts: Object.fromEntries(hooks.map((name) => [name, name])) })
+  for (const command of ["npm install", "npm ci", "npm uninstall x", "npm update"]) {
+    assert.deepEqual(Object.values(await shown(command)), hooks, command)
+  }
+})
+
 test("shows npm packaging hooks in lifecycle order", async () => {
   const pack = ["prepack", "prepare", "postpack"]
   const publish = ["prepublishOnly", ...pack, "publish", "postpublish"]

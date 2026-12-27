@@ -1,6 +1,6 @@
 // Finds the project code that npm, pnpm, yarn or bun runs, with the hooks that run unasked at install.
 // When unsure it shows too much: a script that does not run costs less than one the reviewer misses.
-import { glob } from "node:fs/promises"
+import { glob, lstat, readFile } from "node:fs/promises"
 import { dirname, isAbsolute, join, resolve } from "node:path"
 import { exists, readShownFile } from "./files.ts"
 
@@ -29,8 +29,12 @@ const PACK_HOOKS = ["prepack", "prepare", "postpack"]
 const PUBLISH_HOOKS = ["prepublishOnly", ...PACK_HOOKS, "publish", "postpublish"]
 const INSTALL_VERB =
   /^(i|in|ic|it|sit|ci|cit|(ins|isn|clean-i|install-)[\w-]*|add|a|u|up|update|upgrade|udpate|rebuild|rb|link|ln|dedupe|ddp)$/
-// npm's own list, from its `install` and `ci` commands.
-const INSTALL_HOOKS = ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"]
+// npm's Arborist runs these three hooks when it changes node_modules.
+const DEPENDENCY_HOOKS = ["predependencies", "dependencies", "postdependencies"]
+const INSTALL_HOOKS = [
+  ...DEPENDENCY_HOOKS, "preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare",
+]
+const REMOVAL_VERB = /^(uninstall|un|unlink|remove|rm|r|prune)$/
 const WORKSPACE_OPTION = /^(-w|-ws|-r|-F|--(workspaces?|filter|recursive)(=.*)?|workspaces?)$/
 const LOCAL_PACKAGE = /^(?:(?:file|link|portal):(.+)|(\.{0,2}\/.*))$/
 const PNPM_HOOK_FILES = [".pnpmfile.mjs", ".pnpmfile.cjs"]
@@ -44,7 +48,8 @@ export function findPackageManager(words: readonly string[]): { program: string;
 
 export function packageCall(program: string, args: readonly string[], folder: string): PackageCall {
   const words = args.filter((arg) => !arg.startsWith("-")).map((arg) => (/^(t|tst)$/.test(arg) ? "test" : arg))
-  const isInstall = words.some((word) => INSTALL_VERB.test(word)) || (program === "yarn" && words.length === 0)
+  const isInstall = words.some((word) => INSTALL_VERB.test(word) || (program === "npm" && REMOVAL_VERB.test(word))) ||
+    (program === "yarn" && words.length === 0)
   const packaging = words.find((word) => word === "pack" || word === "publish")
   const isPackaging = !!packaging && !["run", "run-script"].includes(words[0] ?? "")
   const named = words.flatMap((word) => {
@@ -61,6 +66,20 @@ export function packageCall(program: string, args: readonly string[], folder: st
     otherFiles: [...(program === "pnpm" ? PNPM_HOOK_FILES : []), ...(isInstall ? ["binding.gyp"] : [])],
     localPackages: isInstall || isPackaging ? localPaths(words) : [],
   }
+}
+
+/** Only the presence of a shell setting leaves this function. An npmrc can contain credentials. */
+export async function hasCustomShell(folder: string): Promise<boolean> {
+  const path = join(folder, ".npmrc")
+  try {
+    const file = await lstat(path)
+    if (!file.isFile() || file.size > 1_000_000) return true
+    if (/^\s*["']?script[-_]shell["']?\s*=/im.test(await readFile(path, "utf8"))) return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true
+  }
+  const parent = dirname(folder)
+  return parent !== folder && hasCustomShell(parent)
 }
 
 /** `files` also holds a manifest that could not be understood, so the reviewer sees that. */

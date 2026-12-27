@@ -5,7 +5,8 @@ import { absolute, commandsIn, programName, SHELL_INLINE_CODE, SHELLS, within } 
 import { clip, type Script } from "./evidence.ts"
 import { readShownFile } from "./files.ts"
 import { gitCall, hookFiles, type GitCall } from "./git-hooks.ts"
-import { findPackageManager, packageCall, readPackageCall, type PackageCall } from "./package-calls.ts"
+import { findPackageManager, hasCustomShell, packageCall, readPackageCall, type PackageCall } from "./package-calls.ts"
+import type { Route } from "./scope.ts"
 
 export interface ScriptTargets {
   /** Relative to where the command starts, as is the folder of each call. */
@@ -58,14 +59,17 @@ export function scriptTargets(command: string): ScriptTargets {
   return targets
 }
 
-export async function needsHookReview(command: string, directory: string): Promise<boolean> {
+export async function hookRoute(command: string, directory: string): Promise<Route> {
   const { packageCalls, gitCalls } = scriptTargets(command)
-  if (packageCalls.some((call) => call.isInstall || call.isPackaging)) return true
+  for (const call of packageCalls) {
+    if (/script[-_]shell/i.test(command) || await hasCustomShell(absolute(call.folder, directory))) return "ask"
+  }
+  if (packageCalls.some((call) => call.isInstall || call.isPackaging)) return "review"
   for (const call of gitCalls) {
     const files = await hookFiles({ ...call, folder: absolute(call.folder, directory) })
-    if (files.length) return true
+    if (files.length) return "review"
   }
-  return false
+  return "run"
 }
 
 export async function readScripts(command: string, directory: string): Promise<Script[]> {
