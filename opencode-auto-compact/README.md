@@ -1,0 +1,62 @@
+# opencode-auto-compact
+
+[OpenCode](https://opencode.ai) compacts your session when the context is almost
+full, often while the agent is in the middle of something. This plugin does it
+at a better time:
+
+- **When a turn ends** and the context has grown large.
+- **When you take a break**, just before the prompt cache expires. You come back
+  to a small context, and do not pay full price for the old one.
+
+It also brings a better [compaction prompt](prompt.md). The agent keeps what you
+asked for, what you corrected, and where it stopped.
+
+## Install
+
+```sh
+opencode plugin add 'github:Vortiago/Verktoykasse#main::path:opencode-auto-compact'
+```
+
+It works without any settings.
+
+## Settings
+
+Change the limits in your OpenCode config, for every model or for some:
+
+```jsonc
+{
+  "package": "github:Vortiago/Verktoykasse#main::path:opencode-auto-compact",
+  "options": {
+    "threshold": "70%",          // compact at this share of the model's window
+    "max": 300000,               // but never later than this many tokens
+    "idle": { "min": 150000 },   // smallest context to compact in a break, or false
+    "waitForSubagents": false,   // true: do not compact while a subagent runs
+    "models": {
+      "openai/*": { "max": 260000 }  // OpenAI charges more above 272k
+    }
+  }
+}
+```
+
+**Do you use Claude?** Its cache lasts only 5 minutes by default, so a short
+break is enough to compact. Make it last an hour:
+
+```jsonc
+"providers": { "anthropic": { "settings": { "cache": { "ttl": "1h" } } } }
+```
+
+## Good to know
+
+- Compaction in a break works for Anthropic and OpenAI. For another provider, set
+  its `cache.ttl` first.
+- A session that waits for a subagent or a command is compacted too. The summary
+  lists what still runs. The subagents themselves are left alone.
+- The session's own model writes the summary. A cheaper one often costs more,
+  because it cannot read the cache.
+- `~/.opencode/auto-compact/log.jsonl` shows each compaction and its cost.
+- An OpenCode update can change the text this plugin replaces. You then get
+  OpenCode's own prompt, and a warning in the server log.
+
+## Licence
+
+MIT
