@@ -35,6 +35,10 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: opencode-plan-accept
         run: node tools/check.mjs
+      - name: gate — opencode-auto-compact
+        if: ${{ !cancelled() }}
+        working-directory: opencode-auto-compact
+        run: node tools/check.mjs
       - name: gate — tasklist-sidecar
         if: ${{ !cancelled() }}
         working-directory: tasklist-sidecar

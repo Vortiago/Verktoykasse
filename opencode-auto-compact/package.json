@@ -1,0 +1,20 @@
+{
+  "name": "opencode-auto-compact",
+  "version": "0.1.0",
+  "description": "Compact an OpenCode session when a turn ends or before its prompt cache expires, with a better compaction prompt.",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "scripts": {
+    "check": "node tools/check.mjs"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@opencode/plugin": "2.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
+}
