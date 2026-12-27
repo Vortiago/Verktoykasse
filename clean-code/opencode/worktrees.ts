@@ -3,7 +3,7 @@ import { execFile } from "node:child_process"
 import { lstat } from "node:fs/promises"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import type { Access } from "./permissions.ts"
+import { inside, type Access } from "./permissions.ts"
 import type { Change, Lookup } from "./reviewer.ts"
 import { targetsFor, type Target } from "./targets.ts"
 
@@ -11,7 +11,8 @@ type Inventory = Record<string, { stamp: string | null, blob: string | null, byt
 type Sources = Record<string, string>
 type Changes = Record<string, Change>
 type Baseline = { before: Inventory, dirty: Sources, started: number }
-type Tree = { root: string, files: Inventory, changes: Changes, checked: string[] }
+type Move = { source: string, paths: string[], isNew: boolean }
+type Tree = { root: string, files: Inventory, changes: Changes, permitted: ReturnType<typeof permissionsFor> }
 
 const ADAPTER = fileURLToPath(new URL("../review/opencode.py", import.meta.url))
 // Limit parallel Python processes and the number of permissions checked before a tool can run.
@@ -76,7 +77,7 @@ async function baseline(root: string, access: Access, signal: AbortSignal): Prom
 interface Tracked {
   baseline: Promise<Baseline>
   targets?: Set<string>
-  moves: Map<string, string>
+  moves: Map<string, Move>
   completedTargets: Set<string>[]
   overlaps?: boolean
 }
@@ -95,7 +96,9 @@ function claim(tree: Tracked, target: Target) {
   else tree.targets = undefined
   if (path && from) {
     tree.targets?.add(from)
-    tree.moves.set(path, tree.moves.get(from) ?? from)
+    const move = tree.moves.get(from) ?? { source: from, paths: [from], isNew: false }
+    move.paths.push(path)
+    tree.moves.set(path, move)
   }
   if (tree.completedTargets.some(paths => intersects(target, paths))) tree.overlaps = true
   for (const peer of peers) {
@@ -106,26 +109,38 @@ function claim(tree: Tracked, target: Target) {
 
 async function modifiedAt(path: string) {
   try {
-    return (await lstat(path)).mtimeMs
+    return Math.floor((await lstat(path)).mtimeMs)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
     return undefined
   }
 }
 
-/** Runs before the move, while the source still shows when it was written. */
-async function forgetMoveOfNewFile(tree: Tracked, { root, path, from }: Target, { before, started }: Baseline) {
-  if (!path || !from || tree.moves.get(path) !== from || Object.hasOwn(before, from)) return
-  const modified = await modifiedAt(join(root, from))
-  // An older source is an ignored file, and its lines are no additions.
-  if (modified !== undefined && modified > started) tree.moves.delete(path)
+async function markNewSource(tree: Tracked, { root, path, from }: Target, { before, started }: Baseline) {
+  if (!path || !from || Object.hasOwn(before, from)) return
+  const move = tree.moves.get(path)
+  const original = join(root, from)
+  if (move?.source !== from || !inside(root, original)) return
+  // Keep the original path for permission checks even when the file has no baseline.
+  const modified = await modifiedAt(original)
+  move.isNew = modified !== undefined && modified > started
+}
+
+function permissionsFor(root: string, moves: Map<string, Move>, access: Access) {
+  return async (paths: string[], signal: AbortSignal, symbol?: string) => {
+    if (!moves.size) return access(root, paths, signal, symbol)
+    const namesFor = (path: string) => moves.get(path)?.paths ?? [path]
+    const names = [...new Set(paths.flatMap(namesFor))]
+    const allowed = new Set(await access(root, names, signal, symbol))
+    return paths.filter(path => namesFor(path).every(name => allowed.has(name)))
+  }
 }
 
 function changedPaths(files: Inventory, tree: Tracked, { before, started }: Baseline) {
   return batch(files, Object.keys(files), name => {
     if (tree.targets && !tree.targets.has(name)) return false
-    const source = tree.moves.get(name)
-    if (source) return Object.hasOwn(before, source)
+    const move = tree.moves.get(name)
+    if (move) return move.isNew || Object.hasOwn(before, move.source)
     // A rename or a change to ignore rules can expose an old file under a new path.
     if (!before[name]) return files[name].modified > started
     return files[name].stamp !== before[name].stamp
@@ -156,7 +171,7 @@ export function trackChanges(directory: string, access: Access, signal: AbortSig
       trees.set(root, tree)
     }
     claim(tree, target)
-    await forgetMoveOfNewFile(tree, target, await tree.baseline)
+    await markNewSource(tree, target, await tree.baseline)
   }
 
   async function before(tool: string, input: unknown) {
@@ -170,21 +185,20 @@ export function trackChanges(directory: string, access: Access, signal: AbortSig
     const start = await tree.baseline
     const files = await inventory(root, signal)
     const changed = changedPaths(files, tree, start)
-    const source = (name: string) => tree.moves.get(name) ?? name
-    const checked = await access(root, [...new Set([...changed, ...changed.map(source)])], signal)
-    const allowed = new Set(checked)
-    const names = changed.filter(name => allowed.has(name) && allowed.has(source(name)))
+    const permitted = permissionsFor(root, tree.moves, access)
+    const names = await permitted(changed, signal)
     if (!names.length || tree.overlaps) return
+    const source = (name: string) => tree.moves.get(name)?.source ?? name
     const changes = await run<Changes>(root, "analyse", {
       files: subset(files, names), before: subset(start.before, names, source), dirty: subset(start.dirty, names, source),
     }, signal)
-    if (!tree.overlaps && Object.keys(changes).length) return { root, changes, files, checked }
+    if (!tree.overlaps && Object.keys(changes).length) return { root, changes, files, permitted }
   }
 
   async function finish() {
     try {
       const results = await Promise.all([...trees].map(([root, tree]) => compare(root, tree)))
-      return evidenceFor(results.filter(tree => tree !== undefined), access, signal)
+      return evidenceFor(results.filter(tree => tree !== undefined), signal)
     } finally {
       release()
     }
@@ -197,7 +211,7 @@ function excerpt(source: string, start: number, end: number) {
   return source.split("\n").slice(start - 1, end).map((line, index) => `${start + index} ${line}`).join("\n")
 }
 
-function evidenceFor(trees: Tree[], access: Access, signal: AbortSignal) {
+function evidenceFor(trees: Tree[], signal: AbortSignal) {
   const changes: Changes = {}
   const locations = new Map<string, string>()
   const prefix = (index: number) => trees.length > 1 ? `tree${index + 1}/` : ""
@@ -210,14 +224,14 @@ function evidenceFor(trees: Tree[], access: Access, signal: AbortSignal) {
 
   async function lookup(request: Lookup, deadline = signal): Promise<string> {
     const matches: string[] = []
-    for (const [index, { root, files }] of trees.entries()) {
+    for (const [index, { root, files, permitted }] of trees.entries()) {
       const label = prefix(index)
       if ("path" in request && !request.path.startsWith(label)) continue
       const symbol = "symbol" in request ? request.symbol : undefined
       const names = "path" in request ? [request.path.slice(label.length)] : Object.keys(files)
-      const permitted = await access(root, batch(files, names), deadline, symbol)
-      if (!permitted.length) continue
-      const sources = await run<Sources>(root, "read", { files: subset(files, permitted) }, deadline)
+      const allowed = await permitted(batch(files, names), deadline, symbol)
+      if (!allowed.length) continue
+      const sources = await run<Sources>(root, "read", { files: subset(files, allowed) }, deadline)
       for (const [name, source] of Object.entries(sources)) {
         if ("path" in request) return excerpt(source, request.start, request.end) || UNAVAILABLE
         for (const [line, text] of source.split("\n").entries()) {
@@ -230,11 +244,12 @@ function evidenceFor(trees: Tree[], access: Access, signal: AbortSignal) {
   }
 
   async function current() {
-    for (const { root, files, checked } of trees) {
+    for (const { root, files, changes, permitted } of trees) {
       const latest = await inventory(root, signal)
       const names = Object.keys(files)
       if (Object.keys(latest).length !== names.length || names.some(name => latest[name]?.stamp !== files[name].stamp)) return false
-      if ((await access(root, checked, signal)).length !== checked.length) return false
+      const changed = Object.keys(changes)
+      if ((await permitted(changed, signal)).length !== changed.length) return false
     }
     return true
   }

@@ -79,7 +79,8 @@ results. It receives no conversation history.
 
 The reviewer can request a line range or search for a literal identifier.
 It has no shell, network or write tools. The plugin checks OpenCode permissions
-and skips reads that need approval. Other permission plugins still apply.
+and skips reads that need approval. When a patch moves a file, every path
+in the move must permit the read. Other permission plugins still apply.
 For example, Auto Mode can ask its own model to check a caller search.
 
 - At most three reviewer calls, three lookups and five findings per review.

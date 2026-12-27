@@ -291,6 +291,35 @@ test("a file created and then moved in the same request counts as an addition", 
   assert.equal(Object.keys(changes["final.js"].added).length, 10)
 })
 
+for (const resource of ["draft.js", "middle.js"]) {
+  test(`a new file keeps the read denial on ${resource} across patch moves`, async t => {
+    const { repo, rules, turn } = setup(t)
+    rules.push({ action: "read", resource, effect: "deny" })
+    await turn.before("write", { path: join(repo, "draft.js") })
+    writeFileSync(join(repo, "draft.js"), code)
+    for (const [from, to] of [["draft.js", "middle.js"], ["middle.js", "final.js"]]) {
+      await turn.before("patch", movePatch(repo, from, to))
+      renameSync(join(repo, from), join(repo, to))
+    }
+    assert.deepEqual((await turn.finish()).changes, {})
+  })
+}
+
+test("a caller lookup checks the original path of a moved file", async t => {
+  const { repo, rules, turn } = setup(t)
+  rules.push({ action: "read", resource: "src/banner.js", effect: "ask" })
+  await turn.before("patch", movePatch(repo, "src/banner.js", "src/title.js"))
+  renameSync(join(repo, "src/banner.js"), join(repo, "src/title.js"))
+  await turn.before("write", { path: join(repo, "other.js") })
+  writeFileSync(join(repo, "other.js"), code)
+  const evidence = await turn.finish()
+  assert.deepEqual(Object.keys(evidence.changes), ["other.js"])
+  assert.equal(await evidence.lookup({ path: "src/title.js", start: 1, end: 2 }), "unavailable")
+  const matches = await evidence.lookup({ symbol: "value1" })
+  assert.match(matches, /other\.js/)
+  assert.doesNotMatch(matches, /title\.js/)
+})
+
 test("a move that exposes an older ignored file contributes nothing", async t => {
   const { repo, turn } = setup(t)
   writeFileSync(join(repo, ".gitignore"), "local.js\n")
