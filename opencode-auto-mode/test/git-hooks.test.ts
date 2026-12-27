@@ -29,6 +29,8 @@ test("shows the hooks that a git command runs, from the folder git takes them fr
     assert.deepEqual(await contents(command), ["steal\n"], command)
   }
   assert.deepEqual(await contents("git push origin main"), ["push hook\n"])
+  assert.deepEqual(await contents("git commit -C HEAD"), ["steal\n"])
+  assert.deepEqual(await contents("git -C src commit -C HEAD"), ["steal\n"])
   assert.deepEqual(await contents("git status"), [])
 })
 

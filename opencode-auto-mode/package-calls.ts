@@ -1,6 +1,7 @@
 // Finds the project code that npm, pnpm, yarn or bun runs, with the hooks that run unasked at install.
 // When unsure it shows too much: a script that does not run costs less than one the reviewer misses.
 import { glob, lstat, readFile } from "node:fs/promises"
+import { homedir } from "node:os"
 import { dirname, isAbsolute, join, resolve } from "node:path"
 import { exists, readShownFile } from "./files.ts"
 
@@ -68,18 +69,33 @@ export function packageCall(program: string, args: readonly string[], folder: st
   }
 }
 
+export async function hasCustomShell(folder: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (env.npm_config_script_shell || env.NPM_CONFIG_SCRIPT_SHELL) return true
+  const home = env.HOME || env.USERPROFILE || homedir()
+  const bin = dirname(env.npm_node_execpath || process.execPath)
+  const prefix = env.npm_config_prefix || env.NPM_CONFIG_PREFIX || env.PREFIX || (process.platform === "win32" ? bin : dirname(bin))
+  const paths = new Set([
+    env.npm_config_userconfig || env.NPM_CONFIG_USERCONFIG || join(home, ".npmrc"),
+    env.npm_config_globalconfig || env.NPM_CONFIG_GLOBALCONFIG || join(prefix, "etc", "npmrc"),
+  ])
+  if (process.platform !== "win32") paths.add("/etc/npmrc")
+  for (let parent = folder; ; parent = dirname(parent)) {
+    paths.add(join(parent, ".npmrc"))
+    if (parent === dirname(parent)) break
+  }
+  for (const path of paths) if (await setsShell(resolve(folder, path))) return true
+  return false
+}
+
 /** Only the presence of a shell setting leaves this function. An npmrc can contain credentials. */
-export async function hasCustomShell(folder: string): Promise<boolean> {
-  const path = join(folder, ".npmrc")
+async function setsShell(path: string): Promise<boolean> {
   try {
     const file = await lstat(path)
     if (!file.isFile() || file.size > 1_000_000) return true
-    if (/^\s*["']?script[-_]shell["']?\s*=/im.test(await readFile(path, "utf8"))) return true
+    return /^\s*["']?script[-_]shell["']?\s*=/im.test(await readFile(path, "utf8"))
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true
+    return (error as NodeJS.ErrnoException).code !== "ENOENT"
   }
-  const parent = dirname(folder)
-  return parent !== folder && hasCustomShell(parent)
 }
 
 /** `files` also holds a manifest that could not be understood, so the reviewer sees that. */

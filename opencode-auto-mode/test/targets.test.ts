@@ -87,6 +87,8 @@ test("reviews a read or an edit through a link to a secret, a protected or an ou
   assert.equal(await isReviewed("edit", ["tools/pre-commit"], undefined), true)
   assert.equal(await isReviewed("edit", ["a-link.ts"], undefined), false)
   assert.equal(await isReviewed("edit", ["src/new/b.ts"], undefined), false)
+  assert.equal(await isReviewed("edit", [join(project, "src/a.ts")], undefined), false)
+  assert.equal(await isReviewed("edit", [join(project, "tools/pre-commit")], undefined), true)
 })
 
 test("reviews a shell or a grep call whose input is unknown", async () => {

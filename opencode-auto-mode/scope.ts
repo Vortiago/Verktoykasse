@@ -53,6 +53,10 @@ export function routeOf(request: Request, context: Context): Route {
   if (effect === "ask" && asksForThis(request, context.rules)) return "ask"
   if (context.targets === null || resources.length === 0) return "review"
   if (reachesGuardedFile(request, context.targets)) return "review"
+  if (action === "edit" && context.targets.length) {
+    if (context.targets.every((path) => !isOutsideProject(path))) return "run"
+    return resources.every((path) => isOutsideProject(path) && isAllowedByRule(request, path, context)) ? "run" : "review"
+  }
   return resources.every((resource) => isAllowedByRule(request, resource, context) || isReadOnly(action, resource))
     ? "run"
     : "review"
@@ -92,8 +96,7 @@ function reachesGuardedFile({ action, resources }: Request, targets: readonly st
   if (action === "shell") return resources.some((command) => command.split(/[\s'"=:]+/).some(isSecretPath))
   if (action === "read") return resources.some(isSecretPath)
   if (action !== "edit") return false
-  const linksOutside = targets.some(isOutsideProject) && !resources.some(isOutsideProject)
-  return linksOutside || [...resources, ...targets].some((path) => isSecretPath(path) || isProtected(path))
+  return [...resources, ...targets].some((path) => isSecretPath(path) || isProtected(path))
 }
 
 function isProtected(nativePath: string): boolean {

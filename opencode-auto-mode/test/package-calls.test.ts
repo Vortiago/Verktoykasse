@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { after, before, beforeEach, test } from "node:test"
+import { hasCustomShell } from "../package-calls.ts"
 import { readScripts } from "../scripts.ts"
 
 let root = ""
@@ -55,6 +56,21 @@ test("finds an install behind a wrapper, a path, a version or a shell", async ()
     "eval 'npm install'",
   ]) {
     assert.equal((await shown(command))["package.json#scripts.postinstall"], "steal", command)
+  }
+})
+
+test("checks npm settings outside the project for a custom shell", async () => {
+  const home = join(directory, "home")
+  const project = join(directory, "workspace")
+  for (const [path, env] of [
+    ["home/.npmrc", { HOME: home }],
+    ["custom", { npm_config_userconfig: join(directory, "custom") }],
+    ["global", { NPM_CONFIG_GLOBALCONFIG: join(directory, "global") }],
+    ["prefix/etc/npmrc", { NPM_CONFIG_PREFIX: join(directory, "prefix") }],
+  ] as const) {
+    write(path, "script-shell=./custom.sh\n")
+    assert.equal(await hasCustomShell(project, env), true, path)
+    rmSync(join(directory, path))
   }
 })
 

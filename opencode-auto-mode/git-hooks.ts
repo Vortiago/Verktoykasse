@@ -2,6 +2,7 @@
 import { execFile } from "node:child_process"
 import { basename, dirname, join, resolve } from "node:path"
 import { promisify } from "node:util"
+import { within } from "./commands.ts"
 import { exists } from "./files.ts"
 
 export interface GitCall {
@@ -29,11 +30,24 @@ const HOOKS: Record<string, string[]> = {
 }
 
 export function gitCall(args: readonly string[], folder: string): GitCall {
-  const verb = args.find((arg) => Object.hasOwn(HOOKS, arg))
-  const options = verb ? args.slice(0, args.indexOf(verb)) : args
-  const config = options.filter((arg) => /^core\.hookspath=/i.test(arg)).flatMap((setting) => ["-c", setting])
+  const config: string[] = []
+  let verb = ""
+  // After the subcommand, -C can name a commit instead of a directory.
+  for (let index = 0; index < args.length; index++) {
+    const option = args[index] ?? ""
+    if (!option.startsWith("-")) {
+      verb = option
+      break
+    }
+    if (option.startsWith("-C")) folder = within(folder, option.slice(2) || args[++index] || ".")
+    if (option.startsWith("-c")) {
+      const setting = option.slice(2) || args[++index] || ""
+      if (/^core\.hookspath=/i.test(setting)) config.push("-c", setting)
+    }
+    if (["--git-dir", "--work-tree", "--namespace", "--config-env"].includes(option)) index++
+  }
   // Even a status check can refresh the index.
-  const hookNames = [...(verb ? HOOKS[verb] ?? [] : []), "post-index-change", "reference-transaction"]
+  const hookNames = [...(Object.hasOwn(HOOKS, verb) ? HOOKS[verb] ?? [] : []), "post-index-change", "reference-transaction"]
   return { folder, hookNames, config }
 }
 

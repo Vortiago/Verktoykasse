@@ -46,10 +46,7 @@ export function scriptTargets(command: string): ScriptTargets {
     if (program === "make") {
       targets.files.push(within(within(folder, takeFolderOption(args).chosen), "Makefile"))
     }
-    if (program === "git") {
-      const { chosen, rest } = takeFolderOption(args)
-      targets.gitCalls.push(gitCall(rest, within(folder, chosen)))
-    }
+    if (programName(program) === "git") targets.gitCalls.push(gitCall(args, folder))
     const manager = findPackageManager(words)
     if (manager) {
       const { chosen, rest } = takeFolderOption(manager.args)
