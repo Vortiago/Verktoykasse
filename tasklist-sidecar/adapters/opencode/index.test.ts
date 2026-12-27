@@ -197,6 +197,7 @@ const changes: [string, (opencode: OpenCode) => unknown][] = [
   ["busy", ({ session }) => { session.time.busy = session.time.idle + 1 }],
   ["newer idle", ({ session }) => { session.time.idle++ }],
   ["queued", (opencode) => opencode.emit("session.inbox.enqueued", { inboxID: "new" })],
+  ["older input still queued", (opencode) => opencode.emit("session.inbox.enqueued", { inboxID: "old" }, { created: 1 })],
   ["prompt", (opencode) => opencode.runHook("prompt")],
   ["archived", (opencode) => opencode.emit("session.archived")],
   ["deleted", (opencode) => opencode.emit("session.deleted")],
@@ -231,6 +232,42 @@ test("a late step event from before the idle hook does not erase that hook", asy
   await opencode.emit("session.step.started", {}, { created: 1 })
   await opencode.emit("session.execution.succeeded")
   assert.equal(opencode.reminders.length, 1)
+})
+
+test("replaying an earlier enqueue and delivery preserves a newer idle hook", async () => {
+  const opencode = await loadPlugin("late-inbox")
+  const input = { inboxID: "m1" }
+  await opencode.idle()
+  await opencode.emit("session.inbox.enqueued", input, { created: 1 })
+  await opencode.emit("session.inbox.delivered", input, { created: 2 })
+  await opencode.emit("session.execution.succeeded")
+  assert.equal(opencode.reminders.length, 1)
+})
+
+test("a late delivery event for a queued reminder preserves the idle hook after tool work", async () => {
+  const opencode = await loadPlugin("late-delivery")
+  const input = { inboxID: "reminder" }
+  opencode.messages.push(
+    { id: input.inboxID, type: "user", text: "Still open", metadata: REMINDER_METADATA },
+    { id: "m3", type: "assistant", time: { completed: 3 }, content: [
+      { type: "tool", name: "read", state: { input: {}, status: "completed", content: [] } },
+    ] },
+  )
+  await opencode.emit("session.inbox.enqueued", input, { created: 1 })
+  await opencode.idle()
+  await opencode.emit("session.inbox.delivered", input, { created: 2 })
+  await opencode.emit("session.execution.succeeded")
+  assert.equal(opencode.reminders.length, 1)
+})
+
+test("a delivery after the idle hook invalidates it even when the enqueue was earlier", async () => {
+  const opencode = await loadPlugin("new-delivery")
+  const input = { inboxID: "m1" }
+  await opencode.idle()
+  await opencode.emit("session.inbox.enqueued", input, { created: 1 })
+  await opencode.emit("session.inbox.delivered", input)
+  await opencode.emit("session.execution.succeeded")
+  assert.deepEqual(opencode.reminders, [])
 })
 
 test("an old success cannot use the next turn's idle hook", async () => {

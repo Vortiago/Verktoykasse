@@ -28,7 +28,7 @@ export async function followTurns(ctx: Context, signal: AbortSignal) {
   const starts = new Set<Promise<void>>()
 
   await ctx.session.hook("experimental.idle", ({ sessionID, background }) => {
-    if (background.length || inbox.has(sessionID)) idle.delete(sessionID)
+    if (background.length) idle.delete(sessionID)
     else idle.set(sessionID, { observedAt: Date.now() })
   })
   // The step event can reach the subscriber after the idle hook for that step.
@@ -37,21 +37,26 @@ export async function followTurns(ctx: Context, signal: AbortSignal) {
     if (metadata?.source !== REMINDER_METADATA.source) idle.delete(sessionID)
   })
 
+  // Delivery events can lag behind the hook. Keep the observation until the inbox catches up.
+  function idleWithoutInput(sessionID: string) {
+    return inbox.has(sessionID) ? undefined : idle.get(sessionID)
+  }
+
   const host: Pick<Host, "canRemind" | "remind"> = {
     async canRemind(sessionID) {
-      const observation = idle.get(sessionID)
+      const observation = idleWithoutInput(sessionID)
       if (observation?.idleAt === undefined) return false
       // Until a starting session identifies its parent, it could be this session's subagent.
       if (starts.size) {
         await Promise.all(starts)
-        if (idle.get(sessionID) !== observation) return false
+        if (idleWithoutInput(sessionID) !== observation) return false
       }
       const { agent, outcome, time } = await ctx.session.get({ sessionID })
-      return idle.get(sessionID) === observation && agent !== "plan" && outcome === "succeeded" &&
+      return idleWithoutInput(sessionID) === observation && agent !== "plan" && outcome === "succeeded" &&
         time.archived === undefined && time.idle === observation.idleAt && time.idle >= (time.busy ?? 0)
     },
     async remind(sessionID, text) {
-      if (starts.size || idle.get(sessionID)?.idleAt === undefined) return false
+      if (starts.size || idleWithoutInput(sessionID)?.idleAt === undefined) return false
       await ctx.session.prompt({ sessionID, text, metadata: REMINDER_METADATA, delivery: "queue" })
       return true
     },
@@ -61,20 +66,19 @@ export async function followTurns(ctx: Context, signal: AbortSignal) {
   function accept(sidecar: Sidecar, event: TurnEvent): boolean {
     const { sessionID } = event.data
     if (event.type === "session.step.ended" && event.data.finish !== "tool-calls") return true
+    const observation = idle.get(sessionID)
+    if (event.type !== "session.execution.succeeded" && observation && event.created >= observation.observedAt) {
+      idle.delete(sessionID)
+    }
     if (event.type === "session.inbox.enqueued") {
       const queued = inbox.get(sessionID) ?? new Set<string>()
       inbox.set(sessionID, queued.add(event.data.inboxID))
-      idle.delete(sessionID)
       return false
     }
     if (event.type === "session.inbox.cancelled" || event.type === "session.inbox.delivered") {
       const queued = inbox.get(sessionID)
       if (queued?.delete(event.data.inboxID) && !queued.size) inbox.delete(sessionID)
       if (event.type === "session.inbox.cancelled") return false
-    }
-    const observation = idle.get(sessionID)
-    if (event.type !== "session.execution.succeeded" && observation && event.created >= observation.observedAt) {
-      idle.delete(sessionID)
     }
     if (event.type === "session.shell.started") return false
 
@@ -114,7 +118,7 @@ export async function followTurns(ctx: Context, signal: AbortSignal) {
         return void sidecar.stepEnded(sessionID)
       case "session.execution.succeeded": {
         const { time, agent } = session
-        const current = idle.get(sessionID)
+        const current = idleWithoutInput(sessionID)
         // A later hook can run while this event waits for its session lookup.
         if (current && (current !== observation || current.observedAt > created)) return
         if (current && agent !== "plan" && time.idle !== undefined && current.observedAt <= time.idle && time.idle <= created) {
