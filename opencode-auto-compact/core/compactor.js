@@ -67,8 +67,6 @@ export function createCompactor({ host, settingsFor }) {
    * @param {number} lifetime
    */
   async function compactIdle(sessionID, session, lifetime) {
-    // The machine may have slept. Without a cache, the compaction costs what it should save.
-    if (Date.now() >= session.sentAt + lifetime) return;
     const ownTimer = session.idleTimer;
     const { followed, model } = await host.readSession(sessionID);
     // The next request goes to another model, which has no cache of this session to save.
@@ -76,6 +74,8 @@ export function createCompactor({ host, settingsFor }) {
     if (!followed || !sameModel) return;
     // A new turn cancelled this timer during the read, and may have started its own.
     if (!ownTimer || session.idleTimer !== ownTimer) return;
+    // The machine may have slept. Without a cache, the compaction costs what it should save.
+    if (Date.now() >= session.sentAt + lifetime) return;
     await compact(sessionID, session, "idle");
   }
 
@@ -127,8 +127,8 @@ export function createCompactor({ host, settingsFor }) {
 
       if (!(await host.readSession(sessionID)).followed) return;
       if (settings.waitForSubagents && (await host.hasRunningSubagent(sessionID))) return;
-      // A new turn started while this one was read.
-      if (!session.hasResponse) return;
+      // During the reads, a new turn started, or the session was deleted, or the plugin stopped.
+      if (!session.hasResponse || sessions.get(sessionID) !== session) return;
       if (isTooLarge) return compact(sessionID, session, "turn-end");
 
       const delay = session.sentAt + Number(lifetime) * IDLE_SHARE - Date.now();
@@ -173,6 +173,7 @@ export function createCompactor({ host, settingsFor }) {
 
     dispose() {
       for (const sessionID of sessions.keys()) cancelIdle(sessionID);
+      sessions.clear();
     },
   };
 }
