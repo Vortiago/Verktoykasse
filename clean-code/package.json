@@ -1,0 +1,25 @@
+{
+  "name": "opencode-clean-code-review",
+  "version": "0.1.0",
+  "description": "Review a Build turn against the clean-code rules in the background.",
+  "type": "module",
+  "exports": { ".": "./opencode/index.ts" },
+  "files": [
+    "clean-code-rules.md",
+    "opencode/*.ts",
+    "review/generated_files.py",
+    "review/long_comments.py",
+    "review/opencode.py",
+    "review/snapshots.py"
+  ],
+  "scripts": {
+    "check": "node tools/check.mjs",
+    "smoke": "node --test opencode/test/smoke.ts"
+  },
+  "devDependencies": {
+    "@opencode/client": "2.6.7",
+    "@opencode/plugin": "2.6.7",
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
+}

@@ -111,23 +111,21 @@ A directory is a skill when it holds a `SKILL.md`.
   adopt from the standard, and why, live in
   [ADR 0003](docs/adr/0003-ste-rules-adopt-a-subset.md).
 
-- **[clean-code](clean-code/clean-code-rules.md)**: writing rules for code, based
-  on Clean Code. Guidance, not enforcement, and not a skill: one file that loads in
-  every Claude Code, OpenCode and Codex session it is installed for. It leads with the five
-  questions a comment answers, each with an example. A comment is short prose of
-  at most four lines. The agent fixes a problem it finds on the way, in the same
-  change, and leaves the code cleaner than it found it. The file also covers
-  names, how work splits across files and folders, the shape of a function, dead
-  code, errors and tests. It ends with a check the agent runs on its own diff
-  before it reports. In Claude Code a hook,
-  [`review/`](clean-code/review/hook.py), starts a separate Claude in the
-  background when a turn has added ten lines of code. It reviews that code
-  against the rules, and wakes the main agent only when there is something to
-  fix. Each review is one Sonnet call. Set
-  `CLEAN_CODE_REVIEW_MODEL` under `env` in `~/.claude/settings.json` to use
-  another model. Every rule names an action to take. The rules it does
-  not adopt from the book, and why, live in
-  [ADR 0004](docs/adr/0004-clean-code-rules-adopt-a-subset.md).
+- **[clean-code](clean-code/clean-code-rules.md)**: rules for comments, names,
+  functions, files, errors and tests. Claude Code, OpenCode and Codex can load
+  the same rules in every session. The rules end with four questions the agent
+  checks against its diff. [ADR 0004](docs/adr/0004-clean-code-rules-adopt-a-subset.md)
+  explains which rules the file takes from Clean Code.
+
+  The [Claude Code hook](clean-code/review/hook.py) reviews a turn in the
+  background when it adds at least ten lines of code. It makes one Sonnet call.
+  Set `CLEAN_CODE_REVIEW_MODEL` under `env` in `~/.claude/settings.json` to
+  choose another model.
+
+  The optional [OpenCode plugin](clean-code/README.md) reviews a successful
+  Build turn in the background. It can read permitted source and search for
+  callers. It uses the session model and variant unless you choose another.
+  Both reviewers stay silent on a clean turn.
 
 - **[opencode-plan-accept](opencode-plan-accept/README.md)**: an OpenCode 2
   plugin for plan-first work. One command, `/accept`, compacts the session,
@@ -183,7 +181,10 @@ instructions from ([ADR 0009](docs/adr/0009-rules-reach-opencode-and-codex.md)):
 Codex holds a copy, so run `./install.sh --target codex` again after a change to
 a rules file. `./install.test.sh` tests both targets.
 
-A rules file reaches a session as a symlink under `~/.claude/rules/`. Cowork
+For background review in OpenCode, [install the plugin](clean-code/README.md#install)
+separately. The rules installer leaves your plugin list alone.
+
+Claude Code loads rules through symlinks under `~/.claude/rules/`. Cowork
 desktop sessions skip a symlinked rules file that points outside the working
 directory, so the pattern is inert there.
 

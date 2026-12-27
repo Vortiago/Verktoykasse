@@ -1,0 +1,225 @@
+// Each touched Git worktree has one baseline, even when a session starts above several worktrees.
+import { execFile } from "node:child_process"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import type { Access } from "./permissions.ts"
+import type { Change, Lookup } from "./reviewer.ts"
+import { targetsFor, type Target } from "./targets.ts"
+
+type Inventory = Record<string, { stamp: string | null, blob: string | null, bytes: number, modified: number }>
+type Sources = Record<string, string>
+type Changes = Record<string, Change>
+type Baseline = { before: Inventory, dirty: Sources, started: number }
+type Tree = { root: string, files: Inventory, changes: Changes, checked: string[] }
+
+const ADAPTER = fileURLToPath(new URL("../review/opencode.py", import.meta.url))
+// Limit parallel Python processes and the number of permissions checked before a tool can run.
+const MAX_WORKTREES = 4
+const MAX_BATCH_FILES = 300
+const MAX_BATCH_BYTES = 4_000_000
+const MAX_MATCHES = 12
+const MAX_RESULT_BYTES = 16 * 1024 * 1024
+const SNAPSHOT_TIMEOUT_MS = 5_000
+const UNAVAILABLE = "unavailable"
+
+function run<T>(root: string, action: string, input: object, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted()
+  return new Promise((accept, reject) => {
+    const child = execFile("python3", ["-ESB", "-X", "utf8", ADAPTER, action], {
+      cwd: root, signal, timeout: SNAPSHOT_TIMEOUT_MS, maxBuffer: MAX_RESULT_BYTES, encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, SystemRoot: process.env.SystemRoot },
+    }, (error, stdout) => {
+      if (error) return reject(error)
+      try {
+        accept(JSON.parse(stdout))
+      } catch (error) {
+        reject(error)
+      }
+    })
+    child.stdin?.on("error", reject)
+    child.stdin?.end(JSON.stringify(input))
+  })
+}
+
+function batch(files: Inventory, names: string[], include?: (name: string) => boolean) {
+  const selected: string[] = []
+  let remaining = MAX_BATCH_BYTES
+  for (const name of names) {
+    if (selected.length === MAX_BATCH_FILES) break
+    if (!Object.hasOwn(files, name) || !files[name].stamp || (include && !include(name))) continue
+    remaining -= files[name].bytes
+    if (remaining < 0) break
+    selected.push(name)
+  }
+  return selected
+}
+
+function subset<T>(files: Record<string, T>, names: string[], source = (name: string) => name) {
+  return Object.fromEntries(names.map(name => [name, files[source(name)]]))
+}
+
+function inventory(root: string, signal: AbortSignal) {
+  return run<Inventory>(root, "inventory", {}, signal)
+}
+
+async function baseline(root: string, access: Access, signal: AbortSignal): Promise<Baseline> {
+  const started = Date.now()
+  const before = await inventory(root, signal)
+  const names = batch(before, Object.keys(before), path => !before[path].blob)
+  const permitted = await access(root, names, signal)
+  const files = subset(before, permitted)
+  const dirty = permitted.length ? await run<Sources>(root, "read", { files }, signal) : {}
+  return { before, dirty, started }
+}
+
+interface Tracked {
+  baseline: Promise<Baseline>
+  targets?: Set<string>
+  moves: Map<string, string>
+  completedTargets: Set<string>[]
+  overlaps?: boolean
+}
+
+// Trackers register before their first tool and leave at completion or cancellation.
+const active = new Map<string, Set<Tracked>>()
+
+function intersects({ path, from }: Target, paths?: Set<string>) {
+  return !path || !paths || paths.has(path) || (from !== undefined && paths.has(from))
+}
+
+function claim(tree: Tracked, target: Target) {
+  const { root, path, from } = target
+  const peers = active.get(root) ?? new Set<Tracked>()
+  if (path) tree.targets?.add(path)
+  else tree.targets = undefined
+  if (path && from) {
+    tree.targets?.add(from)
+    tree.moves.set(path, tree.moves.get(from) ?? from)
+  }
+  if (tree.completedTargets.some(paths => intersects(target, paths))) tree.overlaps = true
+  for (const peer of peers) {
+    if (peer !== tree && intersects(target, peer.targets)) peer.overlaps = tree.overlaps = true
+  }
+  active.set(root, peers.add(tree))
+}
+
+function changedPaths(files: Inventory, tree: Tracked, { before, started }: Baseline) {
+  return batch(files, Object.keys(files), name => {
+    if (tree.targets && !tree.targets.has(name)) return false
+    const source = tree.moves.get(name)
+    if (source) return Object.hasOwn(before, source)
+    // A rename or a change to ignore rules can expose an old file under a new path.
+    if (!before[name]) return files[name].modified > started
+    return files[name].stamp !== before[name].stamp
+  })
+}
+
+export function trackChanges(directory: string, access: Access, signal: AbortSignal) {
+  const trees = new Map<string, Tracked>()
+
+  function release() {
+    for (const [root, tree] of trees) {
+      const peers = active.get(root)
+      if (!peers?.delete(tree)) continue
+      if (!peers.size) active.delete(root)
+      // A later shell can widen a peer's scope. Retain only paths, never the completed baseline.
+      if (!tree.targets) continue
+      for (const peer of peers) peer.completedTargets.push(tree.targets)
+    }
+  }
+  signal.addEventListener("abort", release, { once: true })
+
+  async function track(target: Target) {
+    const { root } = target
+    let tree = trees.get(root)
+    if (!tree) {
+      if (trees.size >= MAX_WORKTREES) return
+      tree = { baseline: baseline(root, access, signal), targets: new Set(), moves: new Map(), completedTargets: [] }
+      trees.set(root, tree)
+    }
+    claim(tree, target)
+    await tree.baseline
+  }
+
+  async function before(tool: string, input: unknown) {
+    const targets = await targetsFor(directory, tool, input)
+    signal.throwIfAborted()
+    await Promise.all(targets.map(track))
+  }
+
+  async function compare(root: string, tree: Tracked): Promise<Tree | undefined> {
+    if (tree.overlaps) return
+    const start = await tree.baseline
+    const files = await inventory(root, signal)
+    const changed = changedPaths(files, tree, start)
+    const source = (name: string) => tree.moves.get(name) ?? name
+    const checked = await access(root, [...new Set([...changed, ...changed.map(source)])], signal)
+    const allowed = new Set(checked)
+    const names = changed.filter(name => allowed.has(name) && allowed.has(source(name)))
+    if (!names.length || tree.overlaps) return
+    const changes = await run<Changes>(root, "analyse", {
+      files: subset(files, names), before: subset(start.before, names, source), dirty: subset(start.dirty, names, source),
+    }, signal)
+    if (!tree.overlaps && Object.keys(changes).length) return { root, changes, files, checked }
+  }
+
+  async function finish() {
+    try {
+      const results = await Promise.all([...trees].map(([root, tree]) => compare(root, tree)))
+      return evidenceFor(results.filter(tree => tree !== undefined), access, signal)
+    } finally {
+      release()
+    }
+  }
+
+  return { before, finish }
+}
+
+function excerpt(source: string, start: number, end: number) {
+  return source.split("\n").slice(start - 1, end).map((line, index) => `${start + index} ${line}`).join("\n")
+}
+
+function evidenceFor(trees: Tree[], access: Access, signal: AbortSignal) {
+  const changes: Changes = {}
+  const locations = new Map<string, string>()
+  const prefix = (index: number) => trees.length > 1 ? `tree${index + 1}/` : ""
+  trees.forEach(({ root, changes: local }, index) => {
+    for (const [path, change] of Object.entries(local)) {
+      changes[prefix(index) + path] = change
+      locations.set(prefix(index) + path, join(root, path))
+    }
+  })
+
+  async function lookup(request: Lookup, deadline = signal): Promise<string> {
+    const matches: string[] = []
+    for (const [index, { root, files }] of trees.entries()) {
+      const label = prefix(index)
+      if ("path" in request && !request.path.startsWith(label)) continue
+      const symbol = "symbol" in request ? request.symbol : undefined
+      const names = "path" in request ? [request.path.slice(label.length)] : Object.keys(files)
+      const permitted = await access(root, batch(files, names), deadline, symbol)
+      if (!permitted.length) continue
+      const sources = await run<Sources>(root, "read", { files: subset(files, permitted) }, deadline)
+      for (const [name, source] of Object.entries(sources)) {
+        if ("path" in request) return excerpt(source, request.start, request.end) || UNAVAILABLE
+        for (const [line, text] of source.split("\n").entries()) {
+          if (text.includes(request.symbol)) matches.push(`${label}${name}:${line + 1}: ${text}`)
+          if (matches.length >= MAX_MATCHES) return matches.join("\n")
+        }
+      }
+    }
+    return matches.join("\n") || UNAVAILABLE
+  }
+
+  async function current() {
+    for (const { root, files, checked } of trees) {
+      const latest = await inventory(root, signal)
+      const names = Object.keys(files)
+      if (Object.keys(latest).length !== names.length || names.some(name => latest[name]?.stamp !== files[name].stamp)) return false
+      if ((await access(root, checked, signal)).length !== checked.length) return false
+    }
+    return true
+  }
+
+  return { changes, lookup, current, location: (path: string) => locations.get(path) }
+}

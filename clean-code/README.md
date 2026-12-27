@@ -1,0 +1,107 @@
+# Clean-code review for OpenCode
+
+The plugin reviews code after Build finishes your request. A clean review stays
+silent. If it finds a problem, it sends Build one note with the file, line,
+rule and suggested fix. **The note can start another Build turn.** Build checks
+the finding against your request before making a correction.
+
+## Install
+
+The server needs Git and `python3` on its `PATH`. The plugin uses the
+experimental idle and generation APIs in OpenCode 2.6.7.
+
+If Build does not already load the [rules](clean-code-rules.md), run this
+from the repository root:
+
+```sh
+./install.sh --target opencode clean-code simplified-technical-english
+```
+
+To enable background review, install the plugin on the OpenCode server:
+
+```sh
+opencode plugin add 'github:Vortiago/Verktoykasse#main::path:clean-code'
+```
+
+For a local checkout, use the absolute path to its `clean-code` directory as
+the package. Keep the directory in place while OpenCode uses it.
+Remove the plugin entry to stop background review. The rules stay installed.
+
+## Choose a reviewer
+
+By default, the reviewer uses the model and variant that Build used. To
+choose a separate reviewer, edit the entry in `plugins` in `opencode.jsonc`:
+
+```jsonc
+{
+  "package": "github:Vortiago/Verktoykasse#main::path:clean-code",
+  "options": {
+    "model": "openai/gpt-6.2-sol#low",
+    "timeoutMs": 240000
+  }
+}
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `model` | `"session"` | `provider/model` uses that model's default variant. `provider/model#variant` selects a variant, for example `koishi/current#low`. |
+| `timeoutMs` | `240000` | Time for all reviewer calls and lookups together, including time in a provider queue. |
+
+**Choose a provider you trust with the project's source.** A fixed model
+receives code even when Build uses a different provider. The reviewer receives
+the bundled rules, numbered additions, nearby lines and any permitted lookup
+results. It receives no conversation history.
+
+## What triggers a review
+
+- A user request in a top-level Build session must finish successfully and
+  become idle. The plugin waits for background work. Plan, subagents, task
+  reminders and the review's own follow-up cannot start a review.
+- The plugin records a baseline before the first edit, write, patch or shell
+  command in each of the first four Git worktrees. The session can start
+  above those worktrees.
+- A turn can commit its changes. The comparison keeps earlier staged and
+  unstaged edits out of the additions. For shell tools, the plugin recognises
+  the working directory and a literal `cd` at the start of the command.
+  A script that writes to another worktree can escape review.
+- A shell command can affect any file in its worktree. If two tracked turns
+  overlap there, the plugin skips that worktree when either runs a shell
+  command or both name the same file. Edits outside OpenCode can still appear
+  in the comparison.
+- A local check measures prose comments over four lines. At ten added lines
+  across the reviewed files, the plugin also asks the model. It accepts a
+  model finding only with an exact quote from a numbered addition.
+- A newer request, an interruption or a changed worktree can cancel the review.
+  The plugin checks the session and worktree again before it queues a note.
+  The note grants no permissions.
+
+## Limits
+
+The reviewer can request a line range or search for a literal identifier.
+It has no shell, network or write tools. The plugin checks OpenCode permissions
+and skips reads that need approval. Other permission plugins still apply.
+For example, Auto Mode can ask its own model to check a caller search.
+
+- At most three reviewer calls, three lookups and five findings per review.
+  Model calls can incur charges. Build can also use tokens to check a note.
+  If the reviewer shares a queue with Build, each can delay the other.
+- Up to 100,000 characters of numbered source. Each lookup returns at most
+  8,000 characters. A range covers up to 80 lines. A search checks up to
+  300 files per worktree and returns at most 12 matches.
+- Only recognised code files in the session directory are eligible. The plugin
+  skips ignored untracked files, generated files, hidden paths, links and
+  files over 512,000 bytes. Each batch covers at most 300 files or
+  4,000,000 bytes. Larger changes can receive a partial review.
+- The plugin filters common secret names and values. It can miss secrets.
+  Set a `read` permission of `deny` for sensitive paths.
+- If a model fails, times out or returns an invalid answer, measured comments
+  can still reach Build. If a baseline fails or takes over five seconds,
+  Build continues without review.
+
+## Test
+
+Run `node tools/check.mjs` from `clean-code` with Node 24, npm, Git and
+Python 3. The gate checks the TypeScript, Python adapter and plugin.
+
+Run `npm run smoke` with `opencode` on `PATH` to test the installed server.
+The test uses a temporary home and a local provider with scripted replies.
