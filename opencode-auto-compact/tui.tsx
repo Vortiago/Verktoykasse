@@ -2,7 +2,7 @@
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { rows, type Native, type Status } from "./core/sidebar.js"
-import { Compaction } from "./rpc.ts"
+import { Compaction, sessionStatus } from "./rpc.ts"
 
 function Panel(props: { sessionID: string }) {
   const context = usePlugin()
@@ -10,15 +10,18 @@ function Panel(props: { sessionID: string }) {
   const [state, setState] = createSignal<Status>()
   const [native, setNative] = createSignal<Native>({})
   const [now, setNow] = createSignal(Date.now())
+  const directory = createMemo(() => context.data.session.get(props.sessionID)?.location.directory)
 
   createEffect(() => {
     const sessionID = props.sessionID
+    const location = directory()
     setState(undefined)
+    if (!location) return
     let revision = 0
-    async function refresh() {
+    const refresh = async () => {
       const request = ++revision
       try {
-        const result = await rpc.status({ sessionID }) as Status
+        const result = await sessionStatus(rpc, sessionID, location)
         if (request !== revision) return
         setState(result.limit ? result : undefined)
       } catch {
@@ -48,14 +51,14 @@ function Panel(props: { sessionID: string }) {
 
   const visible = createMemo(() => Boolean(state()))
   createEffect(() => {
-    const directory = context.data.session.get(props.sessionID)?.location.directory
+    const location = { directory: directory() }
     if (!visible()) return
     let revision = 0
     async function readNative() {
       const request = ++revision
       const options: Native = {}
       try {
-        const entries = await context.client.config.get({ location: { directory } })
+        const entries = await context.client.config.get({ location })
         for (const entry of entries) {
           if (entry.type === "document") Object.assign(options, entry.info.compaction)
         }
