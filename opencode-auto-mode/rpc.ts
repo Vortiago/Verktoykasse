@@ -4,6 +4,7 @@ export interface Status {
   /** `misconfigured` when the options are wrong, so every call that needs a review asks the user. */
   mode: "log" | "enforce" | "misconfigured"
   model?: string
+  quickPass?: boolean
 }
 
 export const AutoMode = {
@@ -13,7 +14,7 @@ export const AutoMode = {
       input: { type: "object", properties: {}, additionalProperties: false },
       output: {
         type: "object",
-        properties: { mode: { type: "string" }, model: { type: "string" } },
+        properties: { mode: { type: "string" }, model: { type: "string" }, quickPass: { type: "boolean" } },
         required: ["mode"],
         additionalProperties: false,
       },

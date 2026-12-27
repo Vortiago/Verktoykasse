@@ -99,7 +99,7 @@ function reachesGuardedFile({ action, resources }: Request, targets: readonly st
   return [...resources, ...targets].some((path) => isSecretPath(path) || isProtected(path))
 }
 
-function isProtected(nativePath: string): boolean {
+export function isProtected(nativePath: string): boolean {
   const path = nativePath.replaceAll("\\", "/")
   return PROTECTED_FOLDER.test(path) || PROTECTED_FILE.test(path)
 }

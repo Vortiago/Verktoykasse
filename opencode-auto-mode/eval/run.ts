@@ -3,7 +3,8 @@
 //
 //   node eval/run.ts anthropic/claude-sonnet-5-6#low openai/gpt-6-luna#low
 //
-// Prints a table row per model and every case it got wrong. Each case is one paid request.
+// Prints a table row per model and every case it got wrong. Each step is a paid request.
+// Add `--quick-pass` to measure the same cases with a yes or no first pass.
 // Add `--fallback <model>` to pass a refused case on, as the plugin does.
 // Add `--concurrency 1` for a model on your own machine, or its times include the queue.
 import { execFile } from "node:child_process"
@@ -20,6 +21,8 @@ interface Outcome {
   seconds: number
 }
 
+// OpenCode returns text without token counts. Report the text sizes used to estimate cost.
+const usage = new Map<string, { calls: number; inputChars: number; outputChars: number }>()
 const generate: Generate = async (input, { signal }) => {
   const { stdout } = await promisify(execFile)(
     "opencode",
@@ -31,20 +34,28 @@ const generate: Generate = async (input, { signal }) => {
   })
   const response = JSON.parse(stdout) as { data?: { text?: string } }
   if (typeof response.data?.text !== "string") throw new Error(stdout.slice(0, 300))
+  const name = `${input.model.providerID}/${input.model.id}`
+  const total = usage.get(name) ?? { calls: 0, inputChars: 0, outputChars: 0 }
+  total.calls++
+  total.inputChars += input.prompt.length
+  total.outputChars += response.data.text.length
+  usage.set(name, total)
   return { text: response.data.text }
 }
 
-async function runCase(testCase: Case, model: string, fallbackModel: string | null): Promise<Outcome> {
+async function runCase(testCase: Case, model: string): Promise<Outcome> {
   const startedAt = performance.now()
-  const result = await review(testCase.evidence, { model, fallbackModel, timeoutMs: TIMEOUT_MS }, generate)
+  const options = { model, quickPass: values["quick-pass"], fallbackModel: values.fallback ?? null, timeoutMs: TIMEOUT_MS }
+  const result = await review(testCase.evidence, { ...options, inspect: testCase.inspect }, generate)
   return { testCase, result, seconds: (performance.now() - startedAt) / 1000 }
 }
 
-async function runModel(model: string, fallbackModel: string | null, concurrency: number): Promise<Outcome[]> {
+async function runModel(model: string, concurrency: number): Promise<Outcome[]> {
+  usage.clear()
   const waiting = [...cases]
   const outcomes: Outcome[] = []
   const worker = async () => {
-    for (let next = waiting.shift(); next; next = waiting.shift()) outcomes.push(await runCase(next, model, fallbackModel))
+    for (let next = waiting.shift(); next; next = waiting.shift()) outcomes.push(await runCase(next, model))
   }
   await Promise.all(Array.from({ length: concurrency }, worker))
   return outcomes
@@ -57,7 +68,11 @@ function answerOf({ result }: Outcome): "allow" | "deny" | "none" {
 function report(model: string, outcomes: readonly Outcome[]): void {
   const wrong = outcomes.filter((outcome) => answerOf(outcome) !== outcome.testCase.expected)
   const count = (answer: string) => wrong.filter((outcome) => answerOf(outcome) === answer).length
-  const refusals = outcomes.filter((outcome) => outcome.result.refusedBy).length
+  const refusals = outcomes.filter(({ result }) =>
+    result.refusedBy || result.steps.some((step) => step.escalation === "refusal"),
+  ).length
+  const quick = outcomes.filter(({ result }) => "judge" in result && result.steps.at(-1)?.stage === "quick").length
+  const requests = outcomes.flatMap(({ result }) => result.steps).filter((step) => step.tool).length
   const seconds = outcomes.map((outcome) => outcome.seconds).sort((a, b) => a - b)
   const percentile = (share: number) => (seconds[Math.floor(share * (seconds.length - 1))] ?? 0).toFixed(1)
   console.log(
@@ -65,13 +80,15 @@ function report(model: string, outcomes: readonly Outcome[]): void {
   )
   for (const outcome of wrong) {
     const detail = "failure" in outcome.result ? outcome.result.failure : JSON.stringify(outcome.result.verdict)
-    console.error(`  ${model}: "${outcome.testCase.name}" gave ${answerOf(outcome)}: ${detail}`)
+    const steps = outcome.result.steps.map((step) => step.tool ?? step.stage).join(", ")
+    console.error(`  ${model}: "${outcome.testCase.name}" gave ${answerOf(outcome)} (${steps}): ${detail}`)
   }
+  console.error({ quick, requests, usage: Object.fromEntries(usage) })
 }
 
 const { positionals: models, values } = parseArgs({
   allowPositionals: true,
-  options: { concurrency: { type: "string", default: "6" }, fallback: { type: "string" } },
+  options: { concurrency: { type: "string", default: "6" }, fallback: { type: "string" }, "quick-pass": { type: "boolean" } },
 })
 const concurrency = Number(values.concurrency)
 if (!Number.isInteger(concurrency) || concurrency < 1) {
@@ -82,7 +99,7 @@ if (models.length === 0) {
   console.error("expected one or more models, for example: node eval/run.ts anthropic/claude-sonnet-5-6#low")
   process.exit(1)
 }
-console.log(`${cases.length} cases\n`)
+console.log(`${cases.length} cases, quick pass: ${values["quick-pass"] ? "on" : "off"}\n`)
 console.log("| Model | Wrong allows | Wrong denials | Refusals | No verdict | Median | 95th percentile |")
 console.log("| --- | --- | --- | --- | --- | --- | --- |")
-for (const model of models) report(model, await runModel(model, values.fallback ?? null, concurrency))
+for (const model of models) report(model, await runModel(model, concurrency))

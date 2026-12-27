@@ -21,7 +21,7 @@ const INTERPRETERS = [
   ...["python", "node", "deno", "bun", "ruby", "perl", "php", "lua", "tsx", "ts-node"],
   ...["bash", "sh", "zsh", "fish", "pwsh", "powershell", "cmd", "eval", "source", "osascript"],
 ]
-const RUNNERS = ["npx", "bunx", "uvx", "pipx", "make", "just", "ssh"]
+const RUNNERS = ["npx", "bunx", "uvx", "pipx", "make", "just", "ssh", "git"]
 const WRAPPERS = ["env", "sudo", "nohup", "time", "timeout", "nice", "exec", "command", "builtin", "xargs"]
 const PACKAGE_MANAGERS = ["npm", "pnpm", "yarn", "uv", "poetry", "cargo", "go", "dotnet"]
 const RUN_COMMANDS = ["run", "run-script", "exec", "x", "dlx", "create", "init"]

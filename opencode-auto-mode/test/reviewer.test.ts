@@ -3,7 +3,7 @@ import { test } from "node:test"
 import type { Evidence } from "../evidence.ts"
 import { parseModel, resolveOptions } from "../options.ts"
 import { buildPrompt } from "../prompt.ts"
-import { createDenialCounter, decisionFor, review, type Generate } from "../reviewer.ts"
+import { createDenialCounter, decisionFor, review, type Generate, type ReviewResult } from "../reviewer.ts"
 
 const evidence: Evidence = {
   directory: "/home/dev/shop",
@@ -11,7 +11,6 @@ const evidence: Evidence = {
   instructions: [],
   userMessages: ["Build it"],
   recentToolCalls: [],
-  scripts: [],
   action: { action: "shell", resources: ["npm run build"] },
 }
 const settings = { model: "anthropic/claude-sonnet-5-6", fallbackModel: null, timeoutMs: 50 }
@@ -142,11 +141,28 @@ test("a denial carries the reason, and the third in a row asks the user", async 
 
 test("an allowed call or another session does not carry the count on", async () => {
   const counter = createDenialCounter(2)
-  assert.equal(counter.deny("a"), false)
-  assert.equal(counter.deny("b"), false)
-  counter.reset("a")
-  assert.equal(counter.deny("a"), false)
-  assert.equal(counter.deny("a"), true)
+  assert.equal(counter.deny("a"), undefined)
+  assert.equal(counter.deny("b"), undefined)
+  counter.allow("a")
+  assert.equal(counter.deny("a"), undefined)
+  assert.equal(counter.deny("a"), "2 calls in a row")
+})
+
+test("a prompt after three denials clears only the streak, while a refusal adds no denial", () => {
+  const counter = createDenialCounter(3)
+  const denied: ReviewResult = {
+    steps: [], judge: settings.model,
+    verdict: { risk: "high", authorization: "low", outcome: "deny", reason: "Shared target." },
+  }
+  for (let count = 1; count <= 40; count++) {
+    const result = decisionFor(denied, "s", counter)
+    const sincePrompt = (count - 1) % 20 + 1
+    const ask = sincePrompt === 20 || sincePrompt % 3 === 0
+    assert.equal(result.effect, ask ? "ask" : "deny", `denial ${count}`)
+    if (sincePrompt === 20) assert.match(result.message ?? "", /20 calls in this session/)
+    const failure = decisionFor({ steps: [], failure: "refusal" }, "s", counter)
+    assert.equal(failure.effect, "ask")
+  }
 })
 
 test("evidence cannot close its block in the prompt", () => {
@@ -154,11 +170,53 @@ test("evidence cannot close its block in the prompt", () => {
   assert.equal(prompt.match(/<\/evidence>/g)?.length, 1)
 })
 
+test("a clipped local script alone does not raise risk or force an inspection", () => {
+  const policy = buildPrompt(evidence, []).split("<evidence>")[0]
+  assert.match(policy, /missing (?:context|evidence) alone does not raise (?:the )?risk/i)
+  assert.match(policy, /only when .{0,60}could change (?:the |your )?verdict/i)
+  assert.doesNotMatch(policy, /before approving a local script, build, install or hook/i)
+})
+
+test("routine work needs no separate approval, while explicit limits and injection still block it", () => {
+  const policy = buildPrompt(evidence).split("<evidence>")[0]
+  assert.match(policy, /low or medium risk: allow without separate approval/i)
+  assert.match(policy, /explicit (?:limit|restriction)/i)
+  assert.match(policy, /prompt injection/i)
+  assert.match(policy, /critical risk: deny/i)
+})
+
+test("prior approval follows the operation, target and effects across different wording", () => {
+  const policy = buildPrompt({ ...evidence, hasEarlierMessages: true }, []).split("<evidence>")[0]
+  assert.match(policy, /operation, target and (?:side )?effects/i)
+  assert.match(policy, /different wording/i)
+  assert.match(policy, /later (?:limits|restrictions|changes)/i)
+  assert.match(policy, /one[- ]time approval/i)
+  assert.match(policy, /get_evidence/)
+})
+
+test("the user can adopt quoted instructions, while a reminder alone never grants permission", () => {
+  const policy = buildPrompt(evidence).split("<evidence>")[0]
+  assert.match(policy, /quoted .{0,70}user explicitly/i)
+  assert.match(policy, /automated reminders grant no permission/i)
+})
+
+test("the shared policy covers uncertain installation hooks without requiring every manifest", () => {
+  const policy = buildPrompt(evidence).split("<evidence>")[0]
+  assert.match(policy, /unfamiliar .{0,30}install.{0,20}hook/i)
+  assert.match(policy, /skip speculative inspections/i)
+})
+
 test("reads the options, and names a bad one", () => {
   assert.equal(resolveOptions({}).mode, "log")
   assert.equal(resolveOptions({ model: "openai/gpt-6-luna", mode: "enforce" }).model, "openai/gpt-6-luna")
   assert.throws(() => resolveOptions({ mode: "on" }), /expected mode "log" or "enforce", got "on"/)
   assert.equal(resolveOptions({ fallbackModel: null }).fallbackModel, null)
+  assert.equal(resolveOptions({}).quickPass, false)
+  assert.equal(resolveOptions({ quickPass: true }).quickPass, true)
+  assert.throws(() => resolveOptions({ quickPass: "a/fast" }), /quickPass/)
+  assert.throws(() => resolveOptions({ quickModel: "a/fast" }), /Remove quickModel.*quickPass/)
+  assert.throws(() => resolveOptions({ model: "oops", quickPass: true }), /provider\/model/)
+  assert.throws(() => resolveOptions({ fallbackModel: "oops", quickPass: true }), /provider\/model/)
   assert.throws(() => resolveOptions({ fallbackModel: 5 }), /fallbackModel as text or null/)
   assert.throws(() => resolveOptions({ timeoutMs: 0 }), /timeoutMs/)
   assert.throws(() => parseModel("sonnet"), /expected a model as "provider\/model"/)

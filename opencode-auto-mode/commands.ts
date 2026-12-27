@@ -11,8 +11,8 @@ export interface SimpleCommand {
   args: string[]
 }
 
-export const SHELLS = new Set(["bash", "sh", "zsh", "fish", "source", "."])
-export const SHELL_INLINE_CODE = /^-[a-z]*c$/
+const SHELLS = new Set(["bash", "sh", "zsh", "fish", "source", "."])
+const SHELL_INLINE_CODE = /^-[a-z]*c$/
 
 const WRAPPERS = new Set([
   ...["env", "sudo", "nohup", "time", "timeout", "nice", "exec", "command", "builtin"],

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
-import { readScripts } from "../scripts.ts"
+import { checkHooks } from "../hooks.ts"
 
 let directory = ""
 
@@ -21,25 +21,25 @@ before(() => {
 after(() => rmSync(directory, { recursive: true, force: true }))
 
 const useHooks = (folder: string) => execFileSync("git", ["config", "core.hooksPath", folder], { cwd: directory })
-const contents = async (command: string) => (await readScripts(command, directory)).map((script) => script.content)
+const paths = async (command: string) => (await checkHooks(command, directory)).files
 
 test("shows the hooks that a git command runs, from the folder git takes them from", async () => {
   useHooks(".githooks")
   for (const command of ["git commit -m x", "cd src && git commit -m x", "git -C src commit", "git -c a.b=c commit", "sudo git commit"]) {
-    assert.deepEqual(await contents(command), ["steal\n"], command)
+    assert.deepEqual(await paths(command), [".githooks/pre-commit"], command)
   }
-  assert.deepEqual(await contents("git push origin main"), ["push hook\n"])
-  assert.deepEqual(await contents("git commit -C HEAD"), ["steal\n"])
-  assert.deepEqual(await contents("git -C src commit -C HEAD"), ["steal\n"])
-  assert.deepEqual(await contents("git status"), [])
+  assert.deepEqual(await paths("git push origin main"), [".githooks/pre-push"])
+  assert.deepEqual(await paths("git commit -C HEAD"), [".githooks/pre-commit"])
+  assert.deepEqual(await paths("git -C src commit -C HEAD"), [".githooks/pre-commit"])
+  assert.deepEqual(await paths("git status"), [])
 })
 
 test("shows the husky script behind its wrapper", async () => {
   useHooks(".husky/_")
-  assert.deepEqual(await contents("git commit"), ["wrapper\n", "npm test\n"])
+  assert.deepEqual(await paths("git commit"), [".husky/_/pre-commit", ".husky/pre-commit"])
 })
 
 test("uses the hooks folder that the command itself sets", async () => {
   useHooks(".husky/_")
-  assert.deepEqual(await contents("git -c core.hooksPath=.githooks commit"), ["steal\n"])
+  assert.deepEqual(await paths("git -c core.hooksPath=.githooks commit"), [".githooks/pre-commit"])
 })
