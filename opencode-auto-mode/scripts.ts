@@ -19,13 +19,30 @@ const MAX_SCRIPT_CHARS = 8_000
 
 const INTERPRETERS = new Set(["python", "python3", "node", "deno", "bun", "tsx", "ts-node", "ruby", "perl", "php", "pwsh"])
 const FOLDER_OPTION = /^(?:--(?:prefix|dir|cwd|directory)(?:=(.+))?|-C(.+)?)$/
+const NODE_VALUE_OPTIONS = ["-C", "--conditions", "--loader", "--experimental-loader", "--tsconfig", "--config", "--title"]
+/** The options whose value is the next word, for the programs that have them. */
+const VALUE_OPTIONS: Record<string, string[]> = {
+  python: ["-W", "-X"],
+  python3: ["-W", "-X"],
+  node: NODE_VALUE_OPTIONS,
+  tsx: NODE_VALUE_OPTIONS,
+  bun: ["-c", "--config", "--cwd"],
+  deno: ["-c", "--config", "--import-map"],
+  ruby: ["-I", "-C"],
+  perl: ["-I"],
+  php: ["-d", "-c"],
+  pwsh: ["-ExecutionPolicy"],
+  bash: ["-o", "-O", "+o", "+O", "--rcfile", "--init-file"],
+  sh: ["-o", "+o"],
+  zsh: ["-o", "+o"],
+}
+const LOADS_CODE = /^(-r|--require|--import|--preload|--loader|--experimental-loader)(?:=(.+))?$/
 const INLINE_CODE = /^(-c|-e|-p|-m|-pe|--eval|--print)$/
 
 export function scriptTargets(command: string): ScriptTargets {
   const targets: ScriptTargets = { files: [], packageCalls: [], gitCalls: [] }
   for (const { folder, words, program, args } of commandsIn(command)) {
-    const file = scriptFile(program, args)
-    if (file) targets.files.push(within(folder, file))
+    targets.files.push(...scriptFiles(program, args).map((file) => within(folder, file)))
     if (program === "make") {
       targets.files.push(within(within(folder, takeFolderOption(args).chosen), "Makefile"))
     }
@@ -91,14 +108,28 @@ function takeFolderOption(args: readonly string[]): { chosen: string; rest: stri
   return { chosen: attached ?? args[index + 1] ?? "", rest: args.toSpliced(index, attached ? 1 : 2) }
 }
 
-function scriptFile(program: string, args: readonly string[]): string | undefined {
+/** The script a program runs, after any file that an option loads before it. */
+function scriptFiles(program: string, args: readonly string[]): string[] {
   const isShell = SHELLS.has(program)
-  if (!isShell && !INTERPRETERS.has(program)) return program.includes("/") ? program : undefined
-  for (const arg of args) {
-    if (INLINE_CODE.test(arg) || (isShell && SHELL_INLINE_CODE.test(arg))) return undefined
+  if (!isShell && !INTERPRETERS.has(program)) return program.includes("/") ? [program] : []
+  const files: string[] = []
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? ""
+    const [option, , attached] = LOADS_CODE.exec(arg) ?? []
+    if (option) {
+      const loaded = attached ?? args[(index += 1)] ?? ""
+      // A name without a dot or a slash is an installed package.
+      if (/[./]/.test(loaded)) files.push(loaded)
+      continue
+    }
+    if (VALUE_OPTIONS[program]?.includes(arg)) {
+      index += 1
+      continue
+    }
+    if (INLINE_CODE.test(arg) || (isShell && SHELL_INLINE_CODE.test(arg))) return files
     if (arg.startsWith("-") || arg === "run") continue
     // `bun install` names no file, and `bun x.ts` does.
-    return program !== "bun" || /[./]/.test(arg) ? arg : undefined
+    return program !== "bun" || /[./]/.test(arg) ? [...files, arg] : files
   }
-  return undefined
+  return files
 }

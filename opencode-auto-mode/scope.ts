@@ -44,7 +44,7 @@ const ROUTINE_COMMANDS = [
   /^find(?!.* -(exec|ok|delete|fprint|fls))( |$)/,
   /^sed -n '?[\d,$]+p'?( [^\s-]\S*)*$/,
   /^git (status|diff|log|show|rev-parse|merge-base|blame|ls-files)(?!.* --(out|ext|textc))( |$)/,
-  /^git add( |$)/,
+  /^git add(?!.* (--force|-[a-zA-Z]*f))( |$)/,
   /^git fetch( (--all|--prune|--tags|-p|-q|\w[\w./-]*))*$/,
   /^git branch( (-a|-r|-v|-vv|--all|--list|--show-current))*$/,
   /^git (remote -v|worktree list|stash list)$/,
@@ -63,8 +63,9 @@ export function needsReview({ effect, action, resources }: Request, targets: rea
   return !READ_ONLY_ACTIONS.has(action)
 }
 
-function isGuardedEdit(path: string): boolean {
-  const isOutsideProject = /^[/~]/.test(path) || path.split("/").includes("..")
+function isGuardedEdit(nativePath: string): boolean {
+  const path = nativePath.replaceAll("\\", "/")
+  const isOutsideProject = /^([/~]|[a-z]:)/i.test(path) || path.split("/").includes("..")
   return isOutsideProject || PROTECTED_FILE.test(path) || isSecretPath(path)
 }
 

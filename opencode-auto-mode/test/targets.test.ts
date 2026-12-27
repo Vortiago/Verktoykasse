@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -87,4 +88,43 @@ test("reviews a read or an edit through a link to a secret, a protected or an ou
 test("reviews a shell or a grep call whose input is unknown", async () => {
   assert.equal(await isReviewed("shell", ["cat src/a.ts"], undefined), true)
   assert.equal(await isReviewed("grep", ["TODO"], undefined), true)
+})
+
+test("reviews a recursive search that follows a link to a secret", async () => {
+  mkdirSync(join(root, "outside", ".ssh"))
+  writeFileSync(join(root, "outside", ".ssh", "config"), "PRIVATE\n")
+  mkdirSync(join(project, "linked"))
+  symlinkSync(join(root, "outside", ".ssh"), join(project, "linked", "notes"))
+  symlinkSync("..", join(project, "linked", "loop"))
+  for (const command of ["grep -R . linked/notes", "grep -Rn PRIVATE linked", "rg --follow PRIVATE linked", "rg -L PRIVATE linked"]) {
+    assert.equal(await shell(command), true, command)
+  }
+  rmSync(join(project, "linked", "loop"))
+  assert.equal(await shell("grep -rn PRIVATE linked"), false)
+})
+
+test("reviews a git command that prints a secret file, and shows the ones a commit holds", async () => {
+  const repo = join(root, "repo")
+  mkdirSync(join(repo, "src"), { recursive: true })
+  const settings = ["-c", "user.name=t", "-c", "user.email=t@t"]
+  const git = (...args: string[]) => execFileSync("git", [...settings, ...args], { cwd: repo })
+  const reached = (command: string) => targetsOf({ action: "shell", resources: [command] }, { command }, repo)
+  const isGitReviewed = async (command: string) =>
+    needsReview({ effect: "allow", action: "shell", resources: [command] }, await reached(command))
+  git("init", "-q")
+  writeFileSync(join(repo, "src", "a.ts"), "1\n")
+  git("add", ".")
+  // `--no-verify`, because a hook in the developer's own config can reject the message.
+  git("commit", "--no-verify", "-qm", "feat: a")
+  for (const command of ["git diff", "git diff HEAD", "git show", "git show --stat HEAD", "git log -p", "git diff --cached -- src"]) {
+    assert.equal(await isGitReviewed(command), false, command)
+  }
+  writeFileSync(join(repo, ".env"), "KEY=1\n")
+  git("add", ".env")
+  assert.equal(await isGitReviewed("git diff --cached"), true)
+  assert.ok((await reached("cd src && git commit -m x"))?.includes(".env"))
+  git("commit", "--no-verify", "-qm", "feat: b")
+  assert.equal(await isGitReviewed("git show"), true)
+  assert.equal(await isGitReviewed("git log -p -2"), true)
+  assert.equal(await isGitReviewed("git log --oneline"), false)
 })

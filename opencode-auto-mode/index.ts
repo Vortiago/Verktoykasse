@@ -17,6 +17,7 @@ import { namesNotes, readNotes, setupCommand } from "./notes.ts"
 import { resolveOptions, type Options } from "./options.ts"
 import { describeProject, type Project } from "./project.ts"
 import { createDenialCounter, decisionFor, review, type Decision } from "./reviewer.ts"
+import { AutoMode } from "./rpc.ts"
 import { needsReview } from "./scope.ts"
 import { readScripts } from "./scripts.ts"
 import { isSecretPath } from "./secrets.ts"
@@ -45,11 +46,13 @@ export default {
       // OpenCode skips a plugin whose setup throws, and every call would then run without review.
       const message = `Auto mode is off: ${error instanceof Error ? error.message : error}`
       await installHooks(host, { mode: "enforce", attended: true }, async () => ({ effect: "ask", message }))
+      await host.rpc.register(AutoMode, { status: async () => ({ mode: "misconfigured" }) })
       return
     }
     const project = await describeProject(host.location.directory)
     await installHooks(host, options, createDecider(host, options, project))
     await host.command.transform((editor) => editor.add(setupCommand(host)))
+    await host.rpc.register(AutoMode, { status: async () => ({ mode: options.mode, model: options.model }) })
   },
 }
 
@@ -160,7 +163,9 @@ function createDecider(host: Host, options: Options, project: Project): Decide {
     const callID = event.source?.id
     if (!callID || !(await showsWholeCall(session))) return decide(event, targets, session, deadline)
 
-    const key = `${event.sessionID}:${callID}`
+    // A later check of the same call can find a secret file that this one did not.
+    const reached = targets === null ? "unknown" : (reachedFiles(event, targets) ?? [])
+    const key = JSON.stringify([event.sessionID, callID, reached])
     const known = decisions.get(key)
     if (known) {
       deadline.clear()

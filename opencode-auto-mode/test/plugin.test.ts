@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { after, test } from "node:test"
 import type { Evidence, Message } from "../evidence.ts"
 import type { Command, Host, PermissionEvent, ToolEvent } from "../host.ts"
+import type { Status } from "../rpc.ts"
 
 const home = mkdtempSync(join(tmpdir(), "auto-mode-home-"))
 // Set before the import: the log's path is fixed when its module loads.
@@ -33,6 +34,7 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
   const prompts: string[] = []
   const commands: Command[] = []
   const sent: string[] = []
+  const statuses: Status[] = []
   const hooks: { evaluate?: (event: PermissionEvent) => Promise<void>; before?: (event: ToolEvent) => Promise<void> } = {}
   const sessionOf = (id: string) => sessions[id] ?? { messages: [] }
   const host: Host = {
@@ -56,6 +58,7 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
       },
     },
     tool: { hook: async (_name, callback) => void (hooks.before = callback) },
+    rpc: { register: async (_contract, { status }) => void statuses.push(await status()) },
     experimental: {
       generate: {
         text: async ({ prompt }) => {
@@ -71,7 +74,7 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
     await hooks.evaluate?.(full)
     return full
   }
-  return { prompts, commands, sent, evaluate, before: async (event: ToolEvent) => hooks.before?.(event) }
+  return { prompts, commands, sent, statuses, evaluate, before: async (event: ToolEvent) => hooks.before?.(event) }
 }
 
 function evidenceIn(prompt: string | undefined): Evidence {
@@ -144,6 +147,24 @@ test("a read of a secret behind a link is reviewed, and the reviewer sees the re
   assert.deepEqual(evidenceIn(prompts[0]).reaches, [".env"])
 })
 
+test("a check that reaches a secret does not reuse the verdict of an earlier check", async () => {
+  writeFileSync(join(home, ".env.local"), "KEY=x")
+  symlinkSync(".env.local", join(home, "linked.txt"))
+  const command = "cat linked.txt"
+  const { evaluate, before, prompts } = await load({ sessions: { s: { messages: [shellCall("c1", command)] } } })
+  await before(toolEvent("shell", { command }))
+  await evaluate({ action: "external_directory", resources: ["/tmp/*"], effect: "ask", source: source("c1") })
+  await evaluate({ resources: [command], source: source("c1") })
+  assert.deepEqual(prompts.map((prompt) => evidenceIn(prompt).reaches), [undefined, [".env.local"]])
+})
+
+test("the status line gets the mode, also when the options are wrong", async () => {
+  const model = "anthropic/claude-sonnet-5-6#low"
+  assert.deepEqual((await load({ options: {} })).statuses, [{ mode: "log", model }])
+  assert.deepEqual((await load({})).statuses, [{ mode: "enforce", model }])
+  assert.deepEqual((await load({ options: { mode: "x" } })).statuses, [{ mode: "misconfigured" }])
+})
+
 test("a call inside Code Mode does not pass as the call that carries its id", async () => {
   const { evaluate, before, prompts } = await load({})
   await before(toolEvent("execute", { code: "1" }))
@@ -159,7 +180,8 @@ test("an edit that reaches the notes through a link asks the user", async () => 
 })
 
 test("the checks of one tool call share one review", async () => {
-  const { evaluate, prompts } = await load({ sessions: { s: { messages: [shellCall("c1", "node x.js")] } } })
+  const { evaluate, before, prompts } = await load({ sessions: { s: { messages: [shellCall("c1", "node x.js")] } } })
+  await before(toolEvent("shell", { command: "node x.js" }))
   await evaluate({ action: "external_directory", resources: ["/tmp/*"], effect: "ask", source: source("c1") })
   await evaluate({ source: source("c1") })
   assert.equal(prompts.length, 1)

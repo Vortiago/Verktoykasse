@@ -3,12 +3,14 @@
 import { glob, readdir, readFile, readlink, realpath, stat } from "node:fs/promises"
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { absolute, commandsIn, type SimpleCommand } from "./commands.ts"
+import { filesInPatch } from "./git-files.ts"
 import { isSecretPath } from "./secrets.ts"
 
 interface Search {
   pattern?: string
   include?: string
   skipsHiddenFiles?: boolean
+  followsLinks?: boolean
 }
 
 // A search of more files than this counts as unknown, so that no search holds the call for long.
@@ -18,6 +20,7 @@ const SKIPPED_FOLDERS = new Set(["node_modules", ".git"])
 const FOLDER_READERS = /^([ef]?grep|diff|rg)$/
 const RECURSIVE_OPTION = /^(-[a-zA-Z]*[rR][a-zA-Z]*|--(dereference-)?recursive)$/
 const RG_HIDDEN_OPTION = /^(-[a-zA-Z.]*[u.]|--hidden|--no-ignore)/
+const FOLLOW_OPTION = /^(-[a-zA-Z]*[RL][a-zA-Z]*|--dereference-recursive|--follow)$/
 const GLOB_CHARACTER = /[*?[{]/
 const PLAIN_PATTERN = /^[\w\s|-]+$/
 const EXTENSION_FILTER = /^[*/]*\*\.(?:(\w+)|\{([\w,]+)\})$/
@@ -64,12 +67,16 @@ async function shellTargets({ folder, program, args }: SimpleCommand, start: str
     const paths = GLOB_CHARACTER.test(name) ? await matches(name, runsIn) : [absolute(name, runsIn)]
     for (const path of paths) targets.push(await realPathOf(path))
   }
+  if (program === "git") return [...targets, ...(await filesInPatch(args, runsIn))]
   const readsFolders = FOLDER_READERS.test(program) && (program === "rg" || args.some((arg) => RECURSIVE_OPTION.test(arg)))
   if (!readsFolders) return targets
 
   const named = await Promise.all(targets.map(async (path) => ((await isFolder(path)) ? [path] : [])))
   const folders = named.flat().length > 0 ? named.flat() : [await realPathOf(runsIn)]
-  const search = { skipsHiddenFiles: program === "rg" && !args.some((arg) => RG_HIDDEN_OPTION.test(arg)) }
+  const search = {
+    skipsHiddenFiles: program === "rg" && !args.some((arg) => RG_HIDDEN_OPTION.test(arg)),
+    followsLinks: program === "diff" || args.some((arg) => FOLLOW_OPTION.test(arg)),
+  }
   const secrets = await Promise.all(folders.map((path) => secretFilesIn(path, search)))
   return [...targets, ...secrets.flat()]
 }
@@ -88,15 +95,21 @@ async function matches(pattern: string, folder: string): Promise<string[]> {
 async function secretFilesIn(folder: string, search: Search): Promise<string[]> {
   if (!(await isFolder(folder))) return []
   const secrets: string[] = []
-  const folders = [folder]
+  // A set, because links can form a loop.
+  const folders = new Set([folder])
   let count = 0
   for (const current of folders) {
     for (const entry of await readdir(current, { withFileTypes: true }).catch(() => [])) {
       if ((count += 1) > MAX_FILES) throw new Error("too many files")
       if (search.skipsHiddenFiles && entry.name.startsWith(".")) continue
-      const path = join(current, entry.name)
-      if (entry.isDirectory() && !SKIPPED_FOLDERS.has(entry.name)) folders.push(path)
-      if (entry.isFile() && isSecretPath(path) && (await canReturn(path, search))) secrets.push(path)
+      const isLink = entry.isSymbolicLink()
+      if (isLink && !search.followsLinks) continue
+      const path = isLink ? await realPathOf(join(current, entry.name)) : join(current, entry.name)
+      if (entry.isDirectory() || (isLink && (await isFolder(path)))) {
+        if (!SKIPPED_FOLDERS.has(entry.name)) folders.add(path)
+      } else if ((entry.isFile() || isLink) && isSecretPath(path) && (await canReturn(path, search))) {
+        secrets.push(path)
+      }
     }
   }
   return secrets
@@ -136,5 +149,6 @@ async function realPathOf(path: string, linksLeft = MAX_LINKS): Promise<string> 
 function shownPath(path: string, root: string): string {
   const inside = relative(root, path)
   if (inside === "") return "."
-  return inside.split(sep)[0] === ".." || isAbsolute(inside) ? path : inside.split(sep).join("/")
+  const isOutside = inside.split(sep)[0] === ".." || isAbsolute(inside)
+  return (isOutside ? path : inside).split(sep).join("/")
 }

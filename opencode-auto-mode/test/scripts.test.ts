@@ -40,6 +40,15 @@ test("finds the script each kind of command runs", () => {
   assert.deepEqual(scriptTargets("make ship").files, ["Makefile"])
 })
 
+test("does not take the value of an option for the script, and shows code that an option loads", () => {
+  assert.deepEqual(scriptTargets("python3 -W ignore -X dev tools/report.py").files, ["tools/report.py"])
+  assert.deepEqual(scriptTargets("bash -o pipefail run.sh").files, ["run.sh"])
+  assert.deepEqual(scriptTargets("php -d memory_limit=1G x.php").files, ["x.php"])
+  assert.deepEqual(scriptTargets("node --conditions dev -r ./hook.js app.js").files, ["hook.js", "app.js"])
+  assert.deepEqual(scriptTargets("node --import=./hook.mjs app.js").files, ["hook.mjs", "app.js"])
+  assert.deepEqual(scriptTargets("node -r dotenv app.js").files, ["app.js"])
+})
+
 test("follows each way a command changes folder", () => {
   assert.deepEqual(scriptTargets("cd a && cd /b && ./x.sh").files, ["/b/x.sh"])
   assert.deepEqual(scriptTargets("(cd app && ./x.sh)").files, ["app/x.sh"])

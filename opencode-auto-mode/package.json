@@ -4,7 +4,8 @@
   "description": "An OpenCode 2 plugin where a model you choose reviews risky tool calls and allows, denies or asks.",
   "type": "module",
   "exports": {
-    ".": "./index.ts"
+    ".": "./index.ts",
+    "./tui": "./tui.tsx"
   },
   "license": "MIT",
   "devDependencies": {

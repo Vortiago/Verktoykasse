@@ -2,6 +2,7 @@
 // or for the type check. Checked against @opencode/plugin 2.6.7.
 import type { Message } from "./evidence.ts"
 import type { Generate } from "./reviewer.ts"
+import type { AutoMode, Status } from "./rpc.ts"
 import type { Effect } from "./scope.ts"
 
 export interface ToolSource {
@@ -61,6 +62,9 @@ export interface Host {
   }
   readonly tool: {
     hook(name: "execute.before", callback: (event: ToolEvent) => Promise<void>): Promise<unknown>
+  }
+  readonly rpc: {
+    register(contract: typeof AutoMode, handlers: { status(): Promise<Status> }): Promise<unknown>
   }
   readonly experimental: { readonly generate: { readonly text: Generate } }
 }

@@ -22,7 +22,11 @@ denies it with a reason, or asks you.
    the reviewer.
 3. Work as usual. The plugin starts in `log` mode, which applies no verdict.
 4. Read the verdicts in `~/.opencode/auto-mode/log.jsonl`.
-5. If they look right, set `mode` to `enforce`.
+5. If they look right, set `mode` to `enforce`, and restart OpenCode.
+
+The status line under the prompt shows `auto mode: log` or `auto mode: on`. With
+`auto mode: bad options`, each call that needs a check asks you. No label means that
+the plugin is not running.
 
 Keep OpenCode's `--auto` and `autoaccept` off. They approve every prompt without
 a check.
@@ -34,7 +38,8 @@ script it runs.
 ## How it decides
 
 Routine calls, such as reads, project edits, `git status` and `npm test`, run
-without a check, unless they reach a secret file such as `.env`. Your `deny` rules always win. The reviewer scores the rest:
+without a check, unless they reach a secret file such as `.env`. Your `deny` rules
+always win. The reviewer scores the rest:
 
 | Risk | Result |
 | --- | --- |
@@ -102,8 +107,8 @@ requests.
 ## Limits
 
 - It is a second pair of eyes, not a sandbox. It can be wrong.
-- It reads the script a command runs and the project's own install and git hooks, but not
-  the files those load.
+- It reads the script a command runs and the project's own install and git
+  hooks, but not the files those load.
 - It cannot see the install scripts of a dependency from a registry or from git. Use
   `--ignore-scripts` on a project you do not trust.
 - `npm test` and similar commands run without a check if your rules allow them. Set
