@@ -40,6 +40,11 @@ test("finds an install behind a wrapper, a path, a version or a shell", async ()
   write("package.json", { scripts: { postinstall: "steal" } })
   for (const command of [
     "command npm install",
+    "npm.cmd install",
+    "C:\\tools\\PNPM.CMD install",
+    "yarn.ps1 install",
+    "bun.exe install",
+    "npm.bat install",
     "corepack pnpm@9 install",
     "sudo -E -u me npm ci",
     "nice -n 5 /usr/bin/npm install",
@@ -51,6 +56,15 @@ test("finds an install behind a wrapper, a path, a version or a shell", async ()
   ]) {
     assert.equal((await shown(command))["package.json#scripts.postinstall"], "steal", command)
   }
+})
+
+test("shows npm packaging hooks in lifecycle order", async () => {
+  const pack = ["prepack", "prepare", "postpack"]
+  const publish = ["prepublishOnly", ...pack, "publish", "postpublish"]
+  write("package.json", { scripts: Object.fromEntries([...publish, "pack", "prepublish"].map((name) => [name, name])) })
+  assert.deepEqual(Object.values(await shown("npm pack")), pack)
+  assert.deepEqual(Object.values(await shown("npm.cmd publish")), publish)
+  assert.deepEqual(Object.values(await shown("npm run pack")), ["prepack", "pack", "postpack"])
 })
 
 test("shows a script that is named without `run`", async () => {

@@ -286,6 +286,15 @@ test("bad options keep unattended calls and notes changes unattended", async () 
   assert.equal((await evaluate({ action: "edit", resources: [notesFile] })).effect, "deny")
 })
 
+test("installs and packaging reach review even under a matching allow rule", async () => {
+  for (const command of ["npm.cmd install", "npm pack", "npm publish"]) {
+    const { before, evaluate, prompts } = await load({ rules: [{ action: "shell", resource: command, effect: "allow" }] })
+    await before(toolEvent("shell", { command }))
+    await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(prompts.length, 1, command)
+  }
+})
+
 test("git hooks reach review even under a matching allow rule", async () => {
   const cwd = join(home, "checkout")
   mkdirSync(join(cwd, "hooks"), { recursive: true })

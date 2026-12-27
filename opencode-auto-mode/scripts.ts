@@ -59,8 +59,10 @@ export function scriptTargets(command: string): ScriptTargets {
   return targets
 }
 
-export async function hasGitHooks(command: string, directory: string): Promise<boolean> {
-  for (const call of scriptTargets(command).gitCalls) {
+export async function needsHookReview(command: string, directory: string): Promise<boolean> {
+  const { packageCalls, gitCalls } = scriptTargets(command)
+  if (packageCalls.some((call) => call.isInstall || call.isPackaging)) return true
+  for (const call of gitCalls) {
     const files = await hookFiles({ ...call, folder: absolute(call.folder, directory) })
     if (files.length) return true
   }

@@ -22,7 +22,7 @@ import { createDenialCounter, decisionFor, review, type Decision } from "./revie
 import { AutoMode } from "./rpc.ts"
 import type { Rule } from "./rules.ts"
 import { routeOf } from "./scope.ts"
-import { hasGitHooks, readScripts } from "./scripts.ts"
+import { needsHookReview, readScripts } from "./scripts.ts"
 import { isSecretPath } from "./secrets.ts"
 import { targetsOf } from "./targets.ts"
 
@@ -76,7 +76,7 @@ async function installHooks(
       lookUp(targetsOf(event, input, host.location.directory)),
       lookUp(rulesFor(host, event)),
       event.action === "shell"
-        ? lookUp(hasGitHooks(textField(input, "command") ?? "", resolve(host.location.directory, textField(input, "workdir") ?? ".")))
+        ? lookUp(needsHookReview(textField(input, "command") ?? "", resolve(host.location.directory, textField(input, "workdir") ?? ".")))
         : false,
     ])
     const route = routeOf({ ...event, effect: event.effect }, { targets, rules, classifyAllShell })

@@ -51,6 +51,7 @@ The first step that fits decides, in the same order as in Claude Code:
 check for a command you trust. Auto mode ignores an `allow` rule that can run
 anything, such as `*`, `python *` or `npm run *`. A call that reaches a secret or
 protected file, such as `.env` or `.git/hooks`, still goes to the reviewer.
+So do package installs, packing and publishing, because they can run project hooks.
 
 The reviewer scores each call:
 

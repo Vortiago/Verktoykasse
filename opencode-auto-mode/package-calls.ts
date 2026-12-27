@@ -10,6 +10,7 @@ export interface PackageCall {
   /** Where the command starts to look for its package.json. */
   folder: string
   isInstall: boolean
+  isPackaging: boolean
   reachesWorkspaces: boolean
   /** Other project files that the package manager runs, if they exist. */
   otherFiles: string[]
@@ -23,7 +24,9 @@ export interface PackageScript {
   body: string
 }
 
-const PACKAGE_MANAGER = /(?:^|\/)(npm|pnpm|yarn|bun)(?:@.*)?$/
+const PACKAGE_MANAGER = /(?:^|[\\/])(npm|pnpm|yarn|bun)(?:\.(?:cmd|bat|exe|ps1|com)|@.*)?$/i
+const PACK_HOOKS = ["prepack", "prepare", "postpack"]
+const PUBLISH_HOOKS = ["prepublishOnly", ...PACK_HOOKS, "publish", "postpublish"]
 const INSTALL_VERB =
   /^(i|in|ic|it|sit|ci|cit|(ins|isn|clean-i|install-)[\w-]*|add|a|u|up|update|upgrade|udpate|rebuild|rb|link|ln|dedupe|ddp)$/
 // npm's own list, from its `install` and `ci` commands.
@@ -35,22 +38,28 @@ const PNPM_HOOK_FILES = [".pnpmfile.mjs", ".pnpmfile.cjs"]
 /** Looks at every word, because many commands can stand before the package manager: `sudo`, `command`, `then`. */
 export function findPackageManager(words: readonly string[]): { program: string; args: string[] } | undefined {
   const index = words.findIndex((word) => PACKAGE_MANAGER.test(word))
-  const program = PACKAGE_MANAGER.exec(words[index] ?? "")?.[1]
+  const program = PACKAGE_MANAGER.exec(words[index] ?? "")?.[1]?.toLowerCase()
   return program ? { program, args: words.slice(index + 1) } : undefined
 }
 
 export function packageCall(program: string, args: readonly string[], folder: string): PackageCall {
   const words = args.filter((arg) => !arg.startsWith("-")).map((arg) => (/^(t|tst)$/.test(arg) ? "test" : arg))
   const isInstall = words.some((word) => INSTALL_VERB.test(word)) || (program === "yarn" && words.length === 0)
-  const named = words.flatMap((word) => [`pre${word}`, word, `post${word}`])
+  const packaging = words.find((word) => word === "pack" || word === "publish")
+  const isPackaging = !!packaging && !["run", "run-script"].includes(words[0] ?? "")
+  const named = words.flatMap((word) => {
+    if (program === "npm" && isPackaging && word === packaging) return word === "pack" ? PACK_HOOKS : PUBLISH_HOOKS
+    return [`pre${word}`, word, `post${word}`]
+  })
   return {
     scriptNames: [...new Set(isInstall ? [...INSTALL_HOOKS, ...named] : named)],
     folder,
     isInstall,
+    isPackaging,
     reachesWorkspaces: isInstall || args.some((arg) => WORKSPACE_OPTION.test(arg)),
     // npm builds a package that has a binding.gyp, without any script in its manifest.
     otherFiles: [...(program === "pnpm" ? PNPM_HOOK_FILES : []), ...(isInstall ? ["binding.gyp"] : [])],
-    localPackages: isInstall ? localPaths(words) : [],
+    localPackages: isInstall || isPackaging ? localPaths(words) : [],
   }
 }
 
