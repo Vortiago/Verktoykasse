@@ -111,5 +111,7 @@ class Session:
 def remove_old_sessions():
     oldest = time.time() - STATE_LIFETIME_SECONDS
     for session in STATE_ROOT.glob("*"):
-        if session.stat().st_mtime < oldest:
-            shutil.rmtree(session, ignore_errors=True)
+        # The hook of another session can remove the same folder first.
+        with contextlib.suppress(FileNotFoundError):
+            if session.stat().st_mtime < oldest:
+                shutil.rmtree(session, ignore_errors=True)

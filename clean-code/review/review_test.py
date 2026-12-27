@@ -14,7 +14,7 @@ from pathlib import Path
 from generated_files import is_generated
 from long_comments import find_long_comments
 from reviewer import ReviewerUnavailable, parse_answer
-from session import Session
+from session import Session, remove_old_sessions
 from snapshots import parse_added_lines
 
 HOOK = Path(__file__).with_name("hook.py")
@@ -143,6 +143,18 @@ class HeldNotes(unittest.TestCase):
             taken = pool.map(lambda _: session.take_held(), range(8))
             notes = " ".join(taken).split()
         self.assertCountEqual(notes, [f"note-{number}" for number in range(50)])
+
+
+class RemoveOldSessions(unittest.TestCase):
+    def test_goes_on_when_another_hook_removed_a_session_first(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                unittest.mock.patch("session.STATE_ROOT", Path(folder)):
+            old = Path(folder, "old")
+            old.mkdir()
+            os.utime(old, (0, 0))
+            with unittest.mock.patch.object(Path, "glob", return_value=[Path(folder, "gone"), old]):
+                remove_old_sessions()
+            self.assertFalse(old.exists())
 
 
 class Hook(unittest.TestCase):
