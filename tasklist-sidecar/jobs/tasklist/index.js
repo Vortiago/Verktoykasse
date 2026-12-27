@@ -1,6 +1,6 @@
 // The tasklist job: a sidecar that keeps the task list, so the main model needs no task tools.
 import { buildPrompt, MAX_UNREAD_CHARS } from "./prompt.js";
-import { applyChanges, emptyList, formatTasks, isOpen } from "./tasks.js";
+import { applyChanges, emptyList, formatTasks, isActionable, isOpen } from "./tasks.js";
 
 /** @typedef {{ list: import("./tasks.js").TaskList, isWaitingOnUser: boolean, isWaitingOnBackground: boolean }} TasklistData */
 
@@ -10,7 +10,10 @@ export const tasklistJob = {
   emptyData: () => ({ list: emptyList(), isWaitingOnUser: false, isWaitingOnBackground: false }),
 
   buildPrompt: (data, look) => buildPrompt(data.list, look, previousWait(data)),
-  openItems: (data) => previousWait(data) === "nobody" ? formatTasks(data.list.tasks.filter(isOpen)) : "",
+  openItems(data) {
+    if (previousWait(data) !== "nobody" || !data.list.tasks.some(isActionable)) return "";
+    return formatTasks(data.list.tasks.filter(isOpen));
+  },
 
   applyReply(data, { changes, waiting, review }, look) {
     if (!Array.isArray(changes)) throw new Error(`expected changes as a list, got ${JSON.stringify(changes)}`);
@@ -59,7 +62,7 @@ function selectTasks(before, after, review, look) {
     if (entry.nudge) selected.add(id);
   }
   if (remaining.size) return [];
-  return after.tasks.filter((task) => isOpen(task) && selected.has(task.id));
+  return after.tasks.filter((task) => isActionable(task) && selected.has(task.id));
 }
 
 /** @param {string} tasks */

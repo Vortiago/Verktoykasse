@@ -4,9 +4,11 @@ import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import { ErrorBoundary, For, Show, createSignal, onCleanup, onMount } from "solid-js"
 import { TasklistSidecar, type WireList, type WireTask } from "./rpc.ts"
 
-const MARK: Record<string, string> = {
+const MARK: Record<WireTask["status"], string> = {
   pending: "⬜",
   in_progress: "🔄",
+  blocked: "🚫",
+  waiting: "⏳",
   completed: "✅",
 }
 

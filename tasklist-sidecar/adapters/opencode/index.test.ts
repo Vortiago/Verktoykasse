@@ -73,6 +73,9 @@ async function loadPlugin(sessionID: string, options: object = {}) {
     messages,
     api: context.session,
     session,
+    respondWith(answer: object) {
+      reply = async () => JSON.stringify(answer)
+    },
     waitForBackground() {
       const previous = reply
       reply = async () => {
@@ -141,6 +144,33 @@ test("the sidebar gets the model and the effort", async () => {
   assert.deepEqual({ ...(await chosen.list()), tasks: [] }, { tasks: [], model: "koishi/qwen4", effort: "high" })
   const unset = await loadPlugin("unset", { model: "koishi/qwen4" })
   assert.ok(!("effort" in (await unset.list())))
+})
+
+test("a denied change and a running check stay visible without another look or reminder", async () => {
+  const opencode = await loadPlugin("task-statuses")
+  opencode.messages.push({
+    id: "m2", type: "assistant", time: { completed: 2 },
+    content: [{ type: "text", text: "Permission was denied. I will check CI. The checks are running." }],
+  })
+  opencode.respondWith({
+    changes: [
+      { op: "block", id: "1", evidence: "Permission was denied" },
+      { op: "add", subject: "Check CI", status: "waiting", evidence: "I will check CI" },
+    ],
+    waiting: "nobody",
+  })
+  await opencode.emit("session.execution.started")
+  await opencode.emit("session.step.ended", { finish: "tool-calls" })
+  await opencode.idle()
+  await opencode.emit("session.execution.succeeded")
+  assert.partialDeepStrictEqual(await opencode.list(), {
+    tasks: [{ id: "1", status: "blocked" }, { id: "2", status: "waiting" }],
+  })
+  assert.equal(opencode.looks.length, 1)
+  assert.deepEqual(opencode.reminders, [])
+  await opencode.emit("session.compaction.ended")
+  const context = await opencode.callModel()
+  assert.match(JSON.stringify(context.messages), /#1 \[blocked\].*#2 \[waiting\]/)
 })
 
 test("a second copy for the same directory takes over from one that never got its cleanup", async () => {

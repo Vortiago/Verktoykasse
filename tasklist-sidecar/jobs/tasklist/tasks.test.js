@@ -58,6 +58,100 @@ test("start reopens a completed task", () => {
   assert.equal(apply([{ op: "start", id: "1", evidence: "fix the login bug" }], list).list.tasks[0].status, "in_progress");
 });
 
+for (const [op, status, result] of /** @type {const} */ ([
+  ["block", "blocked", message("tool", "Permission to edit was denied")],
+  ["wait", "waiting", message("notice", "The login tests are running")],
+])) {
+  test(`a new ${status} task stays open when the user asks for other work`, () => {
+    const { list } = apply([add({ status })]);
+    const other = add({ subject: "Update the README", evidence: "update the README" });
+    const next = apply([other], list);
+    assert.deepEqual(next.list.tasks.map((t) => [t.id, t.status]), [["1", status], ["2", "pending"]]);
+  });
+
+  test(`${op} needs evidence and changes only the named task`, () => {
+    const { list } = apply([add({ status: "in_progress" }), add({ subject: "Update the README" })]);
+    const change = { op, id: "#1", evidence: result.text };
+    assert.equal(apply([change], list).rejected.length, 1);
+    assert.equal(apply([change], list, [message("reminder", result.text)]).rejected.length, 1);
+    const next = apply([change], list, [result]);
+    assert.deepEqual(next.rejected, []);
+    assert.deepEqual(next.list.tasks, [{ ...list.tasks[0], status }, list.tasks[1]]);
+  });
+
+  test(`resuming a ${status} task needs a new quote`, () => {
+    const { list } = apply([add({ status })]);
+    const start = { op: "start", id: "1", evidence: "fix the login bug" };
+    const stale = applyChanges(list, [start], { earlier: [REQUEST], unread: [message("user", "Any news?")] });
+    assert.equal(stale.rejected.length, 1);
+    assert.equal(stale.list.tasks[0].status, status);
+    const resume = message("assistant", "I can resume the login fix");
+    const next = apply([{ ...start, evidence: resume.text }], list, [resume]);
+    assert.equal(next.list.tasks[0].status, "in_progress");
+  });
+
+  test(`an earlier ${status} report cannot stop work again`, () => {
+    const { list } = apply([add({ status: "in_progress" })]);
+    const change = { op, id: "1", evidence: result.text };
+    const next = applyChanges(list, [change], { earlier: [result], unread: [message("user", "Any news?")] });
+    assert.equal(next.rejected.length, 1);
+    assert.equal(next.list.tasks[0].status, "in_progress");
+  });
+
+  test(`adding a ${status} task also needs a new quote`, () => {
+    const initial = add({ status });
+    const stale = applyChanges(emptyList(), [initial], { earlier: [REQUEST], unread: [message("user", "Any news?")] });
+    assert.equal(stale.rejected.length, 1);
+    const start = { op: "start", id: "1", evidence: initial.evidence };
+    const next = apply([initial, start]);
+    assert.equal(next.rejected.length, 1);
+    assert.equal(next.list.tasks[0].status, status);
+  });
+
+  test(`a start in the same reply needs evidence after the ${status} report`, () => {
+    const { list } = apply([add()]);
+    const pause = { op, id: "1", evidence: result.text };
+    const start = { op: "start", id: "#1", evidence: "fix the login bug" };
+    const stale = apply([pause, start], list, [REQUEST, result]);
+    assert.equal(stale.rejected.length, 1);
+    assert.equal(stale.list.tasks[0].status, status);
+    const resume = message("assistant", "I can resume the login fix");
+    const next = apply([pause, { ...start, evidence: resume.text }], list, [result, resume]);
+    assert.deepEqual(next.rejected, []);
+    assert.equal(next.list.tasks[0].status, "in_progress");
+  });
+
+  test(`the latest ${status} report wins even when the user quoted the same text`, () => {
+    const { list } = apply([add()]);
+    const request = message("user", `Please investigate: ${result.text}`);
+    const resume = message("assistant", "I can resume the login fix");
+    const changes = [{ op, id: "1", evidence: result.text }, { op: "start", id: "1", evidence: resume.text }];
+    const next = apply(changes, list, [request, resume, result]);
+    assert.equal(next.rejected.length, 1);
+    assert.equal(next.list.tasks[0].status, status);
+  });
+
+  test(`completing a ${status} task cannot make an old start valid again`, () => {
+    const { list } = apply([add({ status })]);
+    const done = message("assistant", "The login fix passed");
+    const changes = [
+      { op: "complete", id: "1", evidence: done.text },
+      { op: "start", id: "1", evidence: "fix the login bug" },
+    ];
+    const next = applyChanges(list, changes, { earlier: [REQUEST], unread: [done] });
+    assert.equal(next.rejected.length, 1);
+    assert.equal(next.list.tasks[0].status, "completed");
+  });
+
+  test(`a ${status} task can finish or be cancelled directly`, () => {
+    const { list } = apply([add({ status })]);
+    const done = message("assistant", "The login fix passed");
+    const cancelled = message("user", "Cancel the login fix");
+    assert.equal(apply([{ op: "complete", id: "1", evidence: done.text }], list, [done]).list.tasks[0].status, "completed");
+    assert.deepEqual(apply([{ op: "drop", id: "1", evidence: cancelled.text }], list, [cancelled]).list.tasks, []);
+  });
+}
+
 test("malformed changes are rejected one by one, and the rest still apply", () => {
   const { list, rejected } = apply([
     /** @type {any} */ (null), { op: "explode" }, add({ subject: " " }), add({ status: "someday" }),

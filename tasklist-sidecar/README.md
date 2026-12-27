@@ -47,10 +47,9 @@ The sidecar looks at the session:
 - when the turn ends
 
 Each look sends the new messages and the current list to the model. The model
-returns changes: `add`, `start`, `complete` or `drop`. The sidecar tries a
-failed look again after 2 seconds, and again after 10. In each look the model
-also decides again for every open task, so it can close one that an earlier look
-missed.
+returns changes: `add`, `start`, `block`, `wait`, `complete` or `drop`.
+The sidecar retries a failed look after 2 seconds and again after 10 seconds.
+The model reviews every open task, so it can close one that an earlier look missed.
 
 - **Every change needs a quote from the conversation.** The sidecar rejects
   a change if it cannot find the quote.
@@ -63,12 +62,28 @@ missed.
 - **A finished list clears** when the user asks for new work.
 - **Subagents get no list.** Their work is part of the parent's task.
 
+### Task statuses
+
+| Sidebar | Status | Meaning |
+| --- | --- | --- |
+| ⬜ | `pending` | Work has yet to start. |
+| 🔄 | `in_progress` | The assistant is working on it. |
+| 🚫 | `blocked` | Someone must act first, for example to grant permission. |
+| ⏳ | `waiting` | A command, CI job or subagent is running. |
+| ✅ | `completed` | The conversation confirms the result. |
+
+Blocked and waiting tasks stay open. Each status needs a quote from a new message.
+To resume one with `start`, the model must quote a later new message that shows work can continue.
+It can also complete or drop the task directly.
+The sidecar learns about results from the conversation. It does not poll CI.
+
 ### Reminders
 
 The sidecar stays silent by default. When a turn ends successfully, the sidecar
 model decides whether the main model overlooked work it can do now. It sets
-`nudge: true` for each such task in its review. The sidecar checks that each
-selected task is still open and writes one reminder using the stored task names.
+`nudge: true` for each such task in its review. The sidecar includes only
+tasks still pending or in progress after the changes. A blocked or waiting
+task does not prevent a reminder about independent work.
 
 Only the final look can request a reminder. If a step already read the last
 message, the model can review the open tasks again without changing the list.
@@ -80,7 +95,7 @@ ends. A queued reminder cannot steer a running turn.
 
 There is no reminder:
 
-- when the model omits a decision, gives an invalid review or reports a wait
+- when the model omits a decision, gives an invalid review or reports a wait for the whole session
 - when a change fails its evidence check
 - when OpenCode reports background work, such as a command or a subagent
 - when OpenCode does not confirm that the same turn is still idle

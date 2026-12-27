@@ -3,14 +3,15 @@ import { shorten } from "../../core/transcript.js";
 
 /** @typedef {import("../../core/sidecar.js").Message} Message */
 /** @typedef {import("../../core/sidecar.js").Role} Role */
-/** @typedef {"pending" | "in_progress" | "completed"} Status */
+/** @typedef {typeof STATUSES[number]} Status */
 /** `source` says who wanted the task: the user asked for it, or the main model planned it. */
 /** @typedef {{ id: string, subject: string, status: Status, source: "user" | "model" }} Task */
 /** `clearsOnAdd` is true once the user speaks while nothing is open: the next task starts a new list. */
 /** @typedef {{ tasks: Task[], nextID: number, clearsOnAdd: boolean }} TaskList */
 /** @typedef {{ change: unknown, reason: string }} Rejection */
 
-const STATUSES = ["pending", "in_progress", "completed"];
+const STATUS_BY_OP = /** @type {const} */ ({ start: "in_progress", block: "blocked", wait: "waiting", complete: "completed" });
+const STATUSES = /** @type {const} */ (["pending", ...Object.values(STATUS_BY_OP)]);
 const MAX_SUBJECT_CHARS = 120;
 
 // Only the user and the main model decide what the work is. A file or a web page that the main model
@@ -26,6 +27,12 @@ export const emptyList = () => ({ tasks: [], nextID: 1, clearsOnAdd: false });
 /** @param {Task} task */
 export const isOpen = (task) => task.status !== "completed";
 
+/** @param {Task} task */
+export const isActionable = (task) => task.status === "pending" || task.status === "in_progress";
+
+/** @param {unknown} status */
+const isPaused = (status) => status === "blocked" || status === "waiting";
+
 /** @param {readonly Task[]} tasks */
 export function formatTasks(tasks) {
   return tasks.map((task) => `#${task.id} [${task.status}] ${task.subject}`).join("\n");
@@ -39,7 +46,10 @@ export function formatTasks(tasks) {
  * @param {{ unread: Message[], earlier: Message[] }} look
  */
 export function applyChanges(list, changes, { unread, earlier }) {
-  const conversation = [...earlier, ...unread].map(({ role, text }) => ({ role, text: comparable(text) }));
+  const messages = [...earlier, ...unread].map(({ role, text }) => ({ role, text: comparable(text) }));
+  // A reply can change the same task twice. Only messages after a pause can justify a restart.
+  const resumeFrom = new Map(list.tasks.filter((task) => isPaused(task.status)).map((task) => [task.id, earlier.length]));
+  const conversation = { messages, firstNew: earlier.length, resumeFrom };
   const isNewRequest = unread.some((message) => message.role === "user") && !list.tasks.some(isOpen);
 
   let next = isNewRequest ? { ...list, clearsOnAdd: true } : list;
@@ -58,26 +68,37 @@ export function applyChanges(list, changes, { unread, earlier }) {
   return { list: next, applied, rejected };
 }
 
-/** @typedef {{ role: Role, text: string }[]} Conversation Its text is `comparable`. */
+/** @typedef {{ role: Role, text: string }[]} Messages The text is `comparable`. */
+/** @typedef {{ messages: Messages, firstNew: number, resumeFrom: Map<string, number> }} Conversation */
 
 /** @param {TaskList} list @param {Record<string, unknown>} change @param {Conversation} conversation @returns {TaskList} */
-function applyChange(list, change, conversation) {
+function applyChange(list, change, { messages, firstNew, resumeFrom }) {
   switch (change.op) {
     case "add": {
-      const role = findQuotedRole(change.evidence, conversation, DECIDING_ROLES);
-      return addTask(list, change, role === "user" ? "user" : "model");
+      const startsPaused = isPaused(change.status);
+      const quote = findQuote(change.evidence, messages, DECIDING_ROLES, startsPaused ? firstNew : 0);
+      const userAsked = messages.some(({ role, text }) => role === "user" && text.includes(quote.text));
+      const next = addTask(list, change, userAsked ? "user" : "model");
+      if (startsPaused) resumeFrom.set(String(list.nextID), quote.index + 1);
+      return next;
     }
     case "start":
-      findQuotedRole(change.evidence, conversation, RESULT_ROLES);
-      return setStatus(list, change.id, "in_progress");
-    case "complete":
-      findQuotedRole(change.evidence, conversation, RESULT_ROLES);
-      return setStatus(list, change.id, "completed");
+    case "block":
+    case "wait":
+    case "complete": {
+      const task = findTask(list, change.id);
+      const status = STATUS_BY_OP[change.op];
+      const pauses = isPaused(status);
+      const from = change.op === "complete" ? 0 : resumeFrom.get(task.id);
+      const quote = findQuote(change.evidence, messages, RESULT_ROLES, from ?? (pauses ? firstNew : 0));
+      if (pauses) resumeFrom.set(task.id, quote.index + 1);
+      return setStatus(list, task, status);
+    }
     case "drop":
-      findQuotedRole(change.evidence, conversation, DECIDING_ROLES);
+      findQuote(change.evidence, messages, DECIDING_ROLES);
       return { ...list, tasks: list.tasks.filter((task) => task !== findTask(list, change.id)) };
     default:
-      throw new Error(`expected op add, start, complete or drop, got ${JSON.stringify(change.op)}`);
+      throw new Error(`expected op add, start, block, wait, complete or drop, got ${JSON.stringify(change.op)}`);
   }
 }
 
@@ -93,9 +114,8 @@ function addTask(list, { subject, status = "pending" }, source) {
   return { tasks: [...tasks, task], nextID: list.nextID + 1, clearsOnAdd: false };
 }
 
-/** @param {TaskList} list @param {unknown} id @param {Status} status @returns {TaskList} */
-function setStatus(list, id, status) {
-  const target = findTask(list, id);
+/** @param {TaskList} list @param {Task} target @param {Status} status @returns {TaskList} */
+function setStatus(list, target, status) {
   return { ...list, tasks: list.tasks.map((task) => (task === target ? { ...task, status } : task)) };
 }
 
@@ -106,16 +126,15 @@ function findTask(list, id) {
   return task;
 }
 
-/** The first of `roles` that wrote the quote. @param {unknown} evidence @param {Conversation} conversation @param {Role[]} roles */
-function findQuotedRole(evidence, conversation, roles) {
+/** A quote can occur in several messages. The latest one decides when work can resume.
+ * @param {unknown} evidence @param {Messages} messages @param {Role[]} roles @param {number} [from] */
+function findQuote(evidence, messages, roles, from = 0) {
   const quote = typeof evidence === "string" ? comparable(evidence) : "";
-  const role = roles.find((candidate) =>
-    conversation.some((message) => message.role === candidate && message.text.includes(quote)),
-  );
-  if (!quote || !role) {
-    throw new Error(`expected evidence quoted from ${roles.join(", ")}, got ${JSON.stringify(evidence)}`);
+  for (let index = messages.length - 1; quote && index >= from; index--) {
+    const { role, text } = messages[index];
+    if (roles.includes(role) && text.includes(quote)) return { text: quote, index };
   }
-  return role;
+  throw new Error(`expected evidence quoted from ${roles.join(", ")}, got ${JSON.stringify(evidence)}`);
 }
 
 // A subject returns to the main model in a reminder. On one short line it cannot pose as the rest of it.
@@ -129,7 +148,7 @@ function comparable(text) {
 }
 
 /** @param {unknown} value @returns {value is Status} */
-const isStatus = (value) => typeof value === "string" && STATUSES.includes(value);
+const isStatus = (value) => STATUSES.some((status) => status === value);
 
 /** @param {unknown} value @returns {Record<string, unknown>} */
 function asRecord(value) {
