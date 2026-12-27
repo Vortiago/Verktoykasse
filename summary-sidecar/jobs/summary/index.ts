@@ -1,0 +1,91 @@
+// A read-only sidecar job. One reply replaces the headline, pitch and measurements together.
+import type { Job } from "../../core/sidecar.js"
+import { buildPrompt, evidence } from "./prompt.ts"
+
+export interface Results {
+  scope?: string
+  columns: string[]
+  rows: string[][]
+}
+
+export interface Summary {
+  headline: string
+  pitch: string
+  results?: Results
+}
+
+const MAX_WORDS = 100
+const MAX_METRICS = 4
+
+function line(value: unknown, max: number): string {
+  if (typeof value !== "string") throw new Error("Expected plain text")
+  const text = value.replace(/[\s\p{Cc}]+/gu, " ").trim()
+  if (!text || text.length > max) throw new Error(`Expected 1 to ${max} characters, got ${text.length}`)
+  return text
+}
+
+function pitch(value: unknown) {
+  if (typeof value !== "string") throw new Error("Expected a pitch")
+  const text = value.trim().split(/\n\s*\n/).map(paragraph => line(paragraph, 800)).join("\n\n")
+  if (text.length > 800 || text.split(/\s+/).length > MAX_WORDS) throw new Error("The pitch is too long")
+  return text
+}
+
+function readResults(value: unknown): Results {
+  if (!value || typeof value !== "object") throw new Error("Expected a results table")
+  const { scope, columns, rows } = value as Record<string, unknown>
+  if (!Array.isArray(columns) || columns.length < 1 || columns.length > 2) throw new Error("Expected one or two columns")
+  if (!Array.isArray(rows) || rows.length < 1 || rows.length > MAX_METRICS) throw new Error("Expected one to four rows")
+  return {
+    ...(scope == null ? {} : { scope: line(scope, 64) }),
+    columns: columns.map(name => line(name, 32)),
+    rows: rows.map(row => {
+      if (!Array.isArray(row) || row.length !== columns.length + 1) throw new Error("Expected a label and one value per column")
+      return row.map(cell => line(cell, 40))
+    }),
+  }
+}
+
+const figures = (text: string) => text.match(/[+\-−]?\d+(?:[.,]\d+)*%?/g) ?? []
+
+function copiedMeasurement(text: string, value: string) {
+  if (!/\d/.test(value)) return false
+  // A substring could lose a minus sign or turn milliseconds into metres.
+  const literal = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  return new RegExp(`(?<![\\p{L}\\d.+−-])${literal}(?![\\p{L}\\d%/]|[.,]\\d)`, "u").test(text)
+}
+
+function checkFigures(summary: Summary, source: string) {
+  const known = new Set(figures(source))
+  for (const figure of figures(JSON.stringify(summary))) {
+    if (!known.has(figure)) throw new Error("Unsupported figure in the pitch or measurements")
+  }
+  if (!summary.results) return
+  const text = source.replace(/\s+/g, " ")
+  for (const [, ...values] of summary.results.rows) {
+    for (const value of values) {
+      if (!copiedMeasurement(text, value)) throw new Error("Expected a measurement copied with its unit")
+    }
+  }
+}
+
+export const summaryJob: Job<Summary | null> = {
+  // The prompt selects the newest evidence. Replaying old batches would cost extra calls per turn.
+  maxUnreadChars: Infinity,
+  emptyData: () => null,
+  openItems: () => "",
+  buildPrompt,
+  applyReply(previous, reply, look) {
+    if (reply.unchanged === true) {
+      if (!previous) throw new Error("No previous summary to keep")
+      return { data: previous, report: "unchanged", reminder: null }
+    }
+    const data: Summary = {
+      headline: line(reply.headline, 72),
+      pitch: pitch(reply.pitch),
+      ...(reply.results == null ? {} : { results: readResults(reply.results) }),
+    }
+    checkFigures(data, evidence(previous, look))
+    return { data, report: "updated", reminder: null }
+  },
+}

@@ -90,6 +90,58 @@ test("nothing new, or only a reminder, costs no model call", async () => {
   assert.equal(records.prompts.length, 0);
 });
 
+test("manual refresh reads the conversation again once and keeps the job's saved data", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  records.messages = [message("1", "user", "Compare the models")];
+  await sidecar.promptDelivered(SESSION);
+  await sidecar.refresh(SESSION);
+  await sidecar.promptDelivered(SESSION);
+  assert.equal(records.prompts.length, 2);
+  assert.equal(records.prompts[1].count, 1);
+  assert.deepEqual(records.prompts[1].unread, records.messages);
+  assert.deepEqual(records.reminders, []);
+});
+
+test("a refresh of a finished turn cannot repeat a reminder", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  records.messages = [message("1", "assistant", "Stopped")];
+  await sidecar.turnEnded(SESSION);
+  await sidecar.refresh(SESSION);
+  assert.equal(records.prompts.length, 2);
+  assert.deepEqual(records.reminders, ["still open"]);
+});
+
+test("a refresh of a long finished turn rereads the latest batch once and keeps the earlier messages read", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  records.messages = ["1", "2", "3"].map((id) => message(id, "assistant", "x".repeat(450)));
+  await sidecar.turnEnded(SESSION);
+  await sidecar.refresh(SESSION);
+  await sidecar.promptDelivered(SESSION);
+  assert.equal(records.prompts.length, 3);
+  assert.deepEqual(records.prompts[2].unread, records.messages.slice(1));
+  assert.deepEqual(records.prompts[2].earlier, records.messages.slice(0, 1));
+  assert.deepEqual(records.reminders, ["still open"]);
+});
+
+test("rereading the same request does not reset the reminder limit", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  records.messages = [message("u", "user", "Check the build")];
+  for (const id of ["1", "2"]) {
+    sidecar.turnStarted(SESSION);
+    records.messages.push(message(id, "assistant", "Checking"));
+    await sidecar.turnEnded(SESSION);
+  }
+  await sidecar.refresh(SESSION);
+  sidecar.turnStarted(SESSION);
+  records.messages.push(message("3", "assistant", "Checking"));
+  await sidecar.turnEnded(SESSION);
+  assert.equal(records.reminders.length, 2);
+});
+
 test("triggers during a running look become one more look", async () => {
   const release = Promise.withResolvers();
   let calls = 0;
