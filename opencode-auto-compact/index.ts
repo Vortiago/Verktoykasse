@@ -1,15 +1,14 @@
 // An OpenCode 2 plugin that compacts a session when its turn ends too large, or before its prompt
 // cache expires, and that brings its own compaction prompt. See README.md.
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { createCompactor, type Host } from "./core/compactor.js"
+import { createLog } from "./core/log.js"
 import { replacePrompt } from "./core/prompt.js"
-import { readSettings } from "./core/settings.js"
-
-const LOG_FILE = join(homedir(), ".opencode", "auto-compact", "log.jsonl")
+import { readLog, readSettings } from "./core/settings.js"
 
 const EVENT_TYPES = [
   "session.execution.started",
@@ -21,17 +20,22 @@ const EVENT_TYPES = [
   "session.deleted",
 ] as const
 
+type Log = Host["log"]
 type Compactor = ReturnType<typeof createCompactor>
 type SessionEvent = ReturnType<typeof subscribe> extends AsyncIterable<infer Event> ? Event : never
 
 export default Plugin.define({
   id: "auto-compact",
   async setup(ctx) {
-    const compactor = createCompactor({ host: createHost(ctx), settingsFor: readSettings(ctx.options) })
-    await usePrompt(ctx, readFileSync(new URL("./prompt.md", import.meta.url), "utf8").trim())
+    const log = createLog({
+      file: join(homedir(), ".opencode", "auto-compact", "log.jsonl"),
+      everything: readLog(ctx.options),
+    })
+    const compactor = createCompactor({ host: createHost(ctx, log), settingsFor: readSettings(ctx.options) })
+    await usePrompt(ctx, log, readFileSync(new URL("./prompt.md", import.meta.url), "utf8").trim())
 
     const controller = new AbortController()
-    void followSessions(ctx, compactor, controller.signal)
+    void followSessions(ctx, compactor, log, controller.signal)
     return () => {
       controller.abort()
       compactor.dispose()
@@ -39,7 +43,7 @@ export default Plugin.define({
   },
 })
 
-function createHost(ctx: Context): Host {
+function createHost(ctx: Context, log: Log): Host {
   return {
     async readSession(sessionID) {
       try {
@@ -63,19 +67,16 @@ function createHost(ctx: Context): Host {
     async compact(sessionID) {
       await ctx.session.compact({ sessionID })
     },
-    log(entry) {
-      mkdirSync(dirname(LOG_FILE), { recursive: true })
-      appendFileSync(LOG_FILE, `${JSON.stringify({ time: new Date().toISOString(), ...entry })}\n`)
-    },
+    log,
   }
 }
 
-async function usePrompt(ctx: Context, prompt: string): Promise<void> {
+async function usePrompt(ctx: Context, log: Log, prompt: string): Promise<void> {
   await ctx.session.hook("http.request", async (event) => {
     if (event.kind !== "compaction") return
     const body = replacePrompt(await event.request.clone().text(), prompt)
     if (body === undefined) {
-      console.warn("auto-compact: OpenCode's compaction prompt was not found, so it is used unchanged")
+      log({ event: "prompt-not-found", sessionID: event.sessionID, effect: "OpenCode's own prompt is used" })
       return
     }
     const headers = new Headers(event.request.headers)
@@ -88,17 +89,17 @@ function subscribe(ctx: Context, signal: AbortSignal) {
   return ctx.event.subscribe({ types: [...EVENT_TYPES], signal })
 }
 
-async function followSessions(ctx: Context, compactor: Compactor, signal: AbortSignal): Promise<void> {
+async function followSessions(ctx: Context, compactor: Compactor, log: Log, signal: AbortSignal): Promise<void> {
   try {
     for await (const event of subscribe(ctx, signal)) {
       // Not awaited: a new turn must be seen while the end of the last one is still checked.
       // One failed call must not end the loop, because every session of this location depends on it.
       void dispatch(compactor, event).catch((error) => {
-        console.error(`auto-compact: ${event.type} was not handled`, error)
+        log({ event: "error", sessionID: event.data.sessionID, during: event.type, error: String(error) })
       })
     }
   } catch (error) {
-    if (!signal.aborted) console.error("auto-compact: the event stream ended", error)
+    if (!signal.aborted) log({ event: "error", during: "the event stream", error: String(error) })
   }
 }
 

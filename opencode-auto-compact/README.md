@@ -31,6 +31,7 @@ Change the limits in your OpenCode config, for every model or for some:
     "max": 300000,               // but never later than this many tokens
     "idle": { "min": 150000 },   // smallest context to compact in a break, or false
     "waitForSubagents": false,   // true: do not compact while a subagent runs
+    "log": false,                // true: log each compaction and its cost
     "models": {
       "openai/*": { "max": 260000 }  // OpenAI charges more above 272k
     }
@@ -53,9 +54,10 @@ break is enough to compact. Make it last an hour:
   lists what still runs. The subagents themselves are left alone.
 - The session's own model writes the summary. A cheaper one often costs more,
   because it cannot read the cache.
-- `~/.opencode/auto-compact/log.jsonl` shows each compaction and its cost.
+- Problems are written to `~/.opencode/auto-compact/log.jsonl`. With `"log": true`,
+  each compaction and its cost are too.
 - An OpenCode update can change the text this plugin replaces. You then get
-  OpenCode's own prompt, and a warning in the server log.
+  OpenCode's own prompt, and a line in that log.
 
 ## Licence
 

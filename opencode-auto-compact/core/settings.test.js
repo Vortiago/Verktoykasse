@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readSettings } from "./settings.js";
+import { readLog, readSettings } from "./settings.js";
 
 const opus = { providerID: "anthropic", id: "claude-opus-5-6" };
 const sol = { providerID: "openai", id: "gpt-6.2-sol" };
@@ -27,6 +27,14 @@ test("idle: true turns idle compaction back on after it was turned off", () => {
   const settingsFor = readSettings({ idle: false, models: { "anthropic/*": { idle: true } } });
   assert.deepEqual(settingsFor(opus).idle, { min: 150_000 });
   assert.equal(settingsFor(sol).idle, false);
+});
+
+test("the log is off unless it is turned on, and is no setting of a model", () => {
+  assert.equal(readLog({}), false);
+  assert.equal(readLog({ log: true }), true);
+  assert.equal(readSettings({ log: true })(opus).max, 300_000);
+  assert.throws(() => readLog({ log: "yes" }), /options\.log: expected true or false, got "yes"/);
+  assert.throws(() => readSettings({ models: { "openai/*": { log: true } } }), /openai\/\*: expected .* got log/);
 });
 
 test("a mistake fails at once, and names the expected and the found", () => {
