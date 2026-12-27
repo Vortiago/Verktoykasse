@@ -1,6 +1,6 @@
 // Follows the sessions of one server, and compacts one when its turn ends too large, or when it
 // sits idle until just before its prompt cache expires.
-import { cacheLifetime, turnEndLimit } from "./limits.js";
+import { cacheLifetime, IDLE_SHARE, turnEndLimit } from "./limits.js";
 
 /** @typedef {import("./settings.js").ModelRef} ModelRef */
 /** @typedef {import("./settings.js").Settings} Settings */
@@ -31,8 +31,6 @@ import { cacheLifetime, turnEndLimit } from "./limits.js";
  * @property {boolean} [compacting]
  */
 
-/** The share of the cache lifetime to wait. The rest is room for the compaction to read the cache. */
-const IDLE_SHARE = 0.9;
 /** setTimeout fires at once for a longer delay than this. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 

@@ -40,9 +40,11 @@ Change the limits in your OpenCode config, for every model or for some:
 }
 ```
 
-With `"sidebar": true`, **Compaction** shows the last measured context, tokens
-left and time until the idle check. `~` marks OpenCode's estimated mid-turn
-limit. A dash means there is no measurement yet.
+With `"sidebar": true`, each bar fills towards its own compaction limit:
+
+- **Automatic** shows tokens left before the plugin compacts after a turn.
+- **Safety net** estimates how many tokens remain before OpenCode compacts during a turn.
+- **Idle** counts down to the idle check. **Current Cache TTL** shows the full cache lifetime.
 
 **Do you use Claude?** Its cache lasts only 5 minutes by default, so a short
 break is enough to compact. Make it last an hour:

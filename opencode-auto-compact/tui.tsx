@@ -4,6 +4,18 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 import { rows, type Native, type Status } from "./core/sidebar.js"
 import { Compaction, sessionStatus } from "./rpc.ts"
 
+function Meter(props: { progress: number }) {
+  const context = usePlugin()
+  const feedback = context.theme.text.feedback
+  const colour = () => props.progress >= 0.9 ? feedback.error : props.progress >= 0.7 ? feedback.warning : feedback.success
+  const filled = () => Math.floor(props.progress * 10)
+  return (
+    <text fg={context.theme.text.faint}>
+      <span style={{ fg: colour().base }}>{"█".repeat(filled())}</span>{"░".repeat(10 - filled())}
+    </text>
+  )
+}
+
 function Panel(props: { sessionID: string }) {
   const context = usePlugin()
   const rpc = context.client.rpc(Compaction)
@@ -104,7 +116,17 @@ function Panel(props: { sessionID: string }) {
         <box flexDirection="column">
           <text fg={context.theme.text.muted}>Compaction</text>
           <For each={rows(measured(status()), native(), context.data.session.status(props.sessionID) === "running", now())}>
-            {(line) => <text fg={context.theme.text.base}>{line}</text>}
+            {(row) => (
+              <box flexDirection="row" justifyContent="space-between">
+                <text fg={context.theme.text.base}>{row.label.padEnd(10)}</text>
+                <Show when={row.progress !== undefined}>
+                  <Meter progress={row.progress ?? 0} />
+                </Show>
+                <text fg={row.progress === undefined ? context.theme.text.muted : context.theme.text.base}>
+                  {row.value.padStart(10)}
+                </text>
+              </box>
+            )}
           </For>
         </box>
       )}

@@ -5,6 +5,9 @@
 
 const UNIT_MS = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
 
+/** Leave the last tenth of the cache lifetime for the compaction request. */
+export const IDLE_SHARE = 0.9;
+
 /**
  * What each provider keeps when a request names no lifetime. OpenAI promises 30 minutes from
  * GPT-5.6. A provider that is not here has an unknown lifetime.
