@@ -1,0 +1,401 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import * as core from "./sidecar.js";
+
+/** @param {Parameters<typeof core.createSidecar>[0]} parts */
+const createSidecar = (parts) => core.createSidecar({ retryDelaysMs: [], ...parts });
+
+const SESSION = "s1";
+
+/** @param {string} id @param {import("./sidecar.js").Role} role @param {string} text */
+const message = (id, role, text, isComplete = true) => ({ id, role, text, isComplete });
+
+/** A job that stores every reply, and keeps one item open until a reply says `isDone`. */
+function echoJob() {
+  return {
+    maxUnreadChars: 1_000,
+    emptyData: () => ({ replies: /** @type {any[]} */ ([]) }),
+    /** @param {any} data @param {any} look */
+    buildPrompt: (data, look) => JSON.stringify({ count: data.replies.length, ...look }),
+    /** @param {any} data @param {any} reply */
+    applyReply: (data, reply) => ({ data: { replies: [...data.replies, reply] }, report: reply }),
+    /** @param {any} data */
+    buildReminder: (data) => {
+      const last = data.replies.at(-1);
+      return last.isDone ? null : { text: "still open", openItems: last.openItems ?? "a" };
+    },
+  };
+}
+
+/** @param {Partial<import("./sidecar.js").Host>} [overrides] */
+function fakeHost(overrides = {}) {
+  const records = {
+    messages: /** @type {import("./sidecar.js").Message[]} */ ([]),
+    states: new Map(),
+    prompts: /** @type {any[]} */ ([]),
+    reminders: /** @type {string[]} */ ([]),
+    logs: /** @type {any[]} */ ([]),
+  };
+  /** @type {import("./sidecar.js").Host} */
+  const host = {
+    readMessages: async () => records.messages,
+    generate: async (prompt) => {
+      records.prompts.push(JSON.parse(prompt));
+      return "{}";
+    },
+    load: (id) => records.states.get(id),
+    save: (id, state) => void records.states.set(id, state),
+    log: (_id, entry) => void records.logs.push(entry),
+    canRemind: async () => true,
+    remind: async (_id, text) => void records.reminders.push(text),
+    ...overrides,
+  };
+  return { host, records };
+}
+
+test("a look sends only the unread messages, with the read ones as earlier context", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  records.messages = [message("1", "user", "one")];
+  await sidecar.promptDelivered(SESSION);
+  records.messages.push(message("2", "assistant", "two"));
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.prompts[1].unread.map((/** @type {any} */ m) => m.id), ["2"]);
+  assert.deepEqual(records.prompts[1].earlier.map((/** @type {any} */ m) => m.id), ["1"]);
+});
+
+test("an incomplete message stays unread until it is complete", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  records.messages = [message("1", "user", "one"), message("2", "assistant", "tw", false)];
+  await sidecar.promptDelivered(SESSION);
+  records.messages[1] = message("2", "assistant", "two");
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.prompts.map((p) => p.unread.map((/** @type {any} */ m) => m.id)), [["1"], ["2"]]);
+});
+
+test("nothing new, or only a reminder, costs no model call", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  await sidecar.promptDelivered(SESSION);
+  records.messages = [message("1", "reminder", "still open")];
+  await sidecar.promptDelivered(SESSION);
+  assert.equal(records.prompts.length, 0);
+});
+
+test("triggers during a running look become one more look", async () => {
+  const release = Promise.withResolvers();
+  let calls = 0;
+  const { host, records } = fakeHost({
+    generate: async () => {
+      calls += 1;
+      if (calls === 1) await release.promise;
+      return "{}";
+    },
+  });
+  const sidecar = createSidecar({ job: echoJob(), host });
+  records.messages = [message("1", "user", "one")];
+  const running = sidecar.promptDelivered(SESSION);
+  await new Promise(setImmediate);
+  records.messages.push(message("2", "assistant", "two"));
+  void sidecar.promptDelivered(SESSION);
+  void sidecar.promptDelivered(SESSION);
+  void sidecar.turnEnded(SESSION);
+  release.resolve(undefined);
+  await running;
+  assert.equal(calls, 2);
+});
+
+test("the first step of a turn is looked at, then every third", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  sidecar.turnStarted(SESSION);
+  for (let step = 1; step <= 7; step++) {
+    records.messages.push(message(String(step), "assistant", "work"));
+    await sidecar.stepEnded(SESSION);
+  }
+  assert.deepEqual(records.prompts.map((p) => p.unread.length), [1, 3, 3]);
+});
+
+test("a failed call leaves its messages unread for the next look", async () => {
+  let calls = 0;
+  const { host, records } = fakeHost({
+    generate: async (prompt) => {
+      calls += 1;
+      if (calls === 1) throw new Error("model is down");
+      records.prompts.push(JSON.parse(prompt));
+      return "{}";
+    },
+  });
+  const sidecar = createSidecar({ job: echoJob(), host });
+  records.messages = [message("1", "user", "one")];
+  await sidecar.promptDelivered(SESSION);
+  assert.match(records.logs[0].problem, /model is down/);
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.prompts[0].unread.map((/** @type {any} */ m) => m.id), ["1"]);
+});
+
+test("a reply without JSON is a problem, never a reminder", async () => {
+  const { host, records } = fakeHost({ generate: async () => "I think all is well." });
+  const sidecar = createSidecar({ job: echoJob(), host });
+  records.messages = [message("1", "user", "one")];
+  await sidecar.turnEnded(SESSION);
+  assert.match(records.logs[0].problem, /expected a JSON object/);
+  assert.deepEqual(records.reminders, []);
+});
+
+/** Ends one turn per reply, each with one new assistant message. */
+async function endTurns(/** @type {object[]} */ replies, /** @type {Partial<import("./sidecar.js").Host>} */ overrides = {}) {
+  const queue = replies.map((reply) => JSON.stringify(reply));
+  const { host, records } = fakeHost({ generate: async () => queue.shift() ?? "{}", ...overrides });
+  const sidecar = createSidecar({ job: echoJob(), host });
+  for (let turn = 0; turn < replies.length; turn++) {
+    sidecar.turnStarted(SESSION);
+    records.messages.push(message(`m${turn}`, "assistant", "stopped"));
+    await sidecar.turnEnded(SESSION);
+  }
+  return records;
+}
+
+test("reminders stop after two without progress", async () => {
+  assert.equal((await endTurns([{}, {}, {}, {}])).reminders.length, 2);
+});
+
+test("progress allows reminders again", async () => {
+  const records = await endTurns([{}, {}, {}, { openItems: "b" }]);
+  assert.equal(records.reminders.length, 3);
+});
+
+test("no reminder when nothing is open", async () => {
+  assert.deepEqual((await endTurns([{ isDone: true }])).reminders, []);
+});
+
+test("no reminder when the host refuses it", async () => {
+  assert.deepEqual((await endTurns([{}], { canRemind: async () => false })).reminders, []);
+});
+
+test("an interrupted turn is looked at without a reminder", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  records.messages = [message("1", "assistant", "half")];
+  await sidecar.turnStopped(SESSION);
+  assert.equal(records.prompts.length, 1);
+  assert.deepEqual(records.reminders, []);
+});
+
+test("no reminder when a new turn started during the look", async () => {
+  const release = Promise.withResolvers();
+  const { host, records } = fakeHost({
+    generate: async () => {
+      await release.promise;
+      return "{}";
+    },
+  });
+  const sidecar = createSidecar({ job: echoJob(), host });
+  records.messages = [message("1", "assistant", "stopped")];
+  const look = sidecar.turnEnded(SESSION);
+  sidecar.turnStarted(SESSION);
+  release.resolve(undefined);
+  await look;
+  assert.deepEqual(records.reminders, []);
+});
+
+/** Ends a turn whose last step already started the look that reads the final message. */
+async function endTurnDuringStepLook() {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  sidecar.turnStarted(SESSION);
+  records.messages = [message("1", "assistant", "stopped")];
+  void sidecar.stepEnded(SESSION);
+  await sidecar.turnEnded(SESSION);
+  return { sidecar, records };
+}
+
+test("a turn gets its reminder when the look of its last step read everything", async () => {
+  const { records } = await endTurnDuringStepLook();
+  assert.equal(records.prompts.length, 1);
+  assert.equal(records.reminders.length, 1);
+});
+
+test("a later trigger does not remind again about the same turn", async () => {
+  const { sidecar, records } = await endTurnDuringStepLook();
+  await sidecar.promptDelivered(SESSION);
+  assert.equal(records.reminders.length, 1);
+});
+
+test("unread messages over the budget go to the model in batches, oldest first", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  records.messages = ["1", "2", "3"].map((id) => message(id, "assistant", "x".repeat(450)));
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.prompts.map((p) => p.unread.map((/** @type {any} */ m) => m.id)), [["1", "2"], ["3"]]);
+  assert.deepEqual(records.prompts.map((p) => p.hasTurnEnded), [false, true]);
+  assert.equal(records.reminders.length, 1);
+});
+
+test("a trigger that arrives as the last look finishes still gets its look", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  /** @type {Promise<void>[]} */
+  const late = [];
+  for (let depth = 0; depth < 6; depth++) {
+    const id = `depth-${depth}`;
+    records.messages = [message(id, "assistant", "stopped")];
+    host.log = (_id, entry) => {
+      if (!entry.report || late.length > depth) return;
+      let turn = Promise.resolve();
+      for (let i = 0; i < depth; i++) turn = turn.then(() => {});
+      late.push(turn.then(() => sidecar.turnEnded(id)));
+    };
+    await sidecar.promptDelivered(id);
+    await Promise.all(late);
+    await new Promise(setImmediate);
+    assert.equal(records.reminders.length, depth + 1, `${depth} microtasks after the look`);
+  }
+});
+
+/** Ends a turn without a reminder of its own, then ends the turn that the reminder started. */
+async function answerReminder(/** @type {import("./sidecar.js").Message[]} */ answer) {
+  const { host, records } = fakeHost();
+  const replies = [{ openItems: "a b" }, { openItems: "b" }];
+  host.generate = async () => JSON.stringify(replies.shift() ?? { openItems: "b" });
+  const sidecar = createSidecar({ job: echoJob(), host });
+  sidecar.turnStarted(SESSION);
+  records.messages = [message("1", "assistant", "stopped")];
+  await sidecar.turnEnded(SESSION);
+  sidecar.turnStarted(SESSION);
+  records.messages.push(message("2", "reminder", "still open"), ...answer);
+  await sidecar.turnEnded(SESSION);
+  return { sidecar, records };
+}
+
+test("an answer in words settles what is still open, even when it closed something", async () => {
+  const { sidecar, records } = await answerReminder([message("3", "assistant", "a is done, b waits for a run")]);
+  assert.equal(records.reminders.length, 1);
+  sidecar.turnStarted(SESSION);
+  records.messages.push(message("4", "notice", "another run finished"), message("5", "assistant", "still waiting"));
+  await sidecar.turnEnded(SESSION);
+  assert.equal(records.reminders.length, 1);
+});
+
+test("an answer that did work can get another reminder", async () => {
+  const { records } = await answerReminder([message("3", "tool", "edit a.js"), message("4", "assistant", "a is done")]);
+  assert.equal(records.reminders.length, 2);
+});
+
+test("a stopped sidecar drops the look it is in, and starts no other", async () => {
+  const controller = new AbortController();
+  const { host, records } = fakeHost({
+    generate: async () => {
+      controller.abort();
+      return "{}";
+    },
+  });
+  const sidecar = createSidecar({ job: echoJob(), host, signal: controller.signal });
+  records.messages = [message("1", "user", "one")];
+  await sidecar.turnEnded(SESSION);
+  assert.equal(records.states.size, 0);
+  assert.deepEqual(records.logs, []);
+  assert.deepEqual(records.reminders, []);
+  host.generate = async () => assert.fail("looked after the stop");
+  await sidecar.promptDelivered(SESSION);
+});
+
+/** A host whose model fails `count` times and then works. */
+function flakyHost(/** @type {number} */ count) {
+  let calls = 0;
+  return fakeHost({
+    generate: async () => {
+      calls += 1;
+      if (calls <= count) throw new Error("connection lost");
+      return "{}";
+    },
+  });
+}
+
+test("a failed look is tried again, and one that recovers is no problem", async () => {
+  const { host, records } = flakyHost(2);
+  const sidecar = createSidecar({ job: echoJob(), host, retryDelaysMs: [0, 0] });
+  records.messages = [message("1", "assistant", "stopped")];
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.logs.map((entry) => Object.keys(entry)[0]), ["retry", "retry", "report", "reminder"]);
+});
+
+test("a look that keeps failing becomes one problem", async () => {
+  const { host, records } = flakyHost(9);
+  const sidecar = createSidecar({ job: echoJob(), host, retryDelaysMs: [0, 0] });
+  records.messages = [message("1", "assistant", "stopped")];
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.logs.map((entry) => Object.keys(entry)[0]), ["retry", "retry", "problem"]);
+});
+
+test("a stopped sidecar does not wait for the next try", async () => {
+  const controller = new AbortController();
+  const { host, records } = flakyHost(9);
+  const sidecar = createSidecar({ job: echoJob(), host, signal: controller.signal, retryDelaysMs: [60_000] });
+  records.messages = [message("1", "assistant", "stopped")];
+  const look = sidecar.turnEnded(SESSION);
+  await new Promise(setImmediate);
+  controller.abort();
+  await look;
+});
+
+test("a reminder that could not be sent is tried again", async () => {
+  const { host, records } = fakeHost();
+  const send = host.remind;
+  let calls = 0;
+  host.remind = async (...input) => {
+    calls += 1;
+    if (calls === 1) throw new Error("connection lost");
+    await send(...input);
+  };
+  const sidecar = createSidecar({ job: echoJob(), host, retryDelaysMs: [0] });
+  records.messages = [message("1", "assistant", "stopped")];
+  await sidecar.turnEnded(SESSION);
+  assert.equal(records.reminders.length, 1);
+});
+
+test("a long step gets a look, also when it is not the third one", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  sidecar.turnStarted(SESSION);
+  const endStep = async (/** @type {string} */ id) => {
+    records.messages.push(message(id, "tool", "edit"));
+    await sidecar.stepEnded(SESSION);
+    return records.logs.length;
+  };
+  assert.equal(await endStep("1"), 1);
+  assert.equal(await endStep("2"), 1);
+  t.mock.timers.tick(60_000);
+  assert.equal(await endStep("3"), 2);
+});
+
+test("a sidecar that stops while it asks whether it may remind sends no reminder", async () => {
+  const controller = new AbortController();
+  const { host, records } = fakeHost({
+    canRemind: async () => {
+      controller.abort();
+      return true;
+    },
+  });
+  const sidecar = createSidecar({ job: echoJob(), host, signal: controller.signal });
+  records.messages = [message("1", "assistant", "stopped")];
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.reminders, []);
+});
+
+test("an answer in words settles what is open, also when a look read it before the turn ended", async () => {
+  const { host, records } = fakeHost();
+  const replies = [{ openItems: "a b" }, { openItems: "b" }];
+  host.generate = async () => JSON.stringify(replies.shift());
+  const sidecar = createSidecar({ job: echoJob(), host });
+  sidecar.turnStarted(SESSION);
+  records.messages = [message("1", "assistant", "stopped")];
+  await sidecar.turnEnded(SESSION);
+  sidecar.turnStarted(SESSION);
+  records.messages.push(message("2", "reminder", "still open"), message("3", "assistant", "a is done, b waits"));
+  await sidecar.promptDelivered(SESSION);
+  await sidecar.turnEnded(SESSION);
+  assert.equal(records.reminders.length, 1);
+});
