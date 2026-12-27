@@ -6,10 +6,9 @@
 // catch returns before painting a fallback, and wireErrorBar filters the
 // AbortError at the error/unhandledrejection hooks — the errbar stays hidden.
 import { test, expect } from "@playwright/test";
-import { FIXTURE } from "../../lib/harness.js";
 
 test("navigating away mid-mount aborts the slow view silently — no errbar, next view intact", async ({ page }) => {
-  await page.goto(`${FIXTURE}#/home`);
+  await page.goto("/home");
   await expect(page.getByTestId("msg")).toHaveText("Home OK");
 
   await page.getByRole("link", { name: "Slow" }).click(); // starts a 3s mount

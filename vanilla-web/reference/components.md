@@ -46,8 +46,9 @@ this reason). The rule is only that the two must agree: if you take
 element is a root-only marker, and names the failure mode (throw vs silent).
 
 `templates.js` is the canonical helper module — copy into `lib/` verbatim;
-extend, don't fork. API: `loadTemplates`, `tpl`, `slot`, `pick`, `mount`,
-`loadCSS`, `every`, `withPending`. Interaction-safe re-rendering
+extend, don't fork. API: `loadTemplates`, `tpl`, `slot`, `pick`, `fill` (an
+optional slot: a string or Node shows it, null hides it), `retag` (one template
+root as a `<div>`, a link or a button), `mount`, `loadCSS`, `every`, `withPending`. Interaction-safe re-rendering
 (`renderRegion`, `reconcileList`, `withTransition`, `heldInside`,
 `selectionInside`, `markRegionStale`) lives in
 the sibling `render.js`; page-chrome wiring (`wireTheme`, `wireErrorBar`) lives
@@ -78,7 +79,7 @@ bundler rewrites module URLs and breaks every one of these fetches silently
 ```js
 // components/stat-card/stat-card.js
 // @ts-check
-import { loadTemplates, tpl, pick, loadCSS } from "../../lib/templates.js";
+import { loadTemplates, tpl, pick, retag, loadCSS } from "../../lib/templates.js";
 
 let ready;
 const ensure = () => (ready ??= Promise.all([
@@ -90,11 +91,14 @@ const ensure = () => (ready ??= Promise.all([
  *  @param {AbortSignal} signal — the view's mount signal */
 export async function createStatCard({ label, value, onSelect }, signal) {
   await ensure();
-  const el = /** @type {HTMLElement} */ (tpl("tpl-stat-card").firstElementChild);
+  let el = /** @type {HTMLElement} */ (tpl("tpl-stat-card").firstElementChild);
+  if (onSelect) {
+    el = retag(el, "button"); // a clickable <div> has no focus and no keyboard
+    el.addEventListener("click", onSelect, { signal });
+  }
   pick(el, "label").textContent = label;
   const valueEl = pick(el, "value");
   valueEl.textContent = value;
-  if (onSelect) el.addEventListener("click", onSelect, { signal });
   return { el, update: (/** @type {string} */ v) => { valueEl.textContent = v; } };
 }
 ```

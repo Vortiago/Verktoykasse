@@ -52,7 +52,7 @@ function buildRail() {
 /** @param {string} title */
 function syncRail(title) {
   for (const a of rail.querySelectorAll("a")) {
-    a.toggleAttribute("aria-current", a.getAttribute("href") === `#/${title}`);
+    a.ariaCurrent = a.getAttribute("href") === `#/${title}` ? "page" : null;
   }
 }
 
@@ -175,5 +175,9 @@ wireErrorBar();
 
 // ── Boot ──────────────────────────────────────────────────────────────────────
 buildRail();
+// A link in a component demo points at a view of some app, not at a page here.
+canvas.addEventListener("click", (e) => {
+  if (/** @type {Element} */ (e.target).closest("a[href]")) e.preventDefault();
+});
 window.addEventListener("hashchange", () => show(titleFromHash()));
 show(titleFromHash());

@@ -64,6 +64,6 @@ Not shipped as files — copy from a project that has one when a second app need
   `chromeless` flag toggling a `body` attribute. (Reference: NorgeRundt.)
 - **`anchorPopover(menu, trigger, signal)`** — position a native `[popover]`
   under its trigger on the `beforetoggle` event; use instead of CSS
-  `position-area` until anchor-positioning ships in Firefox/Safari.
+  `position-area` for browsers older than Firefox 147 and Safari 26.
 - **`confirm-dialog`** — a reusable native-`<dialog>` confirm (async `onConfirm`,
   inline error, `open(opts)`); the native-overlay alternative to `window.confirm`.

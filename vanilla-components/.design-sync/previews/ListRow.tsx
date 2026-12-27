@@ -5,4 +5,4 @@ export const Basic = () => <ListRow title={"Bergen"} meta={"3 races logged"} />;
 
 export const LeadingTrailing = () => <ListRow leading={"🏔"} title={"Trondheim"} meta={"5 races"} trailing={"→"} />;
 
-export const Link = () => <ListRow title={"Oslo"} meta={"12 races"} href={"#/oslo"} trailing={"→"} />;
+export const Link = () => <ListRow title={"Oslo"} meta={"12 races"} href={"./oslo"} trailing={"→"} />;

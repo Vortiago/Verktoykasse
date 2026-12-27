@@ -2,8 +2,9 @@
 // kv-row — a labeled value line; setValue() mutates in place for polled data.
 import { tpl, pick } from "../../lib/templates.js";
 import { defineComponent } from "../../lib/component.js";
+import { applyTone } from "../../lib/tone.js";
 
-/** @typedef {{ label: string, value: string | number, tone?: "ok" | "warn" | "bad" | "accent" | null }} KvRowProps */
+/** @typedef {{ label: string, value: string | number, tone?: import("../../lib/tone.js").ToneName | (string & {}) | null }} KvRowProps */
 /** @typedef {{ el: HTMLElement, setValue: (value: string | number) => void }} KvRowHandle */
 
 /** Synchronous build — requires warmKvRow() resolved. For renderRegion rebuilds.
@@ -14,7 +15,7 @@ function buildKvRow({ label, value, tone = null } = /** @type {any} */ ({})) {
   pick(el, "label").textContent = label;
   const valueEl = pick(el, "value");
   valueEl.textContent = String(value);
-  if (tone) el.classList.add(`tone-${tone}`);
+  applyTone(el, tone);
   return { el, setValue: (value) => { valueEl.textContent = String(value); } };
 }
 

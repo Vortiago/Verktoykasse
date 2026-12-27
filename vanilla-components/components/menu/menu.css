@@ -1,11 +1,12 @@
 @layer vanilla-components {
 /* menu — a popover action list on the top layer, tethered to its trigger with
    CSS Anchor Positioning (the browser places it and edge-flips — no coordinate
-   math). popover="auto" gives light-dismiss + Esc for free. Chromium 125+. */
+   math). popover="auto" gives light-dismiss + Esc for free. */
 @scope (.menu) {
   :scope {
     margin: 0;
     inset: auto; /* undo UA popover centering; anchor positioning drives it */
+    position-anchor: auto; /* the invoker. Chrome 144 to 150 default to none */
     position-area: bottom span-right; /* below the trigger, growing toward the end */
     position-try-fallbacks: flip-block, flip-inline;
     margin-block: 4px;

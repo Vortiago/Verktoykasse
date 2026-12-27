@@ -3,16 +3,9 @@
 // (showModal → top layer, focus-trapped, Esc-closable) and close().
 // Dismissal is declarative, no JS listeners: the ✕ uses the Invoker Commands API
 // (command="request-close" + commandfor=el.id) and closeOnBackdrop → native
-// closedby="any". Chrome/Edge only — command ≥135, request-close ≥139, closedby ≥134.
-import { tpl, pick } from "../../lib/templates.js";
+// closedby="any". Support per browser: vanilla-web/reference/compat.md.
+import { tpl, pick, fill } from "../../lib/templates.js";
 import { defineComponent } from "../../lib/component.js";
-
-/** @param {HTMLElement} host @param {string | Node | null | undefined} content */
-function fill(host, content) {
-  if (content == null) return;
-  if (typeof content === "string") host.textContent = content;
-  else host.replaceChildren(content); // static-render
-}
 
 let seq = 0; // unique id per instance, so the ✕ (and consumer buttons) can target it via commandfor
 
@@ -43,12 +36,9 @@ function buildDialog({ title = null, body = null, actions = null, scroll = false
   setTitle(title);
 
   const bodyEl = pick(el, "body");
-  fill(bodyEl, body);
+  if (body != null) fill(bodyEl, body); // an empty body stays visible for the caller to fill
   const actionsEl = pick(el, "actions");
-  if (actions != null) {
-    actionsEl.hidden = false;
-    actionsEl.append(actions);
-  }
+  fill(actionsEl, actions);
 
   return {
     el,

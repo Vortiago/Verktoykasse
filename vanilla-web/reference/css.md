@@ -77,7 +77,7 @@ Read this when writing `shell.css` or any view/component stylesheet.
   crossfades on its own; matched elements with a shared `view-transition-name`
   morph across the load. Style it with the same `::view-transition-*`
   pseudo-elements, and the `prefers-reduced-motion` reset above already covers it.
-  Chrome/Edge ≥126. Caveat: the canonical `shell.js` is an SPA — hash routing
+  Chrome/Edge ≥126. Caveat: the canonical `shell.js` is an SPA — it
   swaps views in the *same* document — so this at-rule never fires there; it's for
   a tool that navigates between real documents. In-page swap → `withTransition()`;
   genuine page-to-page load → this at-rule.

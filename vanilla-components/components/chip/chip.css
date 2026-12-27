@@ -24,17 +24,9 @@
     flex: none;
   }
 
-  /* The `tone-<name>` → `--tone` mapping lives once in tones.css; this rule just
-     derives the chip look from `--tone`. tone-custom's --tone is set inline. The
-     `var(--tone, var(--text-dim))` fallback degrades a named-tone chip to neutral
-     (rather than colourless) if tones.css isn't linked — matching status-dot /
-     alert / segmented-control. */
-  :scope.tone-ok,
-  :scope.tone-warn,
-  :scope.tone-bad,
-  :scope.tone-info,
-  :scope.tone-accent,
-  :scope.tone-custom {
+  /* Any tone, so a name added to tones.css needs no edit here. The fallback keeps
+     a toned chip neutral, not colourless, where tones.css is not linked. */
+  :scope[class*="tone-"] {
     color: var(--tone, var(--text-dim));
     background: color-mix(in srgb, var(--tone, var(--text-dim)) 12%, transparent);
     border-color: color-mix(in srgb, var(--tone, var(--text-dim)) 32%, transparent);

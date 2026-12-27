@@ -10,7 +10,6 @@
 // shared webServer process; reset it in beforeEach so this spec owns its own
 // budget instead of racing other specs' errors for it.
 import { test, expect } from "@playwright/test";
-import { FIXTURE } from "../../lib/harness.js";
 
 const clientErrorCount = async (request) => (await (await request.get("/api/test/client-error-count")).json()).count;
 
@@ -21,7 +20,7 @@ test.beforeEach(async ({ request }) => {
 test("a throwing view relays to the server log and the errbar still renders", async ({ page, request }) => {
   const before = await clientErrorCount(request);
 
-  await page.goto(`${FIXTURE}#/broken`);
+  await page.goto("/broken");
   await expect(page.getByTestId("viewError")).toBeVisible(); // containment (#53) still renders
   await expect(page.locator("#errbar")).toBeVisible(); // errbar behaviour is unchanged, not replaced
 

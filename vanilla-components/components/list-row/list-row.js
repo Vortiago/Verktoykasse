@@ -1,16 +1,8 @@
 // @ts-check
 // list-row — a leading · title+meta · trailing row. Becomes an <a> when `href`
 // is set (real link semantics), a <button> when `onSelect` is set, else a <div>.
-import { tpl, pick } from "../../lib/templates.js";
+import { tpl, pick, fill, retag } from "../../lib/templates.js";
 import { defineComponent } from "../../lib/component.js";
-
-/** @param {HTMLElement} host @param {string | Node | null} content */
-function fill(host, content) {
-  if (content == null) return;
-  if (typeof content === "string") host.textContent = content;
-  else host.replaceChildren(content); // static-render
-  host.hidden = false;
-}
 
 /**
  * @param {{ title: string, meta?: string | null,
@@ -21,28 +13,20 @@ function fill(host, content) {
  * @returns {{ el: HTMLElement, setTitle: (title: string) => void, setMeta: (meta: string | null) => void }}
  */
 function buildListRow({ title, meta = null, leading = null, trailing = null, href = null, onSelect } = /** @type {any} */ ({}), signal) {
-  const base = /** @type {HTMLElement} */ (tpl("tpl-list-row").firstElementChild);
-  // Swap the <div> root for an <a>/<button>, keeping the slot children.
   /** @type {HTMLElement} */
-  let el = base;
+  let el = /** @type {HTMLElement} */ (tpl("tpl-list-row").firstElementChild);
   if (href != null) {
-    const a = document.createElement("a");
-    a.className = base.className;
-    a.append(...base.childNodes);
-    a.href = href;
-    el = a;
+    const link = retag(el, "a");
+    link.href = href;
+    el = link;
   } else if (onSelect) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = base.className;
-    b.append(...base.childNodes);
-    el = b;
+    el = retag(el, "button");
   }
 
   const titleEl = pick(el, "title");
   titleEl.textContent = title;
   const metaEl = pick(el, "meta");
-  if (meta != null) { metaEl.hidden = false; metaEl.textContent = meta; }
+  fill(metaEl, meta);
   fill(pick(el, "leading"), leading);
   fill(pick(el, "trailing"), trailing);
 
@@ -53,7 +37,7 @@ function buildListRow({ title, meta = null, leading = null, trailing = null, hre
   return {
     el,
     setTitle: (t) => { titleEl.textContent = t; },
-    setMeta: (m) => { metaEl.hidden = m == null; metaEl.textContent = m ?? ""; },
+    setMeta: (m) => fill(metaEl, m),
   };
 }
 

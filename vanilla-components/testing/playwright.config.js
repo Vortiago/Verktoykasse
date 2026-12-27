@@ -3,9 +3,11 @@
 // catalogue (preview.html, served by ../serve.mjs) as a real mount/unmount loop.
 //
 // `testIdAttribute: "data-slot"` matches the markers components bind through.
-// Chromium launches with --js-flags=--expose-gc + --enable-precise-memory-info
-// so the CDP HeapProfiler.collectGarbage GC has a window.gc backstop (see
-// lib/mem.js). serve.mjs is one dir up and defaults to 8080, so it runs from `..`
+// One project per engine: `npm test` runs all three, and
+// `npm test -- --project=chromium` runs one. Chromium launches with
+// --js-flags=--expose-gc + --enable-precise-memory-info so the CDP
+// HeapProfiler.collectGarbage GC has a window.gc backstop (see lib/mem.js).
+// Firefox and WebKit have no CDP, so they ignore the memory specs. serve.mjs is one dir up and defaults to 8080, so it runs from `..`
 // with PORT pinned. Uses 8001 so it can run alongside the vanilla-web suite.
 import { defineConfig, devices } from "@playwright/test";
 
@@ -23,13 +25,15 @@ const baseURL = `http://localhost:${PORT}`;
 // the worker process") — but Playwright forks workers with the PARENT's env
 // inherited, so an env var survives the fork where argv doesn't.
 //   PW_VISUAL=1 npx playwright test --project=visual
-// `chromium` additionally `testIgnore`s the file as a second, belt-and-suspenders
-// guard (invisible to `--project=chromium` too, and to a future project added
-// without thinking about this one).
+// The engine projects additionally `testIgnore` the file as a second,
+// belt-and-suspenders guard (invisible to `--project=chromium` too).
 const wantsVisual = process.env.PW_VISUAL === "1";
+const chromiumLaunch = { args: ["--js-flags=--expose-gc", "--enable-precise-memory-info"] };
 
 const projects = [
-  { name: "chromium", use: { ...devices["Desktop Chrome"] }, testIgnore: /visual\.spec\.js/ },
+  { name: "chromium", use: { ...devices["Desktop Chrome"], launchOptions: chromiumLaunch }, testIgnore: /visual\.spec\.js/ },
+  { name: "firefox", use: { ...devices["Desktop Firefox"] }, testIgnore: /(visual|memory-.*)\.spec\.js/ },
+  { name: "webkit", use: { ...devices["Desktop Safari"] }, testIgnore: /(visual|memory-.*)\.spec\.js/ },
 ];
 if (wantsVisual) {
   projects.push({
@@ -37,6 +41,7 @@ if (wantsVisual) {
     testMatch: /visual\.spec\.js/,
     use: {
       ...devices["Desktop Chrome"],
+      launchOptions: chromiumLaunch,
       // Static baselines: no animation-driven noise, no OS-preference drift.
       reducedMotion: "reduce",
       colorScheme: "light", // the spec itself emulates both themes per card
@@ -65,7 +70,6 @@ export default defineConfig({
     testIdAttribute: "data-slot",
     baseURL,
     trace: "on-first-retry",
-    launchOptions: { args: ["--js-flags=--expose-gc", "--enable-precise-memory-info"] },
   },
   // Boot the skill's own serve.mjs (one dir up), serving the committed
   // previews/registry.js. PREVIEW=off so a test run never rewrites that tracked

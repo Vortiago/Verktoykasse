@@ -22,7 +22,7 @@ function installShellGlobals(t) {
   const beacons = [];
   patchGlobal(t, "window", win);
   patchGlobal(t, "document", { getElementById: () => errbar });
-  patchGlobal(t, "location", { hash: "#/x" });
+  patchGlobal(t, "location", { pathname: "/x", hash: "#y" });
   patchGlobal(t, "navigator", {
     sendBeacon: (url, body) => { beacons.push({ url, body }); return true; },
     userAgent: "test-agent",
@@ -68,7 +68,7 @@ test("wireErrorBar: a REAL error still paints the errbar and beacons /api/client
   const payload = JSON.parse(beacons[0].body);
   assert.equal(payload.msg, "boom");
   assert.equal(payload.src, "error");
-  assert.equal(payload.url, "#/x");
+  assert.equal(payload.url, "/x#y");
   assert.equal(payload.ua, "test-agent");
 });
 

@@ -44,18 +44,15 @@
     color: var(--text-dim);
   }
 
-  /* tone colors the number; one custom prop drives it */
-  :scope.tone-ok     { --tone: var(--ok); }
-  :scope.tone-warn   { --tone: var(--warn); }
-  :scope.tone-bad    { --tone: var(--bad); }
-  :scope.tone-accent { --tone: var(--accent); }
-
-  /* clickable cards (onSelect) get affordance */
-  :scope.is-clickable {
+  /* onSelect renders the card as a <button>: undo the UA text styles and sizing */
+  button:scope {
+    width: 100%;
+    font: inherit;
+    text-align: start;
     cursor: pointer;
     transition: border-color 80ms ease, background 80ms ease;
   }
-  :scope.is-clickable:hover {
+  button:scope:hover {
     border-color: var(--text-dim);
     background: var(--bg-elev-2);
   }

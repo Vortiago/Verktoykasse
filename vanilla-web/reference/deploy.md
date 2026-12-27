@@ -67,24 +67,32 @@ never got around to response caching" and "we decided not to, and here's the
 one-line move when an app actually needs it" — which is what stops a future
 session from quietly bolting on a cache library.
 
-## 4. Deep links and the static host: hash routing needs no rewrite
+## 4. Deep links: the host answers a view path with `index.html`
 
-`shell.js` routes on `location.hash` (`#/<view-id>`), so the path the browser
-sends to the server is always `/`. Every deep link is therefore a request for a
-file that exists, and any static host serves it with no configuration:
-`serve.mjs`, a plain nginx root, a GitHub Pages site. Bookmark, share, reload
-and the back button all work with nothing on the server side. This is a property
-of the routing scheme rather than of `serve.mjs`, and it is one of the reasons
-the shell routes on the hash.
+`shell.js` routes on the URL path (`/<view-id>`), so a bookmark, a shared link or
+a reload asks the server for a path with no file behind it. The host needs one
+rule: **a path with no file and no extension gets `index.html`**. A missing path
+with an extension stays a 404, or a broken import would get a page of HTML.
+`/api/*` never gets the page.
 
-An app that routes on `location.pathname` instead gives that up. Every deep link
-becomes a request for a path with no file behind it, so the host has to rewrite
-an unknown, extension-less path to `index.html`, keep a request that carries a
-file extension as a 404, and never rewrite `/api/*`. `index.html` then has to
-reference its assets with root-absolute URLs (`/shell.js`, not `./shell.js`), or
-a nested path like `/runs/42` resolves them under `/runs/`. GitHub Pages offers
-no rewrite mechanism at all. `serve.mjs` has no catch-all today, and needs none
-for the hash-routed shell. See #51, which weighs path routing against this cost.
+| Host | The rule |
+|---|---|
+| `serve.mjs` | Built in |
+| nginx | `location / { try_files $uri /index.html; }`<br>`location ~ \.\w+$ { try_files $uri =404; }`<br>Write a proxied API as `location ^~ /api/`, or the second rule takes `/api/x.json` |
+| GitHub Pages | No rewrite. Deploy a copy of `index.html` as `404.html`. The app opens, but the response keeps status 404 |
+| A host with no rewrite and no custom 404 page | Only `/` works as an entry point. A link inside the app still swaps views |
+
+**The mount point is `<base href="/">` in `index.html`.** It goes before the first
+relative URL in `<head>`. For an app under a sub-path, change it to that path
+with a slash at the end (`<base href="/tool/">`) and let the proxy strip the prefix. Nothing else changes, because
+assets and view links are relative (`./shell.js`, `./runs`).
+
+`<base>` also applies to a link that is only a fragment: `href="#log"` goes to
+`/#log` and leaves the view. Write the view into it: `href="./runs#log"`.
+
+A browser without the Navigation API loads a page for each view link. The rule
+above answers it, so the app still works. An old `/#/<id>` bookmark opens its view.
+See `docs/adr/0008` for the decision.
 
 ## Node floor
 

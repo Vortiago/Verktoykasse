@@ -11,6 +11,14 @@
 // that warms from a pre-inlined template instead of fetching — same contract.
 import { loadTemplates, loadCSS } from "./templates.js";
 
+/** Settles once the sheet has loaded. A component appended before that paints
+ * unstyled for a frame. A missing sheet settles too: unstyled beats absent.
+ * @param {HTMLLinkElement} link @returns {Promise<void>} */
+const sheetLoaded = (link) => new Promise((resolve) => {
+  link.addEventListener("load", () => resolve(), { once: true });
+  link.addEventListener("error", () => resolve(), { once: true });
+});
+
 /**
  * @template {any[]} A
  * @template R
@@ -27,7 +35,7 @@ export function defineComponent(moduleUrl, name, build, composes = []) {
   let ready;
   const warm = () => (ready ??= Promise.all([
     loadTemplates(new URL(`./${name}.html`, moduleUrl).href),
-    loadCSS(moduleUrl, `./${name}.css`),
+    sheetLoaded(loadCSS(moduleUrl, `./${name}.css`)),
     ...composes.map((w) => w()),
   ]));
   return {

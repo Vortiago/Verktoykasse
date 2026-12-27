@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// canonical source: vanilla-web/tools/check.mjs@bd231d2 sha256:7a8e1af5acf1a10755894984d447b9efab88ce4b7f873ac05bdfb18d959692c2 - vendored copy, do not edit here
+// canonical source: vanilla-web/tools/check.mjs@f9f5004 sha256:226a65cdbecb95a1d0549dcd190bb89869d54ac764a018d83e9deecd40ba3c56 - vendored copy, do not edit here
 // @ts-check
 // check — THE gate command, run from any skill or app dir carrying tools/:
 //
@@ -60,7 +60,7 @@ const tsc = (() => {
     return { cmd: process.execPath, args: [join(dirname(lib), "..", "bin", "tsc")] };
   } catch {
     const via = cliFor("npx");
-    return { cmd: via.cmd, args: [...via.args, "--yes", "--package", "typescript@5", "tsc"] };
+    return { cmd: via.cmd, args: [...via.args, "--yes", "--package", "typescript@6", "tsc"] };
   }
 })();
 halves.push({ name: "tsc --noEmit", cmd: tsc.cmd, args: [...tsc.args, "--noEmit", "-p", ROOT] });

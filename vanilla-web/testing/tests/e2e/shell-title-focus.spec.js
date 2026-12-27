@@ -1,10 +1,9 @@
 // #60 — shell.js: a real view switch updates document.title and moves focus
 // to the stage (the SPA route-change a11y gap: an MPA gives both for free).
 import { test, expect } from "@playwright/test";
-import { FIXTURE } from "../../lib/harness.js";
 
-test("hashchange to a real switch updates document.title and focuses the stage", async ({ page }) => {
-  await page.goto(`${FIXTURE}#/home`);
+test("a navigation to another view updates document.title and focuses the stage", async ({ page }) => {
+  await page.goto("/home");
   await expect(page.getByTestId("msg")).toHaveText("Home OK");
   const bootTitle = await page.title();
 
@@ -13,6 +12,9 @@ test("hashchange to a real switch updates document.title and focuses the stage",
 
   await expect.poll(() => page.title()).toContain("Slow");
   expect(await page.title()).not.toBe(bootTitle);
+
+  // toHaveAttribute, not a presence check: a screen reader reads aria-current="" as false.
+  await expect(page.getByRole("link", { name: "Slow" })).toHaveAttribute("aria-current", "page");
 
   const stageFocused = await page.evaluate(() => document.activeElement === document.getElementById("stage"));
   expect(stageFocused).toBe(true);

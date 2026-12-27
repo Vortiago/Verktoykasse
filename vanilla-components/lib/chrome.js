@@ -1,4 +1,4 @@
-// canonical source: vanilla-web/chrome.js@2e2ba06 sha256:2fdb4681991a426f1cf6f65a185f7d1c88ada24c550323692f288dfd59743238 - vendored copy, do not edit here
+// canonical source: vanilla-web/chrome.js@2483c51 sha256:b2639575ca0d9f819acbcc487506a784821b6922fc5301e8e537899cd533f7ad - vendored copy, do not edit here
 // @ts-check
 // Canonical page-chrome wiring for the vanilla-web conventions (see vanilla-web/SKILL.md).
 // Copy into <app>/web/lib/chrome.js; extend, don't fork. Identity: the two
@@ -52,7 +52,7 @@ export function wireErrorBar() {
   const relay = (msg, src) => navigator.sendBeacon?.("/api/client-errors", JSON.stringify({
     msg: String(msg).slice(0, 2000),
     src,
-    url: location.hash,
+    url: location.pathname + location.hash,
     ua: navigator.userAgent,
   }));
   /** @param {unknown} msg @param {string} src */

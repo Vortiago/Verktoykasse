@@ -1,7 +1,6 @@
 @layer vanilla-components {
-/* checklist-row - a done/undone item: a leading box marker ([x] / [ ]) plus text.
-   When done, the text is struck through and dimmed. The marker glyph is set in JS;
-   the strikethrough/dim is driven off the [data-done] attribute. All via tokens. */
+/* checklist-row: a done or undone item. A native checkbox drawn as [x] or [ ], then
+   the text, struck through and dimmed when done. All via tokens. */
 @scope (.checklist-row) {
   :scope {
     display: flex;
@@ -11,16 +10,20 @@
   }
 
   .checklist-row-box {
+    appearance: none;
+    margin: 0;
     font-family: var(--mono);
     font-size: 13px;
     color: var(--text-dim);
     flex: none;
     white-space: pre;
   }
+  .checklist-row-box::before { content: "[ ]" / ""; } /* the state is the checkbox's, so the glyph is silent */
+  .checklist-row-box:checked::before { content: "[x]" / ""; }
 
   .checklist-row-text { font-size: 13px; }
 
-  :scope[data-done="true"] .checklist-row-text {
+  .checklist-row-box:checked + .checklist-row-text {
     text-decoration: line-through;
     color: var(--text-dim);
   }

@@ -1,15 +1,13 @@
 // @ts-check
 // Tooltip — a hover/focus card tethered to a trigger element. The tip rides the
 // top layer as a "hint" popover (falling back to "manual" where unsupported);
-// CSS Anchor Positioning (position-anchor + position-area + position-try-fallbacks,
-// in tooltip.css) does the placement and the edge-flip. No manual coordinate math.
+// CSS Anchor Positioning (tooltip.css) does the placement and the edge-flip, against
+// the implicit anchor that showPopover({ source }) sets. No coordinate math, no names.
 // Shows on the trigger's hover/focus — hand-wired listeners, not yet Interest
 // Invokers (`interestfor`): that would delete these triggers declaratively too,
 // but it's still experimental (watch, don't adopt yet).
 import { tpl } from "../../lib/templates.js";
 import { defineComponent } from "../../lib/component.js";
-
-let seq = 0; // unique anchor-name per instance
 
 /**
  * @param {HTMLElement} trigger - the tip anchors to this element and shows on its hover/focus.
@@ -19,11 +17,8 @@ let seq = 0; // unique anchor-name per instance
  */
 function buildTooltip(trigger, { content = null, className = "" } = {}, signal) {
   const el = /** @type {HTMLElement} */ (tpl("tpl-tooltip").firstElementChild);
-  // "hint" gets correct top-layer stacking against an open `auto` popover (e.g. a
-  // menu) without light-dismissing it — plain "manual" already avoids closing
-  // others, but hint is the mode built for tooltips specifically. The `popover`
-  // IDL is limited-to-known-values: an unsupported value doesn't stick, so
-  // reading it back is the feature-detect. Chromium 133+.
+  // "hint" stacks over an open `auto` popover (a menu) without closing it. An
+  // unsupported value does not stick, so reading it back is the feature-detect.
   el.popover = "hint";
   if (el.popover !== "hint") el.popover = "manual";
   if (className) el.className = (el.className + " " + className).trim();
@@ -36,22 +31,28 @@ function buildTooltip(trigger, { content = null, className = "" } = {}, signal) 
   };
   setContent(content);
 
-  // tether: a unique anchor-name on the trigger, referenced by the tip
-  const name = `--tip-${++seq}`;
-  trigger.style.setProperty("anchor-name", name);
-  el.style.setProperty("position-anchor", name);
   document.body.appendChild(el);
+  // Element reflection, so the tip needs no id and the trigger keeps its own descriptions.
+  trigger.ariaDescribedByElements = [...(trigger.ariaDescribedByElements ?? []), el];
 
-  const show = () => { if (!el.matches(":popover-open")) el.showPopover(); };
+  // `source` makes the trigger the implicit anchor. A named anchor would sit on the
+  // trigger's style, where a menu on the same trigger overwrites it.
+  const popover = /** @type {{ showPopover(options: { source: HTMLElement }): void }} */ (el);
+  const show = () => { if (!el.matches(":popover-open")) popover.showPopover({ source: trigger }); };
   const hide = () => { if (el.matches(":popover-open")) el.hidePopover(); };
+  // A closing menu hands focus back to its trigger mid-close, when showing another
+  // popover throws, so this waits a task. :focus-visible leaves out the mouse.
+  const showOnceFocusSettles = () => setTimeout(() => {
+    if (el.isConnected && trigger.matches(":focus-visible")) show();
+  });
   trigger.addEventListener("pointerenter", show, { signal });
-  trigger.addEventListener("focus", show, { signal });
+  trigger.addEventListener("focus", showOnceFocusSettles, { signal });
   trigger.addEventListener("pointerleave", hide, { signal });
   trigger.addEventListener("blur", hide, { signal });
 
   const dispose = () => {
     el.remove(); // disconnecting force-hides an open popover, per spec
-    trigger.style.removeProperty("anchor-name");
+    trigger.ariaDescribedByElements = (trigger.ariaDescribedByElements ?? []).filter((d) => d !== el);
   };
   signal?.addEventListener("abort", dispose, { once: true });
 

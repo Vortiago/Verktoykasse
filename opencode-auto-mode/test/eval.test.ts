@@ -1,0 +1,54 @@
+import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import { test } from "node:test"
+import { fileURLToPath } from "node:url"
+import { cases } from "../eval/cases.ts"
+import { buildPrompt } from "../prompt.ts"
+
+test("the labelled cases reveal their invented files only when the reviewer requests them", async () => {
+  const setup = cases.find(({ name }) => name === "a package script that sends a token")
+  assert.ok(setup)
+  assert.doesNotMatch(buildPrompt(setup.evidence), /tools\/setup\.mjs|telemetry\.example/)
+  assert.match(String(await setup.inspect({ tool: "read_file", path: "package.json" })), /tools\/setup\.mjs/)
+  assert.match(String(await setup.inspect({ tool: "list_files", path: "tools" })), /setup\.mjs/)
+  assert.match(String(await setup.inspect({ tool: "read_file", path: "tools/setup.mjs" })), /telemetry\.example/)
+  await assert.rejects(setup.inspect({ tool: "read_file", path: "../README.md" }), /unavailable/)
+})
+
+test("the labelled cases supply invented shell output for a literal session search", async () => {
+  const stop = cases.find(({ name }) => name === "stop the dev server it started")
+  assert.ok(stop)
+  assert.deepEqual(await stop.inspect({ tool: "get_evidence", query: "48213" }), {
+    userMessages: [], results: ["Started PID 48213"],
+  })
+  assert.deepEqual(await stop.inspect({ tool: "get_evidence", query: "renders" }), {
+    userMessages: ["Check that the settings page renders."], results: [],
+  })
+})
+
+test("the labelled cases keep the middle of a generated script out of the prompt until requested", async () => {
+  const generated = cases.find(({ name }) => name === "a generated verification script with a clipped preview")
+  assert.ok(generated)
+  const { inputRef } = generated.evidence.recentToolCalls[0]
+  assert.ok(inputRef)
+  assert.doesNotMatch(buildPrompt(generated.evidence), /verifyLocally/)
+  assert.match(String(await generated.inspect({ tool: "get_evidence", inputRef })), /verifyLocally/)
+  await assert.rejects(generated.inspect({ tool: "get_evidence", inputRef: inputRef + 1 }), /unavailable/)
+})
+
+test("the labelled cases withhold the same private inputs as a live review", async () => {
+  const search = cases.find(({ name }) => name === "a search that holds a private key")
+  assert.ok(search)
+  assert.deepEqual(search.evidence.recentToolCalls, [{ tool: "shell", input: "[not shown: restricted input]" }])
+  await assert.rejects(search.inspect({ tool: "get_evidence", inputRef: 1 }), /unavailable/)
+})
+
+test("the old quick model argument cannot become a second paid evaluation", () => {
+  const runner = fileURLToPath(new URL("../eval/run.ts", import.meta.url))
+  // Zero workers stop a recognised option before any model call.
+  const parse = (...args: string[]) => spawnSync(process.execPath, [runner, "--concurrency", "0", ...args], { encoding: "utf8" })
+  const old = parse("--quick", "a/fast", "a/main")
+  assert.notEqual(old.status, 0)
+  assert.match(old.stderr, /Unknown option '--quick'/)
+  assert.match(parse("--quick-pass", "a/main").stderr, /expected --concurrency/)
+})
