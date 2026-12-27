@@ -3,7 +3,7 @@ import { Rpc } from "@opencode/plugin/rpc"
 export interface WireTask {
   id: string
   subject: string
-  status: string
+  status: import("../../jobs/tasklist/tasks.js").Status
   source: string
 }
 
