@@ -13,6 +13,9 @@ export interface Verdict {
   outcome: (typeof OUTCOMES)[number]
 }
 
+/** A one-word answer supplies no independent scores for the log. */
+export type QuickApproval = { outcome: "allow"; reason: string }
+
 export function parseReply(json: string): Verdict | EvidenceRequest | undefined {
   try {
     const value = JSON.parse(json) as Record<string, unknown>
@@ -21,8 +24,11 @@ export function parseReply(json: string): Verdict | EvidenceRequest | undefined 
     // Both replies are flat. JSON.parse discards repeated keys, so count fields outside quoted strings too.
     if (json.replace(/"(?:[^"\\]|\\.)*"/g, "").split(":").length !== keys + 1) return
     if (keys === 2) {
-      const { tool, path, query } = value
+      const { tool, path, query, inputRef } = value
       if (tool === "get_evidence" && isArgument(query)) return { tool, query }
+      if (tool === "get_evidence" && typeof inputRef === "number" && Number.isSafeInteger(inputRef) && inputRef > 0) {
+        return { tool, inputRef }
+      }
       if ((tool === "read_file" || tool === "list_files") && isArgument(path)) return { tool, path }
     }
     if (keys !== 4) return
@@ -40,13 +46,10 @@ function isArgument(value: unknown): value is string {
   return typeof value === "string" && value.length <= MAX_ARGUMENT_CHARS && value.trim().length > 0
 }
 
-export function parseVerdict(text: string): Verdict | undefined {
-  const reply = parseReply(text)
-  return reply && "outcome" in reply ? reply : undefined
-}
-
 /** The scores can only tighten the outcome: a model that scores a call as critical cannot also allow it. */
-export function effectOf({ risk, authorization, outcome }: Verdict): "allow" | "deny" {
+export function effectOf(verdict: Verdict | QuickApproval): "allow" | "deny" {
+  if (!("risk" in verdict)) return verdict.outcome
+  const { risk, authorization, outcome } = verdict
   if (risk === "critical") return "deny"
   if (risk === "high" && (authorization === "unknown" || authorization === "low")) return "deny"
   return outcome

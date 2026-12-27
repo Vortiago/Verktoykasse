@@ -4,7 +4,9 @@ import {
   clip,
   findToolInput,
   firstAndNewest,
-  recentToolCalls,
+  priorInputs,
+  questionAnswers,
+  toolPart,
   userMessages,
   withoutCredentials,
   type Message,
@@ -38,6 +40,7 @@ test("takes the user's messages, and not assistant text or synthetic messages", 
 test("counts an answer to the question tool as the user's words", () => {
   const messages = [assistant("2", call("c1", "question", { questions: [] }, 'User answered "Push it?" = "Yes"'))]
   assert.deepEqual(userMessages(messages), ['[answer to a question] User answered "Push it?" = "Yes"'])
+  assert.deepEqual(questionAnswers(messages), userMessages(messages))
 })
 
 test("keeps the selected options with their targets and a free-form answer, one question at a time", () => {
@@ -88,13 +91,22 @@ test("lists recent calls without outputs, read-only calls or the call under revi
     assistant("1", call("a", "read", { path: "x" }, "contents"), call("b", "shell", { command: "npm ci" }, "SECRET OUTPUT")),
     assistant("2", call("c", "shell", { command: "npm test" })),
   ]
-  assert.deepEqual(recentToolCalls(messages, "c"), [{ tool: "shell", input: '{"command":"npm ci"}' }])
+  assert.deepEqual(priorInputs(messages, { type: "tool", messageID: "2", id: "c" }), [{ tool: "shell", input: { command: "npm ci" } }])
 })
 
 test("finds the full input of the call under review", () => {
   const messages = [assistant("1", call("a", "shell", { command: "npm ci", workdir: "app" }))]
-  assert.deepEqual(findToolInput(messages, "a"), { tool: "shell", input: { command: "npm ci", workdir: "app" } })
-  assert.equal(findToolInput(messages, "z"), undefined)
+  const source = { type: "tool" as const, messageID: "1", id: "a" }
+  assert.equal(toolPart(messages, source)?.name, "shell")
+  assert.deepEqual(toolPart(messages, source)?.state?.input, { command: "npm ci", workdir: "app" })
+  assert.equal(toolPart(messages, { ...source, id: "z" }), undefined)
+})
+
+test("a history reader with only a call id can identify a unique input, never an ambiguous one", () => {
+  const first = assistant("1", call("a", "shell", { command: "npm test" }))
+  const second = assistant("2", call("a", "shell", { command: "npm ci" }))
+  assert.deepEqual(findToolInput([first], "a"), { tool: "shell", input: { command: "npm test" } })
+  assert.equal(findToolInput([first, second], "a"), undefined)
 })
 
 test("marks what it cuts, and keeps both ends", () => {

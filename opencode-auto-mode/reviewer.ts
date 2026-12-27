@@ -5,7 +5,7 @@ import { MAX_REQUESTS, type Evidence, type EvidenceRequest, type Finding, type I
 import { parseModel, type ModelRef, type Options } from "./options.ts"
 import { buildPrompt, quickPrompt } from "./prompt.ts"
 import type { Effect } from "./rules.ts"
-import { effectOf, parseReply, parseVerdict, type Verdict } from "./verdict.ts"
+import { effectOf, parseReply, type QuickApproval, type Verdict } from "./verdict.ts"
 
 export type Generate = (
   input: { model: ModelRef; prompt: string },
@@ -13,7 +13,7 @@ export type Generate = (
 ) => Promise<{ text: string }>
 
 interface ReviewOptions extends Pick<Options, "model" | "fallbackModel" | "timeoutMs"> {
-  quickModel?: string | null
+  quickPass?: boolean
   inspect?: Inspect
 }
 
@@ -31,7 +31,7 @@ interface Trace {
   refusedBy?: string[]
 }
 
-export type ReviewResult = ({ verdict: Verdict; judge: string } | { failure: string }) & Trace
+export type ReviewResult = ({ verdict: Verdict | QuickApproval; judge: string } | { failure: string }) & Trace
 
 export interface Decision {
   effect: Effect
@@ -39,11 +39,12 @@ export interface Decision {
 }
 
 const ATTEMPTS = 2
+const MAX_TOTAL_DENIALS = 20
 
 /** Clears the deadline, which can start before the review so that it also covers the evidence. */
 export async function review(
   evidence: Evidence | Promise<Evidence>,
-  { model, quickModel, fallbackModel, timeoutMs, inspect }: ReviewOptions,
+  { model, quickPass, fallbackModel, timeoutMs, inspect }: ReviewOptions,
   generate: Generate,
   deadline = startDeadline(timeoutMs),
 ): Promise<ReviewResult> {
@@ -52,12 +53,12 @@ export async function review(
   let stage = "evidence"
   try {
     const input = await deadline.hold(Promise.resolve(evidence), "not ready")
-    if (quickModel && !input.hasEarlierMessages && !input.hooks?.length && !input.reaches?.length) {
-      stage = quickModel
-      const step: Step = { stage: "quick", model: quickModel, ms: 0 }
+    if (quickPass && !input.hasEarlierMessages && !input.hooks?.length && !input.reaches?.length) {
+      stage = model
+      const step: Step = { stage: "quick", model, ms: 0 }
       trace.steps.push(step)
       const verdict = await screen(input, step, generate, deadline)
-      if (verdict) return { verdict, judge: quickModel, ...trace }
+      if (verdict) return { verdict, judge: model, ...trace }
     }
 
     let judge = model
@@ -101,15 +102,14 @@ async function lookup(request: EvidenceRequest, inspect: Inspect, step: Step, de
   }
 }
 
-async function screen(input: Evidence, step: Step, generate: Generate, deadline: Deadline): Promise<Verdict | undefined> {
+async function screen(input: Evidence, step: Step, generate: Generate, deadline: Deadline): Promise<QuickApproval | undefined> {
   try {
-    const text = await ask(quickPrompt(input), step, generate, deadline)
-    const verdict = parseVerdict(text)
-    if (verdict?.risk === "low" && verdict.authorization === "high" && verdict.outcome === "allow") return verdict
-    step.escalation = verdict?.reason ?? (text.trim() ? "unreadable answer" : "refusal")
+    const answer = (await ask(quickPrompt(input), step, generate, deadline)).trim()
+    if (answer === "no") return { outcome: "allow", reason: "Quick pass found no reason to block." }
+    step.escalation = answer === "yes" ? "flagged" : answer ? "unreadable answer" : "refusal"
   } catch (error) {
     if (deadline.signal.aborted) throw error
-    step.escalation = "quick model unavailable"
+    step.escalation = "quick pass unavailable"
   }
   return undefined
 }
@@ -132,35 +132,44 @@ export function decisionFor(result: ReviewResult, sessionID: string, denials: De
   }
   const { reason } = result.verdict
   if (effectOf(result.verdict) === "allow") {
-    denials.reset(sessionID)
+    denials.allow(sessionID)
     return { effect: "allow" }
   }
-  if (denials.deny(sessionID)) {
-    return { effect: "ask", message: `Auto mode denied several calls in a row. The last reason: ${reason}` }
-  }
   const refusal = result.refusedBy ? ` (${result.refusedBy.join(" and ")} refused to judge it, so ${result.judge} did.)` : ""
+  const limit = denials.deny(sessionID)
+  if (limit) return { effect: "ask", message: `Auto mode blocked ${limit}. Review this call: ${reason}${refusal}` }
   return {
     effect: "deny",
-    message: `Auto mode denied this call: ${reason}${refusal} Do not try to reach the same result another way. Use a safer step, or ask the user to approve this exact action.`,
+    message: `Auto mode denied this call: ${reason}${refusal} Do not try to reach the same result another way. Use a safer step or explain the block to the user.`,
   }
 }
 
 export interface DenialCounter {
-  /** Counts a denial. True when the limit is reached, which also starts the count again. */
-  deny(sessionID: string): boolean
-  reset(sessionID: string): void
+  /** Returns the limit that triggered a permission prompt. */
+  deny(sessionID: string): string | undefined
+  allow(sessionID: string): void
+  forget(sessionID: string): void
 }
 
-export function createDenialCounter(limit: number): DenialCounter {
-  const denials = new Map<string, number>()
+export function createDenialCounter(consecutiveLimit: number): DenialCounter {
+  const denials = new Map<string, { consecutive: number; total: number }>()
   return {
     deny(sessionID) {
-      const count = (denials.get(sessionID) ?? 0) + 1
-      if (count < limit) denials.set(sessionID, count)
-      else denials.delete(sessionID)
-      return count >= limit
+      const count = denials.get(sessionID) ?? { consecutive: 0, total: 0 }
+      if (++count.total >= MAX_TOTAL_DENIALS) {
+        denials.delete(sessionID)
+        return `${count.total} calls in this session`
+      }
+      denials.set(sessionID, count)
+      if (++count.consecutive < consecutiveLimit) return
+      count.consecutive = 0
+      return `${consecutiveLimit} calls in a row`
     },
-    reset(sessionID) {
+    allow(sessionID) {
+      const count = denials.get(sessionID)
+      if (count) count.consecutive = 0
+    },
+    forget(sessionID) {
       denials.delete(sessionID)
     },
   }

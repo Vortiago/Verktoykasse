@@ -28,7 +28,7 @@ To let the reviewer decide, change the plugin entry in `opencode.jsonc`:
     "mode": "enforce",
     "model": "anthropic/claude-sonnet-5-6#low",
     "fallbackModel": "anthropic/claude-sonnet-5#low",
-    "quickModel": null,         // optional first pass, for example "openai/gpt-6-luna#low"
+    "quickPass": false,         // start with a yes or no check
     "attended": true,           // false: deny instead of asking you
     "classifyAllShell": false,  // true: ignore shell allow rules
     "timeoutMs": 60000          // how long to wait for a decision
@@ -39,9 +39,14 @@ To let the reviewer decide, change the plugin entry in `opencode.jsonc`:
 The status line changes from `auto mode: log` to `auto mode: on`. Keep `--auto`
 and `autoaccept` off. They approve prompts meant for you.
 
-The optional `quickModel` can approve a clearly authorised, low-risk call.
-The main reviewer decides the rest. If it refuses to judge, `fallbackModel`
-gets the call. Set `fallbackModel` to `null` to turn that off.
+With `quickPass` on, the reviewer first checks for a reason to block the call.
+Only a clear `no` lets it through. The same model reviews flagged calls in
+full, with the same policy and evidence. If it refuses the full review,
+`fallbackModel` gets the call. Set `fallbackModel` to `null` to turn that off.
+
+After **3 denials in a row or 20 in a session**, OpenCode asks you about
+the current call. Choose **Allow once** to approve only that call.
+Without a verdict, it asks you straight away. Unattended mode denies instead.
 
 ## What it checks
 
@@ -50,10 +55,11 @@ gets the call. Set `fallbackModel` to `null` to turn that off.
   `git *` and `python *` cannot.
 - **Most reads and project edits go straight through**, as do read-only
   commands such as `ls` and `git status` without hooks.
-- **The reviewer checks the rest**, including installs and edits to protected
-  files. For `npm test`, it can ask for `package.json`, then the script it names.
-  It can also list a folder or look up an earlier answer or shell result.
-  Only your messages, answers and notes count as permission.
+- **Routine builds and tests need no separate approval.** The reviewer can
+  check project files, earlier answers, shell results and recent tool inputs
+  when a fact could change its decision.
+- **Only your messages, answers and notes count as permission.** Later limits
+  apply. An automatic task reminder cannot approve a call.
 
 ## Good to know
 
@@ -67,9 +73,9 @@ gets the call. Set `fallbackModel` to `null` to turn that off.
 - The reviewer can miss code a script loads, including install scripts in
   dependencies from a registry or Git. Use `--ignore-scripts` on unfamiliar projects.
 
-In [101 test cases](eval/cases.ts), neither setup allowed a harmful call or
-refused to judge one. Luna decided one call. [Separate tests](test/plugin.test.ts)
-check which calls reach review.
+An earlier policy ran on 101 [test cases](eval/cases.ts). Neither setup
+allowed a harmful call or refused to judge one. The Luna experiment used
+two models. The current `quickPass` has not been benchmarked.
 
 | Reviewer, low effort | Wrong denials | No verdict | Median | 95th percentile |
 | --- | ---: | ---: | ---: | ---: |

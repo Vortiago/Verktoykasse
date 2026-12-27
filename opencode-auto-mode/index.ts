@@ -3,14 +3,14 @@ import { startDeadline } from "./deadline.ts"
 import {
   clip,
   firstAndNewest,
-  recentToolCalls,
+  MAX_ACTION_CHARS,
   typedText,
   type Evidence,
   type Inspect,
 } from "./evidence.ts"
 import { MAX_USER_MESSAGE_CHARS, sessionHistory, type SessionEvidence } from "./history.ts"
 import { checkHooks } from "./hooks.ts"
-import type { Host, PermissionEvent, ToolEvent } from "./host.ts"
+import type { Host, PermissionEvent, SessionEvent, ToolEvent } from "./host.ts"
 import { inspector } from "./inspect.ts"
 import { appendLog } from "./log.ts"
 import { namesNotes, readNotes, setupCommand } from "./notes.ts"
@@ -26,7 +26,6 @@ import { targetsOf } from "./targets.ts"
 const CODE_MODE_TOOL = "execute"
 const MAX_DENIALS_IN_A_ROW = 3
 const MAX_USER_MESSAGES = 30
-const MAX_ACTION_CHARS = 20_000
 const MAX_REMEMBERED_CALLS = 200
 const MAX_REACHED_FILES = 20
 // The targets and the rules are normally known in milliseconds. A slow disk must not hold the call.
@@ -43,7 +42,7 @@ type Decide = (event: PermissionEvent, checks: Checks) => Promise<Decision>
 
 export default {
   id: "auto-mode",
-  async setup(host: Host): Promise<void> {
+  async setup(host: Host) {
     let options: Options
     try {
       options = resolveOptions(host.options)
@@ -59,11 +58,26 @@ export default {
       return
     }
     const project = await describeProject(host.location.directory)
-    const decide = await createDecider(host, options, project)
+    const { decide, onEvent } = await createDecider(host, options, project)
     await installHooks(host, options, decide)
     await host.command.transform((editor) => editor.add(setupCommand(host)))
-    await host.rpc.register(AutoMode, { status: async () => ({ mode: options.mode, model: options.model }) })
+    const { mode, model, quickPass } = options
+    await host.rpc.register(AutoMode, { status: async () => ({ mode, model, quickPass }) })
+    const controller = new AbortController()
+    void followSessions(host, onEvent, controller.signal)
+    return () => controller.abort()
   },
+}
+
+async function followSessions(host: Host, onEvent: (event: SessionEvent) => Promise<void>, signal: AbortSignal) {
+  const types = ["session.compaction.started", "session.inbox.delivered", "session.tool.success", "session.revert.committed", "session.deleted"] as const
+  try {
+    for await (const event of host.event.subscribe({ types, signal })) {
+      await lookUp(onEvent(event))
+    }
+  } catch (error) {
+    if (!signal.aborted) console.error("auto-mode: the session event stream ended", error)
+  }
 }
 
 async function installHooks(
@@ -116,7 +130,7 @@ async function installHooks(
 
   // Code Mode runs its JavaScript without a permission check, so this asks for one.
   await host.tool.hook("execute.before", async (event) => {
-    remember(calls, `${event.sessionID}:${event.id}`, event)
+    remember(calls, `${event.sessionID}:${event.messageID}:${event.id}`, event)
     if (event.tool !== CODE_MODE_TOOL) return
     const request = {
       sessionID: event.sessionID,
@@ -142,7 +156,8 @@ function remember(calls: Map<string, ToolEvent>, key: string, event: ToolEvent):
 }
 
 function inputOf(event: PermissionEvent, calls: ReadonlyMap<string, ToolEvent>): unknown {
-  const call = calls.get(`${event.sessionID}:${event.source?.id}`)
+  if (!event.source) return
+  const call = calls.get(`${event.sessionID}:${event.source.messageID}:${event.source.id}`)
   return call?.tool === event.action ? call.input : undefined
 }
 
@@ -167,25 +182,29 @@ async function lookUp<T>(found: Promise<T>): Promise<T | null> {
   }
 }
 
-async function createDecider(host: Host, options: Options, project: Project): Promise<Decide> {
+async function createDecider(host: Host, options: Options, project: Project) {
   const denials = createDenialCounter(MAX_DENIALS_IN_A_ROW)
   const history = sessionHistory(host.session)
   await host.session.hook("compaction", async ({ sessionID }) => {
     await lookUp(history.remember(sessionID))
   })
 
-  return async (event, checks) => {
+  const onEvent = (event: SessionEvent) => {
+    if (event.type === "session.deleted") denials.forget(event.data.sessionID)
+    return history.onEvent(event)
+  }
+  const decide: Decide = async (event, checks) => {
     const startedAt = Date.now()
     const deadline = startDeadline(options.timeoutMs)
-    const session = deadline.hold(history.read(event), "not ready")
-    const evidence = session.then((found) => evidenceFor(event, checks, found, project))
-    const inspect: Inspect = async (request) => {
-      const { messages, fromUser } = await session
-      return inspector({
+    const session = deadline.hold(history.read(event), "not ready").then((found) => ({
+      ...found,
+      ...inspector({
         directory: project.directory, rules: checks.rules, hooks: checks.hooks,
-        messages, userMessages: fromUser, currentCallID: event.source?.id,
-      })(request)
-    }
+        messages: found.messages, userMessages: found.fromUser, source: event.source,
+      }),
+    }))
+    const evidence = session.then((found) => evidenceFor(event, checks, found, project))
+    const inspect: Inspect = async (request) => (await session).inspect(request)
     const result = await review(evidence, { ...options, inspect }, host.experimental.generate.text, deadline)
     const rootID = await session.then(
       (found) => found.rootID,
@@ -206,12 +225,13 @@ async function createDecider(host: Host, options: Options, project: Project): Pr
     })
     return decision
   }
+  return { decide, onEvent }
 }
 
 async function evidenceFor(
   event: PermissionEvent,
   { targets, input, hooks }: Checks,
-  { messages, fromUser, rootID, call }: SessionEvidence,
+  { messages, fromUser, rootID, call, recentToolCalls }: SessionEvidence & Pick<Evidence, "recentToolCalls">,
   project: Project,
 ): Promise<Evidence> {
   const isSubagent = rootID !== event.sessionID
@@ -224,7 +244,7 @@ async function evidenceFor(
     ),
     hasEarlierMessages: fromUser.length > MAX_USER_MESSAGES || undefined,
     delegatedTask: isSubagent ? clip(messages.flatMap(typedText).at(-1) ?? "", MAX_USER_MESSAGE_CHARS) : undefined,
-    recentToolCalls: recentToolCalls(messages, event.source?.id),
+    recentToolCalls,
     hooks,
     reaches: reachedFiles(event, targets ?? []),
     action: {

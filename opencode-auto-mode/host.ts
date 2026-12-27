@@ -31,6 +31,11 @@ export interface ToolEvent {
   input: unknown
 }
 
+export type SessionEvent =
+  | { type: "session.compaction.started"; id: string; data: { sessionID: string; reason: "manual" | "auto" } }
+  | { type: "session.tool.success"; data: { sessionID: string; metadata?: Readonly<Record<string, unknown>> } }
+  | { type: "session.inbox.delivered" | "session.revert.committed" | "session.deleted"; data: { sessionID: string } }
+
 type Delivery = "steer" | "queue"
 
 export interface Command {
@@ -42,6 +47,9 @@ export interface Command {
 export interface Host {
   readonly options: Readonly<Record<string, unknown>>
   readonly location: { readonly directory: string }
+  readonly event: {
+    subscribe(options: { types: readonly SessionEvent["type"][]; signal: AbortSignal }): AsyncIterable<SessionEvent>
+  }
   readonly session: {
     hook(name: "compaction", callback: (event: { sessionID: string }) => Promise<void>): Promise<unknown>
     context(input: { sessionID: string }): Promise<readonly Message[]>

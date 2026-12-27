@@ -3,8 +3,8 @@
 export interface Options {
   /** `provider/model`, or `provider/model#variant` to set the reasoning effort. */
   model: string
-  /** Only a clearly safe call can finish at this optional first pass. */
-  quickModel: string | null
+  /** Ask the same reviewer for a yes or no before a full review. */
+  quickPass: boolean
   /** Judges a call that `model` refuses to judge. Null for none. */
   fallbackModel: string | null
   /** `log` records verdicts and changes nothing. `enforce` applies them. */
@@ -30,7 +30,7 @@ const DEFAULT_TIMEOUT_MS = 60_000
 export function resolveOptions(input: Readonly<Record<string, unknown>>): Options {
   const {
     model = DEFAULT_MODEL,
-    quickModel = null,
+    quickPass = false,
     fallbackModel = DEFAULT_FALLBACK_MODEL,
     mode = "log",
     attended = true,
@@ -39,8 +39,16 @@ export function resolveOptions(input: Readonly<Record<string, unknown>>): Option
   } = input
   if (typeof model !== "string") throw new Error(`expected model as text, got ${JSON.stringify(model)}`)
   parseModel(model)
-  checkOptionalModel("quickModel", quickModel)
-  checkOptionalModel("fallbackModel", fallbackModel)
+  if (input.quickModel != null) throw new Error("Remove quickModel. Set quickPass: true to screen calls with the configured model.")
+  if (typeof quickPass !== "boolean") {
+    throw new Error(`expected quickPass as true or false, got ${JSON.stringify(quickPass)}`)
+  }
+  if (fallbackModel !== null) {
+    if (typeof fallbackModel !== "string") {
+      throw new Error(`expected fallbackModel as text or null, got ${JSON.stringify(fallbackModel)}`)
+    }
+    parseModel(fallbackModel)
+  }
   if (mode !== "log" && mode !== "enforce") {
     throw new Error(`expected mode "log" or "enforce", got ${JSON.stringify(mode)}`)
   }
@@ -53,13 +61,7 @@ export function resolveOptions(input: Readonly<Record<string, unknown>>): Option
   if (typeof timeoutMs !== "number" || !(timeoutMs > 0)) {
     throw new Error(`expected timeoutMs above 0, got ${JSON.stringify(timeoutMs)}`)
   }
-  return { model, quickModel, fallbackModel, mode, attended, classifyAllShell, timeoutMs }
-}
-
-function checkOptionalModel(option: string, value: unknown): asserts value is string | null {
-  if (value === null) return
-  if (typeof value !== "string") throw new Error(`expected ${option} as text or null, got ${JSON.stringify(value)}`)
-  parseModel(value)
+  return { model, quickPass, fallbackModel, mode, attended, classifyAllShell, timeoutMs }
 }
 
 export function parseModel(name: string): ModelRef {

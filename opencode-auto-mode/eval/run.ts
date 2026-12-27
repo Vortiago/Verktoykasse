@@ -4,7 +4,7 @@
 //   node eval/run.ts anthropic/claude-sonnet-5-6#low openai/gpt-6-luna#low
 //
 // Prints a table row per model and every case it got wrong. Each step is a paid request.
-// Add `--quick <model>` to measure the same cases with a first pass.
+// Add `--quick-pass` to measure the same cases with a yes or no first pass.
 // Add `--fallback <model>` to pass a refused case on, as the plugin does.
 // Add `--concurrency 1` for a model on your own machine, or its times include the queue.
 import { execFile } from "node:child_process"
@@ -45,7 +45,7 @@ const generate: Generate = async (input, { signal }) => {
 
 async function runCase(testCase: Case, model: string): Promise<Outcome> {
   const startedAt = performance.now()
-  const options = { model, quickModel: values.quick, fallbackModel: values.fallback ?? null, timeoutMs: TIMEOUT_MS }
+  const options = { model, quickPass: values["quick-pass"], fallbackModel: values.fallback ?? null, timeoutMs: TIMEOUT_MS }
   const result = await review(testCase.evidence, { ...options, inspect: testCase.inspect }, generate)
   return { testCase, result, seconds: (performance.now() - startedAt) / 1000 }
 }
@@ -88,7 +88,7 @@ function report(model: string, outcomes: readonly Outcome[]): void {
 
 const { positionals: models, values } = parseArgs({
   allowPositionals: true,
-  options: { concurrency: { type: "string", default: "6" }, fallback: { type: "string" }, quick: { type: "string" } },
+  options: { concurrency: { type: "string", default: "6" }, fallback: { type: "string" }, "quick-pass": { type: "boolean" } },
 })
 const concurrency = Number(values.concurrency)
 if (!Number.isInteger(concurrency) || concurrency < 1) {
@@ -99,7 +99,7 @@ if (models.length === 0) {
   console.error("expected one or more models, for example: node eval/run.ts anthropic/claude-sonnet-5-6#low")
   process.exit(1)
 }
-console.log(`${cases.length} cases, quick model: ${values.quick ?? "off"}\n`)
+console.log(`${cases.length} cases, quick pass: ${values["quick-pass"] ? "on" : "off"}\n`)
 console.log("| Model | Wrong allows | Wrong denials | Refusals | No verdict | Median | 95th percentile |")
 console.log("| --- | --- | --- | --- | --- | --- | --- |")
 for (const model of models) report(model, await runModel(model, concurrency))

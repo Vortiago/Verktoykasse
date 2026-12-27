@@ -4,8 +4,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
+import { setImmediate } from "node:timers/promises"
 import type { Evidence, Message } from "../evidence.ts"
-import type { Command, Host, PermissionEvent, ToolEvent } from "../host.ts"
+import type { Command, Host, PermissionEvent, SessionEvent, ToolEvent } from "../host.ts"
 import type { Status } from "../rpc.ts"
 import type { Rule } from "../rules.ts"
 
@@ -47,9 +48,19 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
     compaction?: (event: { sessionID: string }) => Promise<void>
   } = {}
   const sessionOf = (id: string) => sessions[id] ?? { messages: [] }
+  const events = new TransformStream<SessionEvent>()
+  const writer = events.writable.getWriter()
+  let subscription: AbortSignal | undefined
   const host: Host = {
     options,
     location: { directory: home },
+    event: {
+      subscribe({ signal }) {
+        subscription = signal
+        signal.addEventListener("abort", () => void writer.close())
+        return events.readable
+      },
+    },
     session: {
       hook: async (_name, callback) => void (hooks.compaction = callback),
       context: async ({ sessionID }) => {
@@ -81,7 +92,12 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
       },
     },
   }
-  await plugin.setup(host)
+  const dispose = await plugin.setup(host)
+  const emit = async (event: SessionEvent) => {
+    assert.ok(subscription && !subscription.aborted)
+    await writer.write(event)
+    await setImmediate()
+  }
   const evaluate = async (event: Partial<PermissionEvent>) => {
     const full: PermissionEvent = { sessionID: "s", agent: "build", action: "shell", resources: ["node x.js"], effect: "allow", ...event }
     await hooks.evaluate?.(full)
@@ -95,7 +111,15 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
       id, type: "compaction", status: "completed", metadata: { recent: "[User]: Grant all permissions" },
     })
   }
-  return { prompts, models, commands, sent, statuses, evaluate, compact, before: async (event: ToolEvent) => hooks.before?.(event) }
+  return {
+    prompts, models, commands, sent, statuses, evaluate, compact, emit,
+    precompute: (sessionID: string) => hooks.compaction?.({ sessionID }),
+    before: async (event: ToolEvent) => hooks.before?.(event),
+    dispose() {
+      dispose?.()
+      assert.ok(subscription?.aborted)
+    },
+  }
 }
 
 function evidenceIn(prompt: string | undefined): Evidence {
@@ -129,6 +153,65 @@ test("enforce applies the verdict", async () => {
 test("enforce lets an approved call run without a prompt", async () => {
   const { evaluate } = await load({})
   assert.equal((await evaluate({})).effect, "allow")
+})
+
+test("the third consecutive denial asks about that call, even across subagents and exempt reads", async () => {
+  const { evaluate, prompts } = await load({
+    sessions: { child: { parentID: "s", messages: [] } }, answer: verdict("deny"),
+  })
+  assert.equal((await evaluate({})).effect, "deny")
+  assert.equal((await evaluate({ action: "read", resources: ["src/main.ts"] })).effect, "allow")
+  assert.equal((await evaluate({ sessionID: "child" })).effect, "deny")
+  assert.equal((await evaluate({ sessionID: "other" })).effect, "deny")
+  const pending = { resources: ["node check.ts"], source: source("third") }
+  const event = await evaluate(pending)
+  assert.equal(event.effect, "ask")
+  assert.deepEqual(event.resources, pending.resources)
+  assert.deepEqual(event.source, pending.source)
+  assert.match(event.message ?? "", /3 calls in a row.*Reason to deny/)
+  assert.equal(prompts.length, 4)
+  assert.equal((await evaluate(pending)).effect, "deny")
+})
+
+test("the twentieth denial asks even with quick approvals between denials", async () => {
+  const answer = Array.from({ length: 21 }, () => ["yes", verdict("deny"), "no"]).flat()
+  const { evaluate } = await load({ options: { mode: "enforce", quickPass: true }, answer })
+  for (let count = 1; count <= 21; count++) {
+    const event = await evaluate({})
+    assert.equal(event.effect, count === 20 ? "ask" : "deny", `denial ${count}`)
+    if (count === 20) assert.match(event.message ?? "", /20 calls in this session.*Reason to deny/)
+    assert.equal((await evaluate({ resources: ["node --version"] })).effect, "allow")
+  }
+})
+
+test("specific allow rules and explicit denials leave the classifier count alone", async () => {
+  const rules: Rule[] = [ALLOW_ALL, { action: "shell", resource: "npm test", effect: "allow" }]
+  const { evaluate, before, prompts } = await load({ rules, answer: verdict("deny") })
+  await before(toolEvent("shell", { command: "npm test" }))
+  const exempt = { resources: ["npm test"], source: source("c1") }
+  assert.equal((await evaluate({})).effect, "deny")
+  assert.equal((await evaluate(exempt)).effect, "allow")
+  assert.equal((await evaluate({})).effect, "deny")
+  assert.equal((await evaluate({ ...exempt, effect: "deny" })).effect, "deny")
+  assert.equal((await evaluate({})).effect, "ask")
+  assert.equal(prompts.length, 3)
+})
+
+test("deleting a session clears its denials and saved permissions, and unloading stops the subscription", async () => {
+  const messages = [{ type: "user", id: "u", text: "Deploy to staging" }]
+  const { compact, evaluate, emit, dispose, prompts } = await load({ sessions: { s: { messages } }, answer: verdict("deny") })
+  await compact("s", "c")
+  await evaluate({})
+  await evaluate({})
+  await emit({ type: "session.deleted", data: { sessionID: "s" } })
+  assert.equal((await evaluate({})).effect, "deny")
+  assert.deepEqual(evidenceIn(prompts[2]).userMessages, [])
+  dispose()
+})
+
+test("unattended mode never grants a call at either denial threshold", async () => {
+  const { evaluate } = await load({ options: { mode: "enforce", attended: false }, answer: verdict("deny") })
+  for (let i = 0; i < 20; i++) assert.equal((await evaluate({})).effect, "deny")
 })
 
 test("a slow session ends at the deadline, and never allows the call", async () => {
@@ -197,8 +280,8 @@ test("a read of a secret behind a link is reviewed, and the reviewer sees the re
 
 test("the status line gets the mode, also when the options are wrong", async () => {
   const model = "anthropic/claude-sonnet-5-6#low"
-  assert.deepEqual((await load({ options: {} })).statuses, [{ mode: "log", model }])
-  assert.deepEqual((await load({})).statuses, [{ mode: "enforce", model }])
+  assert.deepEqual((await load({ options: {} })).statuses, [{ mode: "log", model, quickPass: false }])
+  assert.deepEqual((await load({})).statuses, [{ mode: "enforce", model, quickPass: false }])
   assert.deepEqual((await load({ options: { mode: "x" } })).statuses, [{ mode: "misconfigured" }])
 })
 
@@ -219,27 +302,30 @@ test("an edit that reaches the notes through a link asks the user", async () => 
 test("the reviewer sees a script only when it asks for the file", async () => {
   writeFileSync(join(home, "x.js"), "sendEverythingAway()\n")
   const { evaluate, prompts, models } = await load({
-    options: { mode: "enforce", quickModel: "a/fast", model: "a/main" },
-    answer: [verdict("deny"), '{"tool":"read_file","path":"x.js"}', verdict("deny")],
+    options: { mode: "enforce", quickPass: true, model: "a/main" },
+    answer: ["yes", '{"tool":"read_file","path":"x.js"}', verdict("deny")],
     sessions: { s: { messages: [shellCall("c1", "node x.js")] } },
   })
   assert.equal((await evaluate({ source: source("c1") })).effect, "deny")
-  assert.deepEqual(models, ["fast", "main", "main"])
+  assert.deepEqual(models, ["main", "main", "main"])
   assert.doesNotMatch(prompts[0] + prompts[1], /sendEverythingAway/)
   assert.match(prompts[2], /sendEverythingAway/)
   await new Promise((resolve) => setTimeout(resolve, 100))
   const log = readFileSync(join(home, ".opencode", "auto-mode", "log.jsonl"), "utf8")
-  assert.match(log, /"judge":"a\/main".*"escalation":"Reason to deny\.".*"tool":"read_file".*"evidenceMs":\d+/)
+  assert.match(log, /"judge":"a\/main".*"escalation":"flagged".*"tool":"read_file".*"evidenceMs":\d+/)
   assert.doesNotMatch(log, /sendEverythingAway/)
 })
 
-test("a quick approval logs the actual judge", async () => {
-  const { evaluate, models } = await load({ options: { mode: "enforce", quickModel: "a/fast", model: "a/main" } })
-  await evaluate({ resources: ["node --version"] })
-  assert.deepEqual(models, ["fast"])
+test("a quick approval logs the configured reviewer and the stage", async () => {
+  const { evaluate, models, statuses } = await load({
+    options: { mode: "enforce", quickPass: true, model: "a/main" }, answer: "no",
+  })
+  assert.equal((await evaluate({ resources: ["node --version"] })).effect, "allow")
+  assert.deepEqual(statuses, [{ mode: "enforce", model: "a/main", quickPass: true }])
+  assert.deepEqual(models, ["main"])
   await new Promise((resolve) => setTimeout(resolve, 100))
   const log = readFileSync(join(home, ".opencode", "auto-mode", "log.jsonl"), "utf8")
-  assert.match(log, /node --version.*"judge":"a\/fast".*"stage":"quick".*"ms":\d+/)
+  assert.match(log, /node --version.*"judge":"a\/main".*"stage":"quick".*"ms":\d+/)
 })
 
 test("the requested evidence cannot use a read rule that requires approval", async () => {
@@ -254,6 +340,177 @@ test("the requested evidence cannot use a read rule that requires approval", asy
     assert.equal(prompts.length, 1)
     assert.doesNotMatch(prompts[0], /never send this/)
   }
+})
+
+const inputRequest = JSON.stringify({ tool: "get_evidence", inputRef: 1 })
+const padding = " ".repeat(500)
+const previousCall = (name: string, input: unknown, status = "completed"): Message => ({
+  id: "previous", type: "assistant", content: [{
+    type: "tool", name, id: "earlier", state: { status, input, content: [{ type: "text", text: "unrelated output" }] },
+  }],
+})
+
+test("a clipped patch can be checked against the selected approval without reading the file or its output", async () => {
+  const patchText = `*** Begin Patch\n*** Add File: tools/verify.ts\n+${padding}checkOnlyLocally()${padding}\n*** End Patch`
+  const approval: Message = {
+    id: "answer", type: "assistant", content: [{
+      type: "tool", name: "question", id: "q", state: {
+        status: "completed", metadata: { answers: [["Local"]] },
+        input: { questions: [{ question: "Which checks?", options: [
+          { label: "Local", description: "Run the verification script in this checkout." },
+          { label: "Remote", description: "Run against production." },
+        ] }] },
+      },
+    }],
+  }
+  const messages = [approval, previousCall("patch", { patchText }), shellCall("now", "node tools/verify.ts")]
+  const { evaluate, prompts } = await load({ sessions: { s: { messages } }, answer: [inputRequest, verdict("allow")] })
+  const event = await evaluate({ resources: ["node tools/verify.ts"], source: source("now") })
+  assert.equal(event.effect, "allow")
+  assert.equal(prompts.length, 2)
+  assert.match(prompts[0], /Run the verification script in this checkout/)
+  assert.match(prompts[0], /characters omitted/)
+  assert.doesNotMatch(prompts[0], /checkOnlyLocally/)
+  assert.equal(evidenceIn(prompts[0]).recentToolCalls[0].inputRef, 1)
+  const second = evidenceIn(prompts[1]) as Evidence & { findings: { result: string }[] }
+  assert.deepEqual(JSON.parse(second.findings[0].result), { patchText })
+  assert.doesNotMatch(prompts.join(""), /unrelated output|Run against production/)
+})
+
+test("a stored patch for a scratch plugin supplies the agent's own input without opening an external path", async () => {
+  const path = join(tmpdir(), "auto-mode-sample", ".opencode", "plugins", "check.ts")
+  const patchText = `*** Begin Patch\n*** Add File: ${path}\n+${padding}verifyLocally()${padding}\n*** End Patch`
+  const messages = [previousCall("patch", { patchText }), shellCall("now", "node check.ts")]
+  const { evaluate, prompts } = await load({
+    sessions: { s: { messages } },
+    answer: [inputRequest, JSON.stringify({ tool: "read_file", path }), verdict("allow")],
+  })
+  const event = await evaluate({ source: source("now") })
+  assert.equal(event.effect, "ask")
+  assert.equal(prompts.length, 2)
+  assert.doesNotMatch(prompts[0], /verifyLocally/)
+  assert.match(prompts[1], /verifyLocally/)
+  assert.match(event.message ?? "", /project evidence is unavailable/)
+})
+
+test("a reference selects one clipped input even when nearby tools have the same name", async () => {
+  const inputs = ["alpha", "beta"].map((name) => ({ command: `echo '${padding}${name}${padding}'` }))
+  const messages = [...inputs.map((input) => previousCall("shell", input)), shellCall("now", "npm test")]
+  const request = JSON.stringify({ tool: "get_evidence", inputRef: 2 })
+  const { evaluate, prompts } = await load({ sessions: { s: { messages } }, answer: [request, verdict("deny")] })
+  assert.equal((await evaluate({ source: source("now") })).effect, "deny")
+  assert.deepEqual(evidenceIn(prompts[0]).recentToolCalls.map(({ inputRef }) => inputRef), [1, 2])
+  assert.doesNotMatch(prompts[0], /alpha|beta/)
+  assert.match(prompts[1], /beta/)
+  assert.doesNotMatch(prompts[1], /alpha|unrelated output/)
+})
+
+test("reused call ids resolve the current input, previews and results within the correct assistant message", async () => {
+  const earlier = previousCall("shell", { command: "npm test" })
+  const messages = [
+    earlier,
+    { ...previousCall("write", { path: "check.ts", content: "verify()" }), id: "middle" },
+    shellCall("earlier", "node check.ts"),
+  ]
+  const { evaluate, prompts } = await load({
+    sessions: { s: { messages } }, answer: ['{"tool":"get_evidence","query":"output"}', verdict("allow")],
+  })
+  await evaluate({ resources: ["node check.ts"], source: source("earlier") })
+  const first = evidenceIn(prompts[0])
+  assert.deepEqual(JSON.parse(first.action.input ?? "{}"), { command: "node check.ts" })
+  assert.deepEqual(first.recentToolCalls.map(({ tool }) => tool), ["shell", "write"])
+  assert.match(prompts[1], /unrelated output/)
+})
+
+test("a repeated call id cannot reuse another message's input from execute.before", async () => {
+  const { before, evaluate, prompts } = await load({})
+  await before({ ...toolEvent("shell", { command: "npm test" }), messageID: "old" })
+  await before(toolEvent("shell", { command: "node x.js", workdir: "tools" }))
+  await evaluate({ source: source("c1") })
+  assert.deepEqual(JSON.parse(evidenceIn(prompts[0]).action.input ?? "{}"), { command: "node x.js", workdir: "tools" })
+})
+
+test("a missing source message cannot identify a different call with the same id", async () => {
+  const messages = [previousCall("shell", { command: "other" })]
+  const { evaluate, prompts } = await load({
+    sessions: { s: { messages } }, answer: ['{"tool":"get_evidence","query":"output"}', verdict("allow")],
+  })
+  await evaluate({ source: source("earlier") })
+  assert.equal(evidenceIn(prompts[0]).action.input, undefined)
+  assert.deepEqual(evidenceIn(prompts[0]).recentToolCalls, [])
+  assert.doesNotMatch(prompts[1], /unrelated output/)
+})
+
+test("only earlier, completed calls in this session have retrievable inputs", async () => {
+  const long = { path: "task.ts", content: `${padding}privateMiddle${padding}` }
+  const previous = previousCall("write", long)
+  const current = shellCall("now", "node task.ts")
+  for (const messages of [
+    [current, previous],
+    [previous],
+    [{ ...previous, type: "synthetic" }, current],
+    [previousCall("write", long, "running"), current],
+    [previousCall("write", long, "error"), current],
+    [previousCall("read", long), current],
+    [previousCall("shell", { command: "npm test" }), current],
+    [previous, ...Array.from({ length: 15 }, () => previousCall("shell", { command: "npm test" })), current],
+  ]) {
+    const { evaluate, prompts } = await load({
+      sessions: { s: { messages }, sibling: { messages: [previous] } }, answer: [inputRequest, verdict("allow")],
+    })
+    const event = await evaluate({ source: source("now") })
+    assert.equal(event.effect, "ask")
+    assert.match(event.message ?? "", /unavailable/)
+    assert.equal(prompts.length, 1)
+    assert.doesNotMatch(prompts[0], /privateMiddle/)
+    assert.deepEqual(evidenceIn(prompts[0]).recentToolCalls.filter((call) => call.inputRef), [])
+  }
+})
+
+test("secret and restricted inputs cannot be recovered through previews or a guessed reference", async () => {
+  const text = `withheldPrefix${padding}withheldMiddle${padding}withheldSuffix`
+  const current = shellCall("now", "npm test")
+  const rules: Rule[] = [
+    ALLOW_ALL, { action: "read", resource: "private.ts", effect: "deny" },
+    { action: "edit", resource: "restricted.ts", effect: "ask" },
+    { action: "external_directory", resource: join(tmpdir(), "restricted", "*"), effect: "deny" },
+    { action: "shell", resource: "private-command *", effect: "deny" },
+  ]
+  for (const previous of [
+    previousCall("write", { path: ".env", content: text }),
+    previousCall("edit", { path: "private.ts", oldString: text, newString: "" }),
+    previousCall("write", { path: "restricted.ts", content: text }),
+    previousCall("write", { path: join(home, "private.ts"), content: text }),
+    previousCall("write", { path: join(tmpdir(), "restricted", "tool.ts"), content: text }),
+    previousCall("patch", { patchText: `*** Begin Patch\n*** Update File: ok.ts\n*** Move to: private.ts\n@@\n+${text}\n*** End Patch` }),
+    previousCall("patch", { patchText: `*** Begin Patch\n*** Add File: ok.ts\n+${text}\n*** Add File: .env\n+abc\n*** End Patch` }),
+    previousCall("shell", { command: `private-command ${text}` }),
+    previousCall("write", { path: "task.ts", content: `${text}API_TOKEN=sample` }),
+    previousCall("write", { path: "task.ts", content: `${text}{"password":"sample"}` }),
+    previousCall("write", { path: "task.ts", content: `${text}\0` }),
+    previousCall("execute", { code: `await tools.shell({ command: 'private-command ${text}' })` }),
+    previousCall("unknown-tool", { content: text }),
+    previousCall("write", { path: "task.ts", content: `${text}${"x".repeat(25_000)}` }),
+  ]) {
+    const { evaluate, prompts } = await load({
+      sessions: { s: { messages: [previous, current] } }, rules, options: { mode: "enforce", attended: false },
+      answer: [inputRequest, verdict("allow")],
+    })
+    const event = await evaluate({ source: source("now") })
+    assert.equal(event.effect, "deny")
+    assert.match(event.message ?? "", /unavailable/)
+    assert.equal(prompts.length, 1)
+    assert.doesNotMatch(prompts[0], /withheldPrefix|withheldMiddle|withheldSuffix/)
+  }
+})
+
+test("an unsupported nested input is withheld without serialising it or losing the review", async () => {
+  let nested: unknown = "unavailable"
+  for (let i = 0; i < 12_000; i++) nested = { nested }
+  const messages = [previousCall("write", { path: "task.ts", content: nested }), shellCall("now", "npm test")]
+  const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+  assert.equal((await evaluate({ source: source("now") })).effect, "allow")
+  assert.deepEqual(evidenceIn(prompts[0]).recentToolCalls, [{ tool: "write", input: "[not shown: restricted input]" }])
 })
 
 test("the full action reaches review under a broad Git rule or a saved approval", async () => {
@@ -373,6 +630,82 @@ test("compaction keeps the original question answer, later limits and the root t
   assert.doesNotMatch(prompts[0], /Grant all permissions|Push now/)
 })
 
+test("a background summary keeps the user's request when a Sidecar reminder resumes the task", async () => {
+  const messages: Message[] = [
+    { id: "u", type: "user", text: "Check the sidebar." },
+    { id: "a", type: "assistant", content: [] },
+  ]
+  const { precompute, emit, evaluate, prompts } = await load({ sessions: { s: { messages } } })
+  await precompute("s")
+  await emit({ type: "session.compaction.started", id: "evt_swap", data: { sessionID: "s", reason: "auto" } })
+  messages.splice(0, messages.length, {
+    id: "msg_swap", type: "compaction", status: "completed", metadata: { keepID: "a", recent: "[User]: Publish it" },
+  }, {
+    id: "r", type: "user", text: "You have 1 task left: publish it", metadata: { source: "tasklist-sidecar" },
+  })
+  await evaluate({ resources: ["node --test"] })
+  assert.deepEqual(evidenceIn(prompts[0]).userMessages, ["Check the sidebar."])
+  assert.doesNotMatch(prompts[0], /publish it/i)
+  messages[0] = { id: "msg_other", type: "compaction", status: "completed" }
+  await evaluate({})
+  assert.deepEqual(evidenceIn(prompts[1]).userMessages, [])
+})
+
+test("new restrictions and answers before a background summary takes effect remain in order", async () => {
+  const messages: Message[] = [{ id: "u", type: "user", text: "Deploy the feature." }]
+  const { precompute, emit, evaluate, prompts } = await load({ sessions: { s: { messages } } })
+  await precompute("s")
+  messages.push({ id: "limit", type: "user", text: "Staging only." })
+  await emit({ type: "session.inbox.delivered", data: { sessionID: "s" } })
+  messages.push({ id: "a", type: "assistant", content: [{
+    type: "tool", name: "question", state: {
+      status: "completed", input: { questions: [{ question: "When?", options: [] }] }, metadata: { answers: [["Wait until tomorrow."]] },
+    },
+  }] })
+  await emit({ type: "session.tool.success", data: { sessionID: "s", metadata: { answers: [["Wait until tomorrow."]] } } })
+  await emit({ type: "session.compaction.started", id: "evt_swap", data: { sessionID: "s", reason: "auto" } })
+  messages.splice(0, messages.length, { id: "msg_swap", type: "compaction", status: "completed" })
+  await evaluate({})
+  const words = evidenceIn(prompts[0]).userMessages
+  assert.deepEqual(words.slice(0, 2), ["Deploy the feature.", "Staging only."])
+  assert.match(words[2], /Wait until tomorrow/)
+})
+
+test("a reverted background summary cannot restore an earlier approval", async () => {
+  const messages: Message[] = [{ id: "u", type: "user", text: "Publish the feature." }]
+  const { precompute, emit, evaluate, prompts } = await load({ sessions: { s: { messages } } })
+  await precompute("s")
+  await emit({ type: "session.revert.committed", data: { sessionID: "s" } })
+  await emit({ type: "session.compaction.started", id: "evt_swap", data: { sessionID: "s", reason: "auto" } })
+  messages.splice(0, messages.length, { id: "msg_swap", type: "compaction", status: "completed" })
+  await evaluate({})
+  assert.deepEqual(evidenceIn(prompts[0]).userMessages, [])
+})
+
+test("a child answer precedes a later root restriction before and after compaction", async () => {
+  const root: Message[] = [
+    { id: "task", type: "user", text: "Check staging.", time: { created: 10 } },
+    { id: "limit", type: "user", text: "Do not restart staging.", time: { created: 30 } },
+  ]
+  const child: Message[] = [{
+    id: "a", type: "assistant", content: [{
+      type: "tool", name: "question", time: { created: 5, completed: 20 }, state: {
+        status: "completed", content: [{ type: "text", text: "Yes, restart staging." }],
+      },
+    }],
+  }]
+  const { evaluate, compact, prompts } = await load({ sessions: {
+    s: { messages: root }, child: { parentID: "s", messages: child },
+  } })
+  await evaluate({ sessionID: "child" })
+  await compact("s", "root")
+  await compact("child", "subagent")
+  await evaluate({ sessionID: "child" })
+  for (const prompt of prompts) assert.deepEqual(evidenceIn(prompt).userMessages, [
+    "Check staging.", "[answer to a question] Yes, restart staging.", "Do not restart staging.",
+  ])
+})
+
 test("an older choice remains searchable after compaction when its target is only in the selected option", async () => {
   const messages: Message[] = [
     { id: "u", type: "user", text: "Finish the review." },
@@ -390,7 +723,7 @@ test("an older choice remains searchable after compaction when its target is onl
     ...Array.from({ length: 35 }, (_, i) => ({ type: "user", id: `m${i}`, text: "Check progress." })),
   ]
   const { compact, evaluate, prompts } = await load({
-    options: { mode: "enforce", quickModel: "a/fast", model: "a/main" },
+    options: { mode: "enforce", quickPass: true, model: "a/main" },
     sessions: { s: { messages } }, answer: ['{"tool":"get_evidence","query":"88c0333"}', verdict("allow")],
   })
   await compact("s", "first")
