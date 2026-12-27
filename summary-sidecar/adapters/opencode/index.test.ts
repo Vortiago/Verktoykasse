@@ -128,6 +128,22 @@ test("a different model without effort keeps its own default", async () => {
   assert.equal((app.calls[0].model as { variant?: string }).variant, undefined)
 })
 
+test("Refresh can format a plain pitch and reopening reads its saved Markdown without a model call", async () => {
+  const app = await load("markdown")
+  await app.emit("session.inbox.delivered")
+  assert.deepEqual((await app.get()).summary, summary)
+  const pitch = "Compare **review quality**:\n\n- `Sol` for speed\n- `Luna` for *accuracy*"
+  app.reply(async () => JSON.stringify({ ...summary, pitch }))
+  await app.refresh()
+  await settle()
+  assert.equal(app.calls.length, 2)
+  assert.deepEqual((await app.get()).summary, { ...summary, pitch, markdown: true })
+  await app.stop?.()
+  const reopened = await load("markdown")
+  assert.deepEqual((await reopened.get()).summary, { ...summary, pitch, markdown: true })
+  assert.equal(reopened.calls.length, 0)
+})
+
 test("automatic reminders and synthetic messages do not trigger looks, even with unread history", async () => {
   const app = await load("reminders")
   app.messages.push(

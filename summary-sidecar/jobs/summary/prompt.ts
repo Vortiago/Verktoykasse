@@ -8,7 +8,11 @@ const INSTRUCTIONS = `Write an elevator pitch for someone returning to this sess
 Return one JSON object:
 {"headline":"short name for the current work","pitch":"what we are doing, why it matters and how it works"}
 
-Use the user's language. Aim for 3 to 5 words on one sidebar line, ideally under 35 characters. Write plain prose, usually 40 to 80 words, at most 100 words. Use a blank line between paragraphs. Leave out routine steps, files, branch names, plans for the next turn and status reports.
+Use the user's language. Keep the headline and every results field in plain text. Aim for 3 to 5 words on one sidebar line, ideally under 35 characters.
+
+Write the pitch in short paragraphs, usually 40 to 80 words, at most 100 words. Leave a blank line between paragraphs. Leave out routine steps, files, branch names, plans for the next turn and status reports.
+
+Use Markdown sparingly and only in the pitch. Use **bold** for a key finding, *italics* for a caveat and \`inline code\` for technical names or commands. Use short "- " bullets on separate lines only when they help comparison. Keep each measurement together, including its sign and unit. Leave out headings, tables, links, HTML and code blocks.
 
 When measurements have arrived, explain the important finding in the pitch. Add a "results" object ONLY for measured results relevant to this goal:
 {"scope":"sample size or preliminary status","columns":["name","other name"],"rows":[["metric","value with unit","other value with unit"]]}
