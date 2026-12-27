@@ -12,7 +12,7 @@ const DEFAULTS = { threshold: "70%", max: 300_000, idle: { min: 150_000 }, waitF
  * @returns {(model: ModelRef) => Settings}
  */
 export function readSettings(options) {
-  const { models = {}, ...general } = options;
+  const { models = {}, log, ...general } = options;
   const base = merge(DEFAULTS, general, "options");
   const overrides = Object.entries(record(models, "models")).map(([pattern, value]) => ({
     pattern,
@@ -26,6 +26,14 @@ export function readSettings(options) {
     overrides
       .filter(({ pattern }) => matches(pattern, `${model.providerID}/${model.id}`))
       .reduce((settings, { pattern, value }) => merge(settings, value, pattern), base);
+}
+
+/**
+ * Whether to write each compaction to the log file. One file serves every model, so this is no part of Settings.
+ * @param {Readonly<Record<string, unknown>>} options
+ */
+export function readLog({ log = false }) {
+  return readBoolean(log, "options.log");
 }
 
 /**

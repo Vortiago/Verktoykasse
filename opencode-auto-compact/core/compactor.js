@@ -13,7 +13,7 @@ import { cacheLifetime, turnEndLimit } from "./limits.js";
  * @property {(model: ModelRef) => Promise<{ window: import("./limits.js").Window, ttl?: string } | undefined>} readModel
  * @property {(sessionID: string) => Promise<boolean>} hasRunningSubagent
  * @property {(sessionID: string) => Promise<void>} compact Asks for a compaction and does not wait for it.
- * @property {(entry: Record<string, unknown>) => void} log
+ * @property {(entry: Record<string, unknown> & { event: string }) => void} log
  */
 
 /**

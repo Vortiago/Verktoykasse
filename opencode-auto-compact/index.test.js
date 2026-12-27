@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
 import plugin from "./index.ts";
+
+// The plugin writes its log below the home folder.
+const home = mkdtempSync(join(tmpdir(), "auto-compact-"));
+process.env.HOME = process.env.USERPROFILE = home;
+after(() => rmSync(home, { recursive: true }));
 
 const model = { providerID: "anthropic", id: "claude-opus-5-6" };
 const models = { data: [{ ...model, limit: { context: 432_000 }, settings: {} }] };
@@ -39,7 +47,6 @@ function fakeContext({ subscribe, readModels = async () => models, compact }) {
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 test("a call that fails during one turn does not stop the plugin from compacting the next", async (t) => {
-  const reported = t.mock.method(console, "error", () => {});
   const readModels = t.mock.fn(async () => models);
   readModels.mock.mockImplementationOnce(async () => Promise.reject(new Error("the server is busy")));
   /** @type {string[]} */
@@ -59,7 +66,8 @@ test("a call that fails during one turn does not stop the plugin from compacting
 
   await settle();
   assert.deepEqual(compacted, ["s"]);
-  assert.equal(reported.mock.callCount(), 1);
+  const logged = readFileSync(join(home, ".opencode", "auto-compact", "log.jsonl"), "utf8");
+  assert.match(logged, /^.*"event":"error".*the server is busy.*\n$/);
 });
 
 test("a turn that starts while the last one is still checked is not compacted", async (t) => {
