@@ -207,6 +207,28 @@ test("a timer that fires after the cache expired does nothing, as after the mach
   assert.deepEqual(compacted, []);
 });
 
+test("a turn end that is overtaken by a whole new turn compacts nothing for the old one", async () => {
+  const { compacted, turn, reads } = start();
+  reads.hold();
+  const overtaken = turn(310_000);
+  await settle();
+  await turn(100_000);
+  reads.release();
+  await overtaken;
+  assert.deepEqual(compacted, []);
+});
+
+test("a cache that expires while the session is read is not compacted", async () => {
+  const { compacted, turn, reads } = start();
+  await turn(200_000);
+  reads.hold();
+  await pass(4.5 * MINUTE);
+  await pass(MINUTE);
+  reads.release();
+  await settle();
+  assert.deepEqual(compacted, []);
+});
+
 test("a failed request to compact is logged and does not throw", async () => {
   const { logged, turn } = start({ compact: async () => Promise.reject(new Error("no such session")) });
   await turn(310_000);
@@ -256,5 +278,30 @@ test("dispose stops every idle timer", async () => {
   await turn(200_000);
   compactor.dispose();
   await pass(10 * MINUTE);
+  assert.deepEqual(compacted, []);
+});
+
+test("dispose stops a turn end that still reads its session", async () => {
+  for (const size of [310_000, 200_000]) {
+    const { compactor, compacted, turn, reads } = start();
+    reads.hold();
+    const ending = turn(size);
+    await settle();
+    compactor.dispose();
+    reads.release();
+    await ending;
+    await pass(4.5 * MINUTE);
+    assert.deepEqual(compacted, []);
+  }
+});
+
+test("dispose stops an idle check that still reads its session", async () => {
+  const { compactor, compacted, turn, reads } = start();
+  await turn(200_000);
+  reads.hold();
+  await pass(4.5 * MINUTE);
+  compactor.dispose();
+  reads.release();
+  await settle();
   assert.deepEqual(compacted, []);
 });

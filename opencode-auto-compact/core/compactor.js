@@ -23,6 +23,7 @@ import { cacheLifetime, turnEndLimit } from "./limits.js";
  * @property {number} size tokens in the context, as the latest response measured it
  * @property {boolean} hasResponse whether the running or latest turn got a response. OpenCode runs a
  *   compaction of an idle session as a turn too, and that one has none.
+ * @property {number} turn counts the turns, so a check of an earlier turn can tell that it is stale
  * @property {"turn-end" | "idle"} [requested] the compaction this plugin asked for and that has not ended
  * @property {boolean} [compacted] true until the first response after a compaction is logged
  * @property {NodeJS.Timeout} [idleTimer]
@@ -67,8 +68,6 @@ export function createCompactor({ host, settingsFor }) {
    * @param {number} lifetime
    */
   async function compactIdle(sessionID, session, lifetime) {
-    // The machine may have slept. Without a cache, the compaction costs what it should save.
-    if (Date.now() >= session.sentAt + lifetime) return;
     const ownTimer = session.idleTimer;
     const { followed, model } = await host.readSession(sessionID);
     // The next request goes to another model, which has no cache of this session to save.
@@ -76,6 +75,8 @@ export function createCompactor({ host, settingsFor }) {
     if (!followed || !sameModel) return;
     // A new turn cancelled this timer during the read, and may have started its own.
     if (!ownTimer || session.idleTimer !== ownTimer) return;
+    // The machine may have slept. Without a cache, the compaction costs what it should save.
+    if (Date.now() >= session.sentAt + lifetime) return;
     await compact(sessionID, session, "idle");
   }
 
@@ -84,7 +85,9 @@ export function createCompactor({ host, settingsFor }) {
     turnStarted(sessionID) {
       cancelIdle(sessionID);
       const session = sessions.get(sessionID);
-      if (session) session.hasResponse = false;
+      if (!session) return;
+      session.hasResponse = false;
+      session.turn += 1;
     },
 
     /**
@@ -95,7 +98,7 @@ export function createCompactor({ host, settingsFor }) {
       cancelIdle(sessionID);
       const session = sessions.get(sessionID);
       if (session) Object.assign(session, { model, sentAt });
-      else sessions.set(sessionID, { model, sentAt, size: 0, hasResponse: false });
+      else sessions.set(sessionID, { model, sentAt, size: 0, hasResponse: false, turn: 0 });
     },
 
     /**
@@ -116,7 +119,7 @@ export function createCompactor({ host, settingsFor }) {
     async turnEnded(sessionID) {
       const session = sessions.get(sessionID);
       if (!session?.hasResponse) return;
-      const { size } = session;
+      const { size, turn } = session;
       const settings = settingsFor(session.model);
       const model = await host.readModel(session.model);
       if (!model) return;
@@ -127,8 +130,8 @@ export function createCompactor({ host, settingsFor }) {
 
       if (!(await host.readSession(sessionID)).followed) return;
       if (settings.waitForSubagents && (await host.hasRunningSubagent(sessionID))) return;
-      // A new turn started while this one was read.
-      if (!session.hasResponse) return;
+      // During the reads, a new turn started, or the session was deleted, or the plugin stopped.
+      if (session.turn !== turn || sessions.get(sessionID) !== session) return;
       if (isTooLarge) return compact(sessionID, session, "turn-end");
 
       const delay = session.sentAt + Number(lifetime) * IDLE_SHARE - Date.now();
@@ -173,6 +176,7 @@ export function createCompactor({ host, settingsFor }) {
 
     dispose() {
       for (const sessionID of sessions.keys()) cancelIdle(sessionID);
+      sessions.clear();
     },
   };
 }
