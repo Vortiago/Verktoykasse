@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
 import type { Context } from "@opencode/plugin/promise/plugin"
+import { REMINDER_METADATA } from "./messages.ts"
 import { createFileStore } from "../../core/file-store.js"
 
 // The plugin finds its state under the home directory when it loads, so the home moves first.
@@ -26,14 +27,20 @@ async function loadPlugin(sessionID: string, options: object = {}) {
   const writer = stream.writable.getWriter()
   let methods: Record<string, (input: object) => Promise<object>> = {}
   const looks: string[] = []
-  const session = { id: sessionID, title: "Login work", location: { directory: "/work" }, time: { created: 1, updated: 1 } }
+  const reminders: string[] = []
+  const messages: object[] = [{ id: "m1", type: "user", text: "Fix the login bug", time: { created: 1 } }]
+  const session = {
+    id: sessionID, title: "Login work", agent: "build", outcome: "succeeded", location: { directory: "/work" },
+    time: { created: 1, updated: 3, busy: 2, idle: 3 },
+  }
+  let reply = async () => '{"changes":[],"waiting":"nobody","review":[{"id":"1","state":"open","nudge":true}]}'
   const context = {
     options,
     experimental: {
       generate: {
         text: async ({ prompt }: { prompt: string }) => {
           looks.push(prompt)
-          return { text: '{"changes":[],"waiting":"nobody"}' }
+          return { text: await reply() }
         },
       },
     },
@@ -46,10 +53,15 @@ async function loadPlugin(sessionID: string, options: object = {}) {
     },
     session: {
       hook: async (name: string, hook: Hook) => void hooks.set(name, hook),
-      get: async () => session,
+      get: async ({ sessionID: id }: { sessionID: string }) =>
+        id === sessionID ? session : { ...session, id, parentID: sessionID },
       list: async ({ parentID }: { parentID: string | null }) => ({ data: parentID === null ? [session] : [] }),
-      prompt: async () => {},
-      context: async () => [{ id: "m1", type: "user", text: "Fix the login bug", time: { created: 1 } }],
+      prompt: async ({ text, delivery, metadata }: { text: string, delivery: string, metadata: object }) => {
+        assert.equal(delivery, "queue")
+        assert.deepEqual(metadata, REMINDER_METADATA)
+        reminders.push(text)
+      },
+      context: async () => messages,
     },
     event: { subscribe: () => stream.readable },
   }
@@ -57,10 +69,39 @@ async function loadPlugin(sessionID: string, options: object = {}) {
 
   return {
     looks,
+    reminders,
+    messages,
+    api: context.session,
+    session,
+    waitForBackground() {
+      const previous = reply
+      reply = async () => {
+        reply = previous
+        return '{"changes":[],"waiting":"background","review":[{"id":"1","state":"open","nudge":false}]}'
+      }
+    },
+    delayReply(wait: Promise<void>) {
+      const answer = reply
+      reply = async () => {
+        await wait
+        return answer()
+      }
+    },
+    delayLookup(id: string, wait: Promise<void>) {
+      const get = context.session.get
+      context.session.get = async (input) => {
+        if (input.sessionID === id) await wait
+        return get(input)
+      }
+    },
+    idle: (background: object[] = []) => hooks.get("experimental.idle")?.({ sessionID, background }),
     list: () => methods.list({ sessionID }),
     runHook: async (name: string) => hooks.get(name)?.({ sessionID, system: [], messages: [] }),
-    async emit(type: string, data: object = {}) {
-      await writer.write({ type, data: { sessionID, ...data } })
+    async emit(type: string, data: object = {}, event: object = {}) {
+      const created = Date.now()
+      const input = { sessionID, ...data }
+      if (type === "session.execution.succeeded" && input.sessionID === sessionID) session.time.idle = created
+      await writer.write({ type, created, data: input, ...event })
       await new Promise(setImmediate)
       await new Promise(setImmediate)
     },
@@ -118,5 +159,292 @@ test("the last step of a turn leaves its look to the end of the turn", async () 
   await opencode.emit("session.execution.succeeded")
   assert.equal(opencode.looks.length, 1)
   assert.match(opencode.looks[0], /The assistant has stopped/)
+})
+
+test("only a successful idle turn with a fresh decision can send a nudge", async () => {
+  const opencode = await loadPlugin("idle")
+  await opencode.emit("session.execution.started")
+  await opencode.idle()
+  // The event stream can deliver the final step after the synchronous idle hook.
+  await opencode.emit("session.step.ended", { finish: "stop" })
+  assert.deepEqual(opencode.reminders, [])
+  await opencode.emit("session.execution.succeeded")
+  assert.equal(opencode.reminders.length, 1)
+  assert.match(opencode.reminders[0], /#1 .*Fix the login bug/)
+})
+
+for (const outcome of ["failed", "interrupted"]) {
+  test(`the list still updates without a nudge after session.execution.${outcome}`, async () => {
+    const opencode = await loadPlugin(outcome)
+    await opencode.idle()
+    await opencode.emit(`session.execution.${outcome}`)
+    assert.equal(opencode.looks.length, 1)
+    assert.doesNotMatch(opencode.looks[0], /"nudge"/)
+    assert.deepEqual(opencode.reminders, [])
+  })
+}
+
+test("without an idle hook a successful execution cannot nudge", async () => {
+  const opencode = await loadPlugin("no-idle")
+  await opencode.emit("session.execution.succeeded")
+  assert.deepEqual(opencode.reminders, [])
+})
+
+for (const kind of ["shell", "subagent", "codemode", "image", "video"]) {
+  test(`a running ${kind} blocks a nudge even when the model reports nobody waiting`, async () => {
+    const opencode = await loadPlugin(kind)
+    await opencode.idle([{ sessionID: kind, kind }])
+    await opencode.emit("session.execution.succeeded")
+    assert.equal(opencode.looks.length, 1)
+    assert.deepEqual(opencode.reminders, [])
+  })
+}
+
+type OpenCode = Awaited<ReturnType<typeof loadPlugin>>
+const changes: [string, (opencode: OpenCode) => unknown][] = [
+  ["busy", ({ session }) => { session.time.busy = session.time.idle + 1 }],
+  ["newer idle", ({ session }) => { session.time.idle++ }],
+  ["queued", (opencode) => opencode.emit("session.inbox.enqueued", { inboxID: "new" })],
+  ["older input still queued", (opencode) => opencode.emit("session.inbox.enqueued", { inboxID: "old" }, { created: 1 })],
+  ["prompt", (opencode) => opencode.runHook("prompt")],
+  ["archived", (opencode) => opencode.emit("session.archived")],
+  ["deleted", (opencode) => opencode.emit("session.deleted")],
+  ["compacted", (opencode) => opencode.emit("session.compaction.ended")],
+  ["shell", (opencode) => opencode.emit("session.shell.started")],
+  ["child", (opencode) => opencode.emit("session.execution.started", { sessionID: "subagent" })],
+  ["step", (opencode) => opencode.runHook("experimental.step")],
+  ["plan", ({ session }) => { session.agent = "plan" }],
+  ["interrupted", ({ session }) => { session.outcome = "interrupted" }],
+  ["background", (opencode) => opencode.idle([{ sessionID: "background", kind: "shell" }])],
+  ["next idle", (opencode) => opencode.idle()],
+]
+
+for (const [change, applyChange] of changes) {
+  test(`the host rechecks activity after a slow decision: ${change}`, async () => {
+    const opencode = await loadPlugin(change)
+    const wait = Promise.withResolvers<void>()
+    opencode.delayReply(wait.promise)
+    await opencode.idle()
+    await opencode.emit("session.execution.succeeded")
+    assert.equal(opencode.looks.length, 1)
+    await applyChange(opencode)
+    wait.resolve()
+    await new Promise(setImmediate)
+    assert.deepEqual(opencode.reminders, [], change)
+  })
+}
+
+test("a late step event from before the idle hook does not erase that hook", async () => {
+  const opencode = await loadPlugin("late-step")
+  await opencode.idle()
+  await opencode.emit("session.step.started", {}, { created: 1 })
+  await opencode.emit("session.execution.succeeded")
+  assert.equal(opencode.reminders.length, 1)
+})
+
+test("replaying a finished child's events preserves the parent's newer idle hook", async () => {
+  const opencode = await loadPlugin("late-child")
+  const child = { sessionID: "child" }
+  await opencode.idle()
+  await opencode.emit("session.execution.started", child, { created: 1 })
+  await opencode.emit("session.execution.succeeded", child, { created: 2 })
+  await opencode.emit("session.execution.succeeded")
+  assert.equal(opencode.reminders.length, 1)
+})
+
+for (const type of ["session.archived", "session.compaction.ended"]) {
+  test(`a delayed ${type} event preserves a newer idle hook`, async () => {
+    const opencode = await loadPlugin(`late-${type}`)
+    await opencode.idle()
+    await opencode.emit(type, {}, { created: 1 })
+    await opencode.emit("session.execution.succeeded")
+    assert.equal(opencode.reminders.length, 1)
+  })
+}
+
+test("an archived session stays silent even if the archive event predates the idle hook", async () => {
+  const opencode = await loadPlugin("still-archived")
+  Object.assign(opencode.session.time, { archived: 1 })
+  await opencode.idle()
+  await opencode.emit("session.archived", {}, { created: 1 })
+  await opencode.emit("session.execution.succeeded")
+  assert.deepEqual(opencode.reminders, [])
+})
+
+test("replaying an earlier enqueue and delivery preserves a newer idle hook", async () => {
+  const opencode = await loadPlugin("late-inbox")
+  const input = { inboxID: "m1" }
+  await opencode.idle()
+  await opencode.emit("session.inbox.enqueued", input, { created: 1 })
+  await opencode.emit("session.inbox.delivered", input, { created: 2 })
+  await opencode.emit("session.execution.succeeded")
+  assert.equal(opencode.reminders.length, 1)
+})
+
+test("a late delivery event for a queued reminder preserves the idle hook after tool work", async () => {
+  const opencode = await loadPlugin("late-delivery")
+  const input = { inboxID: "reminder" }
+  opencode.messages.push(
+    { id: input.inboxID, type: "user", text: "Still open", metadata: REMINDER_METADATA },
+    { id: "m3", type: "assistant", time: { completed: 3 }, content: [
+      { type: "tool", name: "read", state: { input: {}, status: "completed", content: [] } },
+    ] },
+  )
+  await opencode.emit("session.inbox.enqueued", input, { created: 1 })
+  await opencode.idle()
+  await opencode.emit("session.inbox.delivered", input, { created: 2 })
+  await opencode.emit("session.execution.succeeded")
+  assert.equal(opencode.reminders.length, 1)
+})
+
+test("a delivery after the idle hook invalidates it even when the enqueue was earlier", async () => {
+  const opencode = await loadPlugin("new-delivery")
+  const input = { inboxID: "m1" }
+  await opencode.idle()
+  await opencode.emit("session.inbox.enqueued", input, { created: 1 })
+  await opencode.emit("session.inbox.delivered", input)
+  await opencode.emit("session.execution.succeeded")
+  assert.deepEqual(opencode.reminders, [])
+})
+
+test("an old success cannot use the next turn's idle hook", async () => {
+  const opencode = await loadPlugin("late-success")
+  await opencode.idle()
+  await opencode.emit("session.execution.succeeded", {}, { created: 1 })
+  assert.deepEqual(opencode.reminders, [])
+})
+
+test("a different workspace in the same directory cannot own this turn", async () => {
+  const opencode = await loadPlugin("workspace")
+  await opencode.idle()
+  await opencode.emit("session.execution.succeeded", {}, { location: { directory: "/work", workspaceID: "other" } })
+  assert.deepEqual(opencode.looks, [])
+})
+
+test("each queued input blocks a reminder until it leaves the inbox", async () => {
+  const opencode = await loadPlugin("pending-input")
+  await opencode.emit("session.inbox.enqueued", { inboxID: "first" })
+  await opencode.emit("session.inbox.enqueued", { inboxID: "second" })
+  await opencode.emit("session.inbox.cancelled", { inboxID: "first" })
+  await opencode.idle()
+  await opencode.emit("session.execution.succeeded")
+  assert.deepEqual(opencode.reminders, [])
+  await opencode.emit("session.execution.started")
+  opencode.messages.push({ id: "m2", type: "user", text: "Continue." })
+  await opencode.emit("session.inbox.delivered", { inboxID: "second" })
+  await opencode.idle()
+  await opencode.emit("session.execution.succeeded")
+  assert.equal(opencode.reminders.length, 1)
+})
+
+test("finishing compaction does not remove a queued prompt", async () => {
+  const opencode = await loadPlugin("queued-compaction")
+  await opencode.emit("session.inbox.enqueued", { inboxID: "user" })
+  await opencode.emit("session.compaction.ended")
+  await opencode.idle()
+  await opencode.emit("session.execution.succeeded")
+  assert.deepEqual(opencode.reminders, [])
+})
+
+test("a new execution cannot receive the previous turn's decision after a slow lookup", async () => {
+  const opencode = await loadPlugin("overlap")
+  const lookup = Promise.withResolvers<void>()
+  opencode.delayLookup(opencode.session.id, lookup.promise)
+  await opencode.idle()
+  await opencode.emit("session.execution.succeeded")
+  await opencode.emit("session.execution.started")
+  await opencode.idle()
+  opencode.session.time.idle += 1
+  lookup.resolve()
+  await new Promise(setImmediate)
+  assert.deepEqual(opencode.reminders, [])
+  assert.equal(opencode.looks.length, 0)
+  await opencode.emit("session.execution.succeeded")
+  assert.equal(opencode.reminders.length, 1)
+})
+
+test("an unresolved child start blocks the parent's pending reminder", async () => {
+  const opencode = await loadPlugin("slow-child")
+  const reply = Promise.withResolvers<void>()
+  const lookup = Promise.withResolvers<void>()
+  opencode.delayReply(reply.promise)
+  await opencode.idle()
+  await opencode.emit("session.execution.succeeded")
+  opencode.delayLookup("child", lookup.promise)
+  await opencode.emit("session.execution.started", { sessionID: "child" })
+  reply.resolve()
+  await new Promise(setImmediate)
+  lookup.resolve()
+  await new Promise(setImmediate)
+  assert.deepEqual(opencode.reminders, [])
+})
+
+test("a parent can become idle while the sidecar identifies an earlier child start", async () => {
+  const opencode = await loadPlugin("late-parent")
+  const lookup = Promise.withResolvers<void>()
+  opencode.delayLookup("child", lookup.promise)
+  await opencode.emit("session.execution.started", { sessionID: "child" }, { created: 1 })
+  await opencode.idle()
+  await opencode.emit("session.execution.succeeded")
+  assert.deepEqual(opencode.reminders, [])
+  lookup.resolve()
+  await new Promise(setImmediate)
+  assert.equal(opencode.reminders.length, 1)
+})
+
+test("a slow lookup elsewhere cannot hold up a shell event", async () => {
+  const opencode = await loadPlugin("slow-lookup")
+  const reply = Promise.withResolvers<void>()
+  const lookup = Promise.withResolvers<void>()
+  opencode.delayReply(reply.promise)
+  await opencode.idle()
+  await opencode.emit("session.execution.succeeded")
+  opencode.delayLookup("other", lookup.promise)
+  await opencode.emit("session.inbox.delivered", { sessionID: "other" })
+  const event = opencode.emit("session.shell.started")
+  await new Promise(setImmediate)
+  reply.resolve()
+  await new Promise(setImmediate)
+  lookup.resolve()
+  await event
+  assert.deepEqual(opencode.reminders, [])
+})
+
+test("a prompt between the idle check and submission cancels the reminder", async () => {
+  const opencode = await loadPlugin("late-prompt")
+  const reply = Promise.withResolvers<void>()
+  opencode.delayReply(reply.promise)
+  await opencode.idle()
+  await opencode.emit("session.execution.succeeded")
+  opencode.api.get = async () => {
+    queueMicrotask(() => queueMicrotask(() => void opencode.runHook("prompt")))
+    return opencode.session
+  }
+  reply.resolve()
+  await new Promise(setImmediate)
+  assert.deepEqual(opencode.reminders, [])
+})
+
+test("a background wait in a words-only answer leaves a reminder for the result", async () => {
+  const opencode = await loadPlugin("notice")
+  await opencode.idle()
+  await opencode.emit("session.execution.succeeded")
+  assert.equal(opencode.reminders.length, 1)
+  await opencode.emit("session.execution.started")
+  opencode.messages.push(
+    { id: "m2", type: "user", text: opencode.reminders[0], metadata: REMINDER_METADATA },
+    { id: "m3", type: "assistant", time: { completed: 2 }, content: [{ type: "text", text: "The tests are running." }] },
+  )
+  opencode.waitForBackground()
+  await opencode.emit("session.step.ended", { finish: "tool-calls" })
+  await opencode.idle()
+  await opencode.emit("session.execution.succeeded")
+  assert.equal(opencode.looks.length, 2)
+  assert.equal(opencode.reminders.length, 1)
+  await opencode.emit("session.execution.started")
+  opencode.messages.push({ id: "m4", type: "synthetic", text: "The tests finished. Login failed." })
+  await opencode.idle()
+  await opencode.emit("session.execution.succeeded")
+  assert.equal(opencode.reminders.length, 2)
 })
 

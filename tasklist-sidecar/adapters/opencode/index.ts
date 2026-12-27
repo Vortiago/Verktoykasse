@@ -9,9 +9,10 @@ import { readSettings, type Settings } from "../../core/settings.js"
 import { createSidecar, type Host } from "../../core/sidecar.js"
 import { tasklistJob } from "../../jobs/tasklist/index.js"
 import { formatTasks } from "../../jobs/tasklist/tasks.js"
-import { REMINDER_METADATA, toMessages } from "./messages.ts"
+import { toMessages } from "./messages.ts"
 import { TasklistSidecar } from "./rpc.ts"
 import { createSessionTree } from "./session-tree.ts"
+import { followTurns, TURN_EVENTS } from "./turns.ts"
 
 const STATE_DIRECTORY = join(homedir(), ".opencode", "tasklist-sidecar")
 // Long enough for a local model that first finishes a request of the main model.
@@ -31,12 +32,7 @@ const STATE_EVENTS = [
 
 const EVENT_TYPES = [
   ...STATE_EVENTS,
-  "session.execution.started",
-  "session.inbox.delivered",
-  "session.step.ended",
-  "session.execution.succeeded",
-  "session.execution.interrupted",
-  "session.execution.failed",
+  ...TURN_EVENTS,
   "session.compaction.ended",
   "session.deleted",
 ] as const
@@ -66,8 +62,10 @@ export default Plugin.define({
       },
     })
 
+    const turns = await followTurns(ctx, controller.signal)
     const host: Host = {
       ...store,
+      ...turns.host,
       readMessages: async (sessionID) => toMessages(await ctx.session.context({ sessionID })),
       generate: (prompt) => generate(ctx, settings, prompt, controller.signal),
       log(sessionID, entry) {
@@ -75,10 +73,6 @@ export default Plugin.define({
         if (typeof entry.problem === "string") problems.set(sessionID, entry.problem)
         else problems.delete(sessionID)
         void rpc.events.emit("updated", { sessionID })
-      },
-      canRemind: async (sessionID) => (await ctx.session.get({ sessionID })).agent !== "plan",
-      async remind(sessionID, text) {
-        await ctx.session.prompt({ sessionID, text, metadata: REMINDER_METADATA })
       },
     }
 
@@ -101,7 +95,7 @@ export default Plugin.define({
     const pruning = setInterval(prune, PRUNE_INTERVAL_MS)
     pruning.unref()
     controller.signal.addEventListener("abort", () => clearInterval(pruning))
-    void followSessions(ctx, { sidecar, tree, compacted }, controller.signal)
+    void followSessions(ctx, { sidecar, tree, compacted, turns }, controller.signal)
     return () => controller.abort()
   },
 })
@@ -148,41 +142,31 @@ interface Followers {
   tree: ReturnType<typeof createSessionTree>
   /** Sessions whose next model call gets the list. */
   compacted: Set<string>
+  turns: Awaited<ReturnType<typeof followTurns>>
 }
 
-async function followSessions(ctx: Context, { sidecar, tree, compacted }: Followers, signal: AbortSignal) {
+async function followSessions(ctx: Context, { sidecar, tree, compacted, turns }: Followers, signal: AbortSignal) {
   if (signal.aborted) return
   try {
     for await (const event of ctx.event.subscribe({ types: [...EVENT_TYPES], signal })) {
+      if (event.location?.workspaceID !== ctx.location.workspaceID) continue
       const { sessionID } = event.data
-      void tree.refresh(sessionID).catch(reportTreeError)
       // OpenCode writes a summary in the background, long before it applies it. Only this event says
       // that the messages are gone. The next model call may follow at once, so nothing waits here.
-      if (event.type === "session.compaction.ended") compacted.add(sessionID)
-      else if (event.type === "session.deleted") {
+      if (event.type === "session.compaction.ended") {
+        turns.invalidate(sessionID, event.created)
+        compacted.add(sessionID)
+      } else if (event.type === "session.deleted") {
+        turns.forget(sessionID)
         sidecar.forget(sessionID)
         compacted.delete(sessionID)
-      } else if (!isStateEvent(event)) {
-        if (!(await isFollowed(ctx, sessionID)) || signal.aborted) continue
-        // The last step of a turn holds the final message. The look at the end of the turn reads it,
-        // and only that look knows that the main model has stopped.
-        if (event.type === "session.step.ended" && event.data.finish !== "tool-calls") continue
-        dispatch(sidecar, event.type, sessionID)
-      }
+      } else if (isStateEvent(event)) {
+        if (event.type === "session.archived") turns.invalidate(sessionID, event.created)
+      } else if (!turns.accept(sidecar, event)) continue
+      void tree.refresh(sessionID).catch(reportTreeError)
     }
   } catch (error) {
     if (!signal.aborted) console.error("tasklist-sidecar: the event stream ended", error)
-  }
-}
-
-// The stream carries the sessions of every location, and each location has its own copy of this
-// plugin. A subagent is part of its parent's task, so it gets no list.
-async function isFollowed(ctx: Context, sessionID: string): Promise<boolean> {
-  try {
-    const session = await ctx.session.get({ sessionID })
-    return !session.parentID && session.location.directory === ctx.location.directory
-  } catch {
-    return false // The session was deleted after the event.
   }
 }
 
@@ -192,23 +176,3 @@ const isStateEvent = <Event extends { type: string }>(event: Event): event is Ex
   (STATE_EVENTS as readonly string[]).includes(event.type)
 
 const reportTreeError = (error: unknown) => console.error("tasklist-sidecar: a session file was not written", error)
-
-function dispatch(
-  sidecar: ReturnType<typeof createSidecar>,
-  type: Exclude<(typeof EVENT_TYPES)[number], StateEvent | "session.compaction.ended" | "session.deleted">,
-  sessionID: string,
-) {
-  switch (type) {
-    case "session.execution.started":
-      return sidecar.turnStarted(sessionID)
-    case "session.inbox.delivered":
-      return void sidecar.promptDelivered(sessionID)
-    case "session.step.ended":
-      return void sidecar.stepEnded(sessionID)
-    case "session.execution.succeeded":
-      return void sidecar.turnEnded(sessionID)
-    case "session.execution.interrupted":
-    case "session.execution.failed":
-      return void sidecar.turnStopped(sessionID)
-  }
-}
