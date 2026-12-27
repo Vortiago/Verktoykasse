@@ -42,6 +42,17 @@ const labelFor = (message) => `[${message.role}]\n`;
  * @param {number} maxChars
  */
 export function formatTranscript(messages, maxChars) {
+  const { omitted, text } = transcriptExcerpt(messages, maxChars);
+  if (!omitted) return text;
+  return `(${omitted} older ${omitted === 1 ? "message" : "messages"} left out)\n\n${text}`;
+}
+
+/**
+ * The omitted count identifies the first included message without searching untrusted text.
+ * @param {readonly Message[]} messages
+ * @param {number} maxChars
+ */
+export function transcriptExcerpt(messages, maxChars) {
   /** @type {string[]} */
   const blocks = [];
   let left = maxChars;
@@ -52,9 +63,7 @@ export function formatTranscript(messages, maxChars) {
     blocks.unshift(label + shorten(message.text, left - label.length));
     left -= block.length;
   }
-  const omitted = messages.length - blocks.length;
-  if (omitted > 0) blocks.unshift(`(${omitted} older ${omitted === 1 ? "message" : "messages"} left out)`);
-  return blocks.join("\n\n");
+  return { omitted: messages.length - blocks.length, text: blocks.join("\n\n") };
 }
 
 /**

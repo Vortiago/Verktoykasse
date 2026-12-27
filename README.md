@@ -143,6 +143,11 @@ A directory is a skill when it holds a `SKILL.md`.
   `opencode plugin add` from the path in its
   [README](tasklist-sidecar/README.md).
 
+- **[summary-sidecar](summary-sidecar/README.md)**: one line in the OpenCode 2
+  sidebar describes the current work. Click it for an elevator pitch and any
+  measured results. The summary updates after your message and at the end of
+  the turn. Click **Refresh** for an update during a long turn.
+
 - **[opencode-auto-compact](opencode-auto-compact/README.md)**: an OpenCode 2
   plugin that compacts a session when a turn ends with a large context, or when
   the session is idle and its prompt cache is about to expire. It also replaces
