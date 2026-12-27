@@ -29,8 +29,8 @@ export function isReadOnlyCommand(command: string): boolean {
   if (READ_ONLY_PROGRAMS.has(program)) return true
   if (program === "git") return isReadOnlyGit(args)
   if (program === "sed") return args.length <= 3 && args[0] === "-n" && SED_PRINT.test(args[1] ?? "") && !args[2]?.startsWith("-")
-  const unsafe = UNSAFE_OPTIONS[program]
-  return unsafe !== undefined && !args.some((arg) => unsafe.test(arg))
+  if (!Object.hasOwn(UNSAFE_OPTIONS, program)) return false
+  return !args.some((arg) => UNSAFE_OPTIONS[program]?.test(arg))
 }
 
 function isReadOnlyGit(args: readonly string[]): boolean {
@@ -45,5 +45,7 @@ export function hidesAnotherCommand(command: string): boolean {
     .trim()
     .replace(/'[^']*'|"[^"$`\\]*"/g, "")
     .replace(/&?\d?>\s*\/dev\/null(?=\s|$)|\d?>&\d/g, "")
+  // An unquoted glob can expand to an option that runs code or writes a file.
+  if (/[*?[]/.test(unquoted) && !READ_ONLY_PROGRAMS.has(commandsIn(command)[0]?.words[0] ?? "")) return true
   return /[;&|<>`\n"'\\$(){}]/.test(unquoted)
 }

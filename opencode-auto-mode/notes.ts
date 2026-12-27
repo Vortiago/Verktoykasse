@@ -14,8 +14,9 @@ const SETUP_PROMPT = `Help me write my standing notes for auto mode. A reviewer 
 
 1. Read ${NOTES_FILE} if it exists. Keep what still holds.
 2. Read this project's AGENTS.md, CLAUDE.md and README.md, its CI and deploy config, and its git remotes. Do not open files that hold secrets, and do not copy a secret into the notes.
-3. Ask me, with the question tool, only what you could not find out: which servers and services are my own, which places are production, which risky actions I do often and accept, and what always needs my approval.
-4. Write the notes to ${NOTES_FILE} with the write tool. The permission prompt shows me the text, so do not ask for approval first.
+3. Explain that specific allow rules skip review and specific ask rules prompt me. Flag broad shell rules such as "python *" that auto mode ignores. Leave permission rules unchanged.
+4. Ask me, with the question tool, only what you could not find out: which servers and services are my own, which places are production, which risky actions I do often and accept, and what always needs my approval.
+5. Write the notes to ${NOTES_FILE} with the write tool. The permission prompt shows me the text, so do not ask for approval first.
 
 Rules for the notes:
 - At most 40 short lines of markdown. Put general notes first, then one heading for each project, with its folder path.

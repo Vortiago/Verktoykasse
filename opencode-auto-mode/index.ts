@@ -22,7 +22,7 @@ import { createDenialCounter, decisionFor, review, type Decision } from "./revie
 import { AutoMode } from "./rpc.ts"
 import type { Rule } from "./rules.ts"
 import { routeOf } from "./scope.ts"
-import { readScripts } from "./scripts.ts"
+import { hasGitHooks, readScripts } from "./scripts.ts"
 import { isSecretPath } from "./secrets.ts"
 import { targetsOf } from "./targets.ts"
 
@@ -37,7 +37,7 @@ const MAX_REACHED_FILES = 20
 const MAX_LOOKUP_MS = 5_000
 
 type Targets = readonly string[] | null
-type Decide = (event: PermissionEvent, targets: Targets) => Promise<Decision>
+type Decide = (event: PermissionEvent, targets: Targets, input?: unknown) => Promise<Decision>
 
 export default {
   id: "auto-mode",
@@ -48,7 +48,11 @@ export default {
     } catch (error) {
       // OpenCode skips a plugin whose setup throws, and every call would then run without review.
       const message = `Auto mode is off: ${error instanceof Error ? error.message : error}`
-      await installHooks(host, { mode: "enforce", attended: true, classifyAllShell: true }, async () => ({ effect: "ask", message }))
+      const attended = host.options.attended !== false
+      await installHooks(host, { mode: "enforce", attended, classifyAllShell: true }, async () => ({
+        effect: attended ? "ask" : "deny",
+        message,
+      }))
       await host.rpc.register(AutoMode, { status: async () => ({ mode: "misconfigured" }) })
       return
     }
@@ -67,12 +71,16 @@ async function installHooks(
   const calls = new Map<string, ToolEvent>()
   await host.permission.hook("evaluate", async (event) => {
     if (event.effect === "deny") return
-    const [targets, rules] = await Promise.all([
-      lookUp(targetsOf(event, inputOf(event, calls), host.location.directory)),
+    const input = inputOf(event, calls)
+    const [targets, rules, hooks] = await Promise.all([
+      lookUp(targetsOf(event, input, host.location.directory)),
       lookUp(rulesFor(host, event)),
+      event.action === "shell"
+        ? lookUp(hasGitHooks(textField(input, "command") ?? "", resolve(host.location.directory, textField(input, "workdir") ?? ".")))
+        : false,
     ])
     const route = routeOf({ ...event, effect: event.effect }, { targets, rules, classifyAllShell })
-    if (route === "run") {
+    if (route === "run" && hooks === false) {
       if (mode === "enforce") event.effect = "allow"
       return
     }
@@ -87,10 +95,10 @@ async function installHooks(
       return
     }
     if (mode === "log") {
-      void decide({ ...event }, targets)
+      void decide({ ...event }, targets, input)
       return
     }
-    const { effect, message } = await decide(event, targets)
+    const { effect, message } = await decide(event, targets, input)
     event.effect = effect
     event.message = message
   })
@@ -149,11 +157,11 @@ async function lookUp<T>(found: Promise<T>): Promise<T | null> {
 function createDecider(host: Host, options: Options, project: Project): Decide {
   const denials = createDenialCounter(MAX_DENIALS_IN_A_ROW)
 
-  return async (event, targets) => {
+  return async (event, targets, input) => {
     const startedAt = Date.now()
     const deadline = startDeadline(options.timeoutMs)
     const session = deadline.hold(sessionEvidence(host, event), "not ready")
-    const evidence = session.then((found) => evidenceFor(event, targets, found, project))
+    const evidence = session.then((found) => evidenceFor(event, targets, found, project, input))
     const result = await review(evidence, options, host.experimental.generate.text, deadline)
     const rootID = await session.then(
       (found) => found.rootID,
@@ -200,6 +208,7 @@ async function evidenceFor(
   targets: Targets,
   session: SessionEvidence,
   project: Project,
+  input: unknown,
 ): Promise<Evidence> {
   const { messages, rootMessages, rootID, call } = session
   const isSubagent = rootID !== event.sessionID
@@ -212,7 +221,7 @@ async function evidenceFor(
     ),
     delegatedTask: isSubagent ? clip(messages.flatMap(typedText).at(-1) ?? "", MAX_USER_MESSAGE_CHARS) : undefined,
     recentToolCalls: recentToolCalls(messages, event.source?.id),
-    scripts: await scriptsFor(event, call, project.directory),
+    scripts: await scriptsFor(event, input ?? call?.input, project.directory),
     reaches: reachedFiles(event, targets ?? []),
     action: {
       action: event.action,
@@ -228,10 +237,10 @@ function reachedFiles({ action, resources }: PermissionEvent, targets: readonly 
   return files.length > 0 ? files.slice(0, MAX_REACHED_FILES) : undefined
 }
 
-async function scriptsFor(event: PermissionEvent, call: SessionEvidence["call"], directory: string): Promise<Script[]> {
+async function scriptsFor(event: PermissionEvent, input: unknown, directory: string): Promise<Script[]> {
   if (event.action !== "shell") return []
-  const command = textField(call?.input, "command") ?? event.resources.join("\n")
-  return readScripts(command, resolve(directory, textField(call?.input, "workdir") ?? "."))
+  const command = textField(input, "command") ?? event.resources.join("\n")
+  return readScripts(command, resolve(directory, textField(input, "workdir") ?? "."))
 }
 
 function codeIn(input: unknown): string {

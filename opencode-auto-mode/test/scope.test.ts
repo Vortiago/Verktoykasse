@@ -45,6 +45,12 @@ test("a specific allow rule skips the reviewer", () => {
 })
 
 test("a blanket allow rule is set aside", () => {
+  for (const program of ["python.exe", "NODE.EXE", "npm.cmd", "python3.12.exe"]) {
+    assert.equal(route("shell", `${program} x`, [rule("allow", "shell", `${program} *`)]), "review", program)
+  }
+  for (const command of ["find . -*", "rg --*/*", "git diff *", "rg [a-z]*", "'rg' --*/*"]) {
+    assert.equal(route("shell", command, [rule("allow", "shell", `${command.split(" ")[0]} *`)]), "review", command)
+  }
   assert.equal(route("shell", "npm test", [rule("allow", "shell", "*")]), "review")
   assert.equal(route("shell", "python x.py", [rule("allow", "shell", "python *")]), "review")
   assert.equal(route("webfetch", "https://a.dev", [rule("allow", "webfetch", "*")]), "review")

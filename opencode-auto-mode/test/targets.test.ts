@@ -135,4 +135,7 @@ test("reviews a git command that prints a secret file, and shows the ones a comm
   assert.equal(await isGitReviewed("git show"), true)
   assert.equal(await isGitReviewed("git log -p -2"), true)
   assert.equal(await isGitReviewed("git log --oneline"), false)
+  git("add", ".env")
+  writeFileSync(join(repo, ".env"), "KEY=1\n")
+  assert.ok((await reached("git commit -m staged"))?.includes(".env"))
 })

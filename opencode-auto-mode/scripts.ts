@@ -48,8 +48,7 @@ export function scriptTargets(command: string): ScriptTargets {
     }
     if (program === "git") {
       const { chosen, rest } = takeFolderOption(args)
-      const call = gitCall(rest, within(folder, chosen))
-      if (call) targets.gitCalls.push(call)
+      targets.gitCalls.push(gitCall(rest, within(folder, chosen)))
     }
     const manager = findPackageManager(words)
     if (manager) {
@@ -58,6 +57,14 @@ export function scriptTargets(command: string): ScriptTargets {
     }
   }
   return targets
+}
+
+export async function hasGitHooks(command: string, directory: string): Promise<boolean> {
+  for (const call of scriptTargets(command).gitCalls) {
+    const files = await hookFiles({ ...call, folder: absolute(call.folder, directory) })
+    if (files.length) return true
+  }
+  return false
 }
 
 export async function readScripts(command: string, directory: string): Promise<Script[]> {

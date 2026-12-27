@@ -40,7 +40,7 @@ function matches(text: string, pattern: string): boolean {
     .replaceAll("*", ".*")
     .replaceAll("?", ".")
     .replace(/ \.\*$/, "( .*)?")
-  return new RegExp(`^${escaped}$`, "s").test(text.replaceAll("\\", "/"))
+  return new RegExp(`^${escaped}$`, process.platform === "win32" ? "si" : "s").test(text.replaceAll("\\", "/"))
 }
 
 /** True for a rule about a whole tool, such as OpenCode's own rule that allows everything. */
@@ -52,7 +52,8 @@ export function isBlanket({ action, resource }: Rule): boolean {
 export function runsAnything(pattern: string): boolean {
   const wildcard = pattern.search(WILDCARD)
   if (wildcard < 0) return false
-  const prefix = pattern.slice(0, wildcard)
+  const prefix = pattern.slice(0, wildcard).replaceAll("\\", "/")
+  if (/["']/.test(prefix)) return true
   if (/(^|\/)$/.test(prefix) && !prefix.includes(" ")) return true
 
   const endsInsideWord = !prefix.endsWith(" ")
@@ -69,5 +70,5 @@ export function runsAnything(pattern: string): boolean {
 
 /** `.venv/bin/python3.12` is `python`. */
 function programName(word = ""): string {
-  return (word.split("/").at(-1) ?? "").replace(/[\d.]+$/, "")
+  return (word.split("/").at(-1) ?? "").toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, "").replace(/[\d.]+$/, "")
 }

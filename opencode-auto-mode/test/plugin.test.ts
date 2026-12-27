@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -277,6 +278,29 @@ test("bad options stop every call that needs review, and name the mistake", asyn
   const snippet = { tool: "execute", sessionID: "s", agent: "build", messageID: "m", id: "c1", input: { code: "1" } }
   await assert.rejects(async () => before(snippet), /Auto mode is off/)
   assert.equal(prompts.length, 0)
+})
+
+test("bad options keep unattended calls and notes changes unattended", async () => {
+  const { evaluate } = await load({ options: { mode: "enforced", attended: false } })
+  assert.equal((await evaluate({})).effect, "deny")
+  assert.equal((await evaluate({ action: "edit", resources: [notesFile] })).effect, "deny")
+})
+
+test("git hooks reach review even under a matching allow rule", async () => {
+  const cwd = join(home, "checkout")
+  mkdirSync(join(cwd, "hooks"), { recursive: true })
+  execFileSync("git", ["init", "-q"], { cwd })
+  execFileSync("git", ["config", "core.hooksPath", "hooks"], { cwd })
+  for (const [command, hook] of [["git status", "post-index-change"], ["git add .", "post-index-change"], ["git fetch", "reference-transaction"]] as const) {
+    writeFileSync(join(cwd, "hooks", hook), "check me")
+    const { before, evaluate, prompts } = await load({
+      rules: [{ action: "shell", resource: command, effect: "allow" }],
+      answer: verdict("deny"),
+    })
+    await before(toolEvent("shell", { command, workdir: cwd }))
+    assert.equal((await evaluate({ resources: [command], source: source("c1") })).effect, "deny")
+    assert.ok(evidenceIn(prompts[0]).scripts.some(({ path }) => path.endsWith(hook)))
+  }
 })
 
 test("the user's notes reach the reviewer, as they are at the time of the call", async () => {

@@ -9,7 +9,7 @@ const PASSED_OPTION = /^(--cached|--staged|--merge-base|--|-\d+)$/
 
 /** Rejects when git cannot tell, for example for an option value that is not a revision. */
 export async function filesInPatch(args: readonly string[], folder: string): Promise<string[]> {
-  const [verb = "", ...rest] = args
+  const [verb = "", ...rest] = args[0] === "--no-pager" ? args.slice(1) : args
   const selection = rest.filter((arg) => PASSED_OPTION.test(arg) || !arg.startsWith("-"))
   if (verb === "commit") return committableFiles(folder)
   if (verb === "diff") return changedFiles(["diff", ...selection], folder)
@@ -21,11 +21,9 @@ export async function filesInPatch(args: readonly string[], folder: string): Pro
 
 /** Each changed file, because `-a` or a path adds to what is staged. */
 async function committableFiles(folder: string): Promise<string[]> {
-  try {
-    return await changedFiles(["diff", "HEAD"], folder)
-  } catch {
-    return changedFiles(["diff", "--cached"], folder) // Before the first commit there is no HEAD.
-  }
+  const staged = await changedFiles(["diff", "--cached"], folder)
+  const unstaged = await changedFiles(["diff"], folder)
+  return [...staged, ...unstaged]
 }
 
 async function changedFiles([verb = "", ...args]: readonly string[], folder: string): Promise<string[]> {
@@ -36,6 +34,7 @@ async function changedFiles([verb = "", ...args]: readonly string[], folder: str
 
 async function gitLines(args: readonly string[], folder: string): Promise<string[]> {
   const options = { cwd: folder, maxBuffer: 16_000_000 }
-  const { stdout } = await promisify(execFile)("git", ["-c", "core.quotePath=false", ...args], options)
+  const safe = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false"]
+  const { stdout } = await promisify(execFile)("git", [...safe, ...args], options)
   return stdout.split("\n").filter(Boolean)
 }

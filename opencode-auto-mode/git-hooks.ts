@@ -28,12 +28,13 @@ const HOOKS: Record<string, string[]> = {
   am: ["applypatch-msg", "pre-applypatch", "post-applypatch"],
 }
 
-export function gitCall(args: readonly string[], folder: string): GitCall | undefined {
+export function gitCall(args: readonly string[], folder: string): GitCall {
   const verb = args.find((arg) => Object.hasOwn(HOOKS, arg))
-  if (!verb) return undefined
-  const options = args.slice(0, args.indexOf(verb))
+  const options = verb ? args.slice(0, args.indexOf(verb)) : args
   const config = options.filter((arg) => /^core\.hookspath=/i.test(arg)).flatMap((setting) => ["-c", setting])
-  return { folder, hookNames: HOOKS[verb] ?? [], config }
+  // Even a status check can refresh the index.
+  const hookNames = [...(verb ? HOOKS[verb] ?? [] : []), "post-index-change", "reference-transaction"]
+  return { folder, hookNames, config }
 }
 
 export async function hookFiles({ folder, hookNames, config }: GitCall): Promise<string[]> {

@@ -23,8 +23,8 @@ denies it with a reason, or asks you.
 3. Work as usual. The plugin starts in `log` mode, which applies no verdict. Keep
    your permission rules until step 5, because nothing else protects you yet.
 4. Read the verdicts in `~/.opencode/auto-mode/log.jsonl`.
-5. If they look right, set `mode` to `enforce`, and restart OpenCode. You can then
-   remove your `allow` and `ask` rules.
+5. If they look right, set `mode` to `enforce`. Check for `auto mode: on` before
+   you remove any `allow` or `ask` rules.
 
 The status line under the prompt shows `auto mode: log` or `auto mode: on`. With
 `auto mode: bad options`, each call that needs a check asks you. No label means that
@@ -44,7 +44,7 @@ The first step that fits decides, in the same order as in Claude Code:
 1. Your own specific permission rules. `deny` blocks, `ask` asks you, and `allow`
    runs the call.
 2. Reads and edits in the project run. So do read-only commands, such as `ls`, `rg`
-   and `git status`.
+   and `git status` without hooks.
 3. The reviewer checks everything else.
 
 **You need no `allow` or `ask` rules.** Add one, such as `npm test*`, to skip the
