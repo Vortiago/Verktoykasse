@@ -16,3 +16,10 @@ export async function readShownFile(path: string): Promise<string> {
   if (found.size > MAX_BYTES) throw new Error(`${found.size} bytes is too large`)
   return readFile(target, "utf8")
 }
+
+export async function exists(path: string): Promise<boolean> {
+  return stat(path).then(
+    () => true,
+    () => false,
+  )
+}

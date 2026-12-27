@@ -1,8 +1,8 @@
 // Finds the project code that npm, pnpm, yarn or bun runs, with the hooks that run unasked at install.
 // When unsure it shows too much: a script that does not run costs less than one the reviewer misses.
-import { glob, stat } from "node:fs/promises"
+import { glob } from "node:fs/promises"
 import { dirname, isAbsolute, join, resolve } from "node:path"
-import { readShownFile } from "./files.ts"
+import { exists, readShownFile } from "./files.ts"
 
 export interface PackageCall {
   /** The scripts to show if the manifest has them. */
@@ -143,11 +143,4 @@ async function matchingFolders(root: string, patterns: readonly string[]): Promi
     for await (const manifest of manifests) folders.push(join(root, dirname(manifest)))
   }
   return folders.sort()
-}
-
-async function exists(path: string): Promise<boolean> {
-  return stat(path).then(
-    () => true,
-    () => false,
-  )
 }

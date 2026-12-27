@@ -30,7 +30,7 @@ before(() => {
 after(() => rmSync(directory, { recursive: true, force: true }))
 
 test("finds the script each kind of command runs", () => {
-  assert.deepEqual(scriptTargets("python3 -u tools/gen.py --out x"), { files: ["tools/gen.py"], packageCalls: [] })
+  assert.deepEqual(scriptTargets("python3 -u tools/gen.py --out x"), { files: ["tools/gen.py"], packageCalls: [], gitCalls: [] })
   assert.deepEqual(scriptTargets("bash deploy").files, ["deploy"])
   assert.deepEqual(scriptTargets("./run.sh now").files, ["run.sh"])
   assert.deepEqual(scriptTargets("FOO=1 node 'a b.mjs'").files, ["a b.mjs"])

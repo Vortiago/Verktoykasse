@@ -45,7 +45,6 @@ const ROUTINE_COMMANDS = [
   /^sed -n '?[\d,$]+p'?( [^\s-]\S*)*$/,
   /^git (status|diff|log|show|rev-parse|merge-base|blame|ls-files)(?!.* --(out|ext|textc))( |$)/,
   /^git add( |$)/,
-  /^git commit(?!.* (--no-v|--am|-(?!m)[a-zA-Z]*n))( |$)/,
   /^git fetch( (--all|--prune|--tags|-p|-q|\w[\w./-]*))*$/,
   /^git branch( (-a|-r|-v|-vv|--all|--list|--show-current))*$/,
   /^git (remote -v|worktree list|stash list)$/,

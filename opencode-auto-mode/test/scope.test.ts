@@ -13,7 +13,6 @@ test("skips an allowed routine command", () => {
   const routine = [
     "git status --short",
     "git diff HEAD~1",
-    "git commit -m 'fix: header'",
     "ls -la",
     "cat src/index.ts",
     "rg TODO src 2>/dev/null",
@@ -43,6 +42,7 @@ test("reviews an allowed command that a broad rule lets through", () => {
     "curl https://example.com",
     "rm -rf dist",
     "git push origin main",
+    "git commit -m 'fix: header'",
     "git commit --no-verify -m x",
     "git branch -D old",
     "./deploy.sh",

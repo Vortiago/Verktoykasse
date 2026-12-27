@@ -4,12 +4,14 @@ import { dirname, relative } from "node:path"
 import { absolute, commandsIn, SHELL_INLINE_CODE, SHELLS, within } from "./commands.ts"
 import { clip, type Script } from "./evidence.ts"
 import { readShownFile } from "./files.ts"
+import { gitCall, hookFiles, type GitCall } from "./git-hooks.ts"
 import { findPackageManager, packageCall, readPackageCall, type PackageCall } from "./package-calls.ts"
 
 export interface ScriptTargets {
-  /** Relative to where the command starts, as is the folder of a package call. */
+  /** Relative to where the command starts, as is the folder of each call. */
   files: string[]
   packageCalls: PackageCall[]
+  gitCalls: GitCall[]
 }
 
 const MAX_SCRIPTS = 16
@@ -20,12 +22,17 @@ const FOLDER_OPTION = /^(?:--(?:prefix|dir|cwd|directory)(?:=(.+))?|-C(.+)?)$/
 const INLINE_CODE = /^(-c|-e|-p|-m|-pe|--eval|--print)$/
 
 export function scriptTargets(command: string): ScriptTargets {
-  const targets: ScriptTargets = { files: [], packageCalls: [] }
+  const targets: ScriptTargets = { files: [], packageCalls: [], gitCalls: [] }
   for (const { folder, words, program, args } of commandsIn(command)) {
     const file = scriptFile(program, args)
     if (file) targets.files.push(within(folder, file))
     if (program === "make") {
       targets.files.push(within(within(folder, takeFolderOption(args).chosen), "Makefile"))
+    }
+    if (program === "git") {
+      const { chosen, rest } = takeFolderOption(args)
+      const call = gitCall(rest, within(folder, chosen))
+      if (call) targets.gitCalls.push(call)
     }
     const manager = findPackageManager(words)
     if (manager) {
@@ -55,6 +62,9 @@ export async function readScripts(command: string, directory: string): Promise<S
         commands.push({ command: body, folder: dirname(manifest) })
       }
       for (const file of files) await addFile(file)
+    }
+    for (const call of targets.gitCalls) {
+      for (const file of await hookFiles({ ...call, folder: absolute(call.folder, folder) })) await addFile(file)
     }
     for (const file of targets.files) await addFile(absolute(file, folder))
   }
