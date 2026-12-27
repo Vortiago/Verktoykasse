@@ -128,13 +128,13 @@ A directory is a skill when it holds a `SKILL.md`.
   `opencode plugin add` from the path in its
   [README](opencode-plan-accept/README.md).
 
-- **[opencode-tasklist](opencode-tasklist/README.md)**: an OpenCode 2 plugin
-  that gives the agent a persistent task list with Claude Code's `Task*` tools.
-  It injects the list once after a compaction, nudges the model when a stop
-  leaves tasks open, and shows the list in the TUI sidebar, local or remote.
-  Install it with
+- **[tasklist-sidecar](tasklist-sidecar/README.md)**: a small model that follows
+  an OpenCode 2 session, keeps its task list in the TUI sidebar, and reminds the
+  main model of what is open. The main model has no task tools. The model and
+  its effort are plugin options. The core and the job are free of OpenCode, as a
+  base for other sidecars and other tools. Install it with
   `opencode plugin add` from the path in its
-  [README](opencode-tasklist/README.md).
+  [README](tasklist-sidecar/README.md).
 
 ## Install
 
