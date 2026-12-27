@@ -8,13 +8,17 @@ import type { Context } from "@opencode/plugin/promise/plugin"
 import { createCompactor, type Host } from "./core/compactor.js"
 import { createLog } from "./core/log.js"
 import { replacePrompt } from "./core/prompt.js"
-import { readLog, readSettings } from "./core/settings.js"
+import { cacheLifetime, turnEndLimit } from "./core/limits.js"
+import { readLog, readSettings, readSidebar } from "./core/settings.js"
+import { Compaction } from "./rpc.ts"
 
 const EVENT_TYPES = [
   "session.execution.started",
   "session.step.started",
   "session.step.ended",
   "session.execution.succeeded",
+  "session.model.selected",
+  "session.compaction.started",
   "session.compaction.ended",
   "session.compaction.failed",
   "session.deleted",
@@ -31,11 +35,40 @@ export default Plugin.define({
       file: join(homedir(), ".opencode", "auto-compact", "log.jsonl"),
       everything: readLog(ctx.options),
     })
-    const compactor = createCompactor({ host: createHost(ctx, log), settingsFor: readSettings(ctx.options) })
+    const host = createHost(ctx, log)
+    const settingsFor = readSettings(ctx.options)
+    const changed = readSidebar(ctx.options) ? notify : undefined
+    const compactor = createCompactor({ host, settingsFor, changed })
+    const rpc = await ctx.rpc.register(Compaction, {
+      status: async (input) => {
+        if (!changed) return {}
+        const { sessionID } = input as { sessionID: string }
+        const { followed, model } = await host.readSession(sessionID)
+        if (!followed || !model) return {}
+        const info = await host.readModel(model)
+        if (!info) return {}
+        const settings = settingsFor(model)
+        const { context, input: maxInput } = info.window
+        const window = Math.min(context || Infinity, maxInput || Infinity)
+        const lifetime = cacheLifetime(model.providerID, info.ttl)
+        return {
+          ...compactor.status(sessionID, model),
+          ...(Number.isFinite(window) ? { window } : {}),
+          limit: Math.ceil(turnEndLimit(info.window, settings)),
+          ...(settings.idle ? { min: settings.idle.min } : {}),
+          ...(lifetime ? { lifetime } : {}),
+        }
+      },
+    })
+    function notify(sessionID: string) {
+      void rpc.events.emit("updated", { sessionID }).catch((error) => {
+        log({ event: "error", during: "sidebar update", error: String(error) })
+      })
+    }
     await usePrompt(ctx, log, readFileSync(new URL("./prompt.md", import.meta.url), "utf8").trim())
 
     const controller = new AbortController()
-    void followSessions(ctx, compactor, log, controller.signal)
+    void followSessions(ctx, compactor, log, controller.signal, changed)
     return () => {
       controller.abort()
       compactor.dispose()
@@ -89,14 +122,14 @@ function subscribe(ctx: Context, signal: AbortSignal) {
   return ctx.event.subscribe({ types: [...EVENT_TYPES], signal })
 }
 
-async function followSessions(ctx: Context, compactor: Compactor, log: Log, signal: AbortSignal): Promise<void> {
+async function followSessions(ctx: Context, compactor: Compactor, log: Log, signal: AbortSignal, changed?: (id: string) => void): Promise<void> {
   try {
     for await (const event of subscribe(ctx, signal)) {
       // Not awaited: a new turn must be seen while the end of the last one is still checked.
       // One failed call must not end the loop, because every session of this location depends on it.
       void dispatch(compactor, event).catch((error) => {
         log({ event: "error", sessionID: event.data.sessionID, during: event.type, error: String(error) })
-      })
+      }).finally(() => changed?.(event.data.sessionID))
     }
   } catch (error) {
     if (!signal.aborted) log({ event: "error", during: "the event stream", error: String(error) })
@@ -114,6 +147,8 @@ async function dispatch(compactor: Compactor, event: SessionEvent): Promise<void
       return compactor.stepEnded(sessionID, event.data.tokens)
     case "session.execution.succeeded":
       return compactor.turnEnded(sessionID)
+    case "session.compaction.started":
+      return compactor.compactionStarted(sessionID)
     case "session.compaction.ended": {
       const { reason, cost, tokens } = event.data
       return compactor.compactionEnded(sessionID, { reason, cost, tokens })

@@ -12,7 +12,7 @@ const DEFAULTS = { threshold: "70%", max: 300_000, idle: { min: 150_000 }, waitF
  * @returns {(model: ModelRef) => Settings}
  */
 export function readSettings(options) {
-  const { models = {}, log, ...general } = options;
+  const { models = {}, log, sidebar, ...general } = options;
   const base = merge(DEFAULTS, general, "options");
   const overrides = Object.entries(record(models, "models")).map(([pattern, value]) => ({
     pattern,
@@ -34,6 +34,11 @@ export function readSettings(options) {
  */
 export function readLog({ log = false }) {
   return readBoolean(log, "options.log");
+}
+
+/** @param {Readonly<Record<string, unknown>>} options */
+export function readSidebar({ sidebar = false }) {
+  return readBoolean(sidebar, "options.sidebar");
 }
 
 /**

@@ -1,0 +1,120 @@
+// The server sends changes. Only the visible countdown ticks locally.
+import { Plugin, usePlugin } from "@opencode/plugin/tui"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { rows, type Native, type Status } from "./core/sidebar.js"
+import { Compaction } from "./rpc.ts"
+
+function Panel(props: { sessionID: string }) {
+  const context = usePlugin()
+  const rpc = context.client.rpc(Compaction)
+  const [state, setState] = createSignal<Status>()
+  const [native, setNative] = createSignal<Native>({})
+  const [now, setNow] = createSignal(Date.now())
+
+  createEffect(() => {
+    const sessionID = props.sessionID
+    setState(undefined)
+    let revision = 0
+    async function refresh() {
+      const request = ++revision
+      try {
+        const result = await rpc.status({ sessionID }) as Status
+        if (request !== revision) return
+        setState(result.limit ? result : undefined)
+      } catch {
+        // A disconnected server cannot confirm that the timer is still active.
+        if (request !== revision) return
+        setState(undefined)
+      }
+    }
+    let stop: (() => void) | undefined
+    function connect() {
+      stop?.()
+      stop = rpc.events.on("updated", ({ data }) => {
+        if (data.sessionID === sessionID) void refresh()
+      })
+      void refresh()
+    }
+    connect()
+    const off = context.data.on("server.connected", connect)
+    const updated = context.data.on("config.updated", connect)
+    onCleanup(() => {
+      revision++
+      stop?.()
+      off()
+      updated()
+    })
+  })
+
+  const visible = createMemo(() => Boolean(state()))
+  createEffect(() => {
+    const directory = context.data.session.get(props.sessionID)?.location.directory
+    if (!visible()) return
+    let revision = 0
+    async function readNative() {
+      const request = ++revision
+      const options: Native = {}
+      try {
+        const entries = await context.client.config.get({ location: { directory } })
+        for (const entry of entries) {
+          if (entry.type === "document") Object.assign(options, entry.info.compaction)
+        }
+      } catch {
+        // Older servers may only support the default estimate.
+      }
+      if (request === revision) setNative(options)
+    }
+    void readNative()
+    const off = context.data.on("config.updated", readNative)
+    onCleanup(() => {
+      revision++
+      off()
+    })
+  })
+
+  createEffect(() => {
+    if (!state()?.idleAt) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    onCleanup(() => clearInterval(timer))
+  })
+
+  // A session opened after a server reload can already have a measured response.
+  function measured(status: Status) {
+    if (status.size !== undefined) return status
+    const model = context.data.session.get(props.sessionID)?.model
+    const messages = context.data.session.message.list(props.sessionID)
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i]
+      if (message.type === "compaction" && message.status === "completed") break
+      if (message.type !== "assistant" || !message.tokens) continue
+      if (model && (message.model.id !== model.id || message.model.providerID !== model.providerID)) break
+      const { input, output, cache } = message.tokens
+      if (input + cache.read + cache.write > 0) return { ...status, size: input + output + cache.read + cache.write }
+    }
+    return status
+  }
+
+  return (
+    <Show when={state()}>
+      {(status: () => Status) => (
+        <box flexDirection="column">
+          <text fg={context.theme.text.muted}>Compaction</text>
+          <For each={rows(measured(status()), native(), context.data.session.status(props.sessionID) === "running", now())}>
+            {(line) => <text fg={context.theme.text.base}>{line}</text>}
+          </For>
+        </box>
+      )}
+    </Show>
+  )
+}
+
+export default Plugin.define({
+  id: "auto-compact.tui",
+  setup(context) {
+    return context.ui.slot({
+      append: "sidebar.content",
+      render: ({ sessionID }) => <Panel sessionID={sessionID} />,
+    })
+  },
+})

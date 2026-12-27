@@ -32,12 +32,17 @@ Change the limits in your OpenCode config, for every model or for some:
     "idle": { "min": 150000 },   // smallest context to compact in a break, or false
     "waitForSubagents": false,   // true: do not compact while a subagent runs
     "log": false,                // true: log each compaction and its cost
+    "sidebar": false,            // true: show limits and the idle countdown
     "models": {
       "openai/*": { "max": 260000 }  // OpenAI charges more above 272k
     }
   }
 }
 ```
+
+With `"sidebar": true`, **Compaction** shows the last measured context, tokens
+left and time until the idle check. `~` marks OpenCode's estimated mid-turn
+limit. A dash means there is no measurement yet.
 
 **Do you use Claude?** Its cache lasts only 5 minutes by default, so a short
 break is enough to compact. Make it last an hour:

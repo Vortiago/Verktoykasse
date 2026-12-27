@@ -31,6 +31,7 @@ const largeTurn = [
 function fakeContext({ subscribe, readModels = async () => models, compact }) {
   return /** @type {any} */ ({
     options: {},
+    rpc: { register: async () => ({ events: { emit: async () => {} } }) },
     location: { directory: "/work" },
     event: { subscribe },
     model: { list: readModels },
@@ -45,6 +46,22 @@ function fakeContext({ subscribe, readModels = async () => models, compact }) {
 
 /** Lets the pending promises settle. */
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("the sidebar returns the active model override only when enabled", async (t) => {
+  for (const sidebar of [false, true]) {
+    const ctx = fakeContext({ async *subscribe() { yield* largeTurn; }, compact: () => {} });
+    ctx.options = { sidebar, models: { "anthropic/*": { max: 260_000 } } };
+    const register = t.mock.method(ctx.rpc, "register");
+    const stop = await plugin.setup(ctx);
+    t.after(() => stop?.());
+    await settle();
+    const methods = register.mock.calls[0].arguments[1];
+    const result = await methods.status({ sessionID: "s" });
+    assert.deepEqual(result, sidebar ? {
+      size: 400_000, window: 432_000, limit: 260_000, min: 150_000, lifetime: 300_000, compacting: true,
+    } : {});
+  }
+});
 
 test("a call that fails during one turn does not stop the plugin from compacting the next", async (t) => {
   const readModels = t.mock.fn(async () => models);
