@@ -44,7 +44,8 @@ With `"sidebar": true`, each bar fills towards its own compaction limit:
 
 - **Automatic** shows tokens left before the plugin compacts after a turn.
 - **Safety net** estimates how many tokens remain before OpenCode compacts during a turn.
-- **Idle** counts down to the idle check. **Current Cache TTL** shows the full cache lifetime.
+- **Idle** counts down to the idle check. Reloading the plugin preserves the original deadline.
+- **Current Cache TTL** shows the full cache lifetime.
 
 **Do you use Claude?** Its cache lasts only 5 minutes by default, so a short
 break is enough to compact. Make it last an hour:
