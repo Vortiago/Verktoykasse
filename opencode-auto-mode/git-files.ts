@@ -11,12 +11,21 @@ const PASSED_OPTION = /^(--cached|--staged|--merge-base|--|-\d+)$/
 export async function filesInPatch(args: readonly string[], folder: string): Promise<string[]> {
   const [verb = "", ...rest] = args
   const selection = rest.filter((arg) => PASSED_OPTION.test(arg) || !arg.startsWith("-"))
-  if (verb === "commit") return changedFiles(["diff", "--cached"], folder)
+  if (verb === "commit") return committableFiles(folder)
   if (verb === "diff") return changedFiles(["diff", ...selection], folder)
   const printsPatch = verb === "show" || (verb === "log" && rest.some((arg) => PRINTS_PATCH.test(arg)))
   // `HEAD:file` names its file, so the command shows it already.
   if (!printsPatch || selection.some((arg) => arg.includes(":"))) return []
   return changedFiles([verb, "--format=", ...selection], folder)
+}
+
+/** Each changed file, because `-a` or a path adds to what is staged. */
+async function committableFiles(folder: string): Promise<string[]> {
+  try {
+    return await changedFiles(["diff", "HEAD"], folder)
+  } catch {
+    return changedFiles(["diff", "--cached"], folder) // Before the first commit there is no HEAD.
+  }
 }
 
 async function changedFiles([verb = "", ...args]: readonly string[], folder: string): Promise<string[]> {

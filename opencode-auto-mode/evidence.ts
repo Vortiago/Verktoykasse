@@ -48,14 +48,20 @@ const MAX_CALL_INPUT = 400
 const READ_ONLY_TOOLS = new Set(["read", "glob", "grep", "skill", "question"])
 
 export function userMessages(messages: readonly Message[]): string[] {
-  return messages.flatMap((message) => {
-    if (message.type === "user") return message.text?.trim() ? [message.text] : []
-    return toolParts(message).flatMap((part) => {
-      if (part.name !== "question" || part.state?.status !== "completed") return []
-      const answer = (part.state.content ?? []).flatMap((item) => item.text ?? []).join("\n")
-      return answer ? [`[answer to a question] ${answer}`] : []
-    })
+  return messages.flatMap((message) => [...typedText(message), ...questionAnswers([message])])
+}
+
+/** In a subagent's session a user message holds the parent agent's text, but only the user answers a question. */
+export function questionAnswers(messages: readonly Message[]): string[] {
+  return messages.flatMap(toolParts).flatMap((part) => {
+    if (part.name !== "question" || part.state?.status !== "completed") return []
+    const answer = (part.state.content ?? []).flatMap((item) => item.text ?? []).join("\n")
+    return answer ? [`[answer to a question] ${answer}`] : []
   })
+}
+
+export function typedText(message: Message): string[] {
+  return message.type === "user" && message.text?.trim() ? [message.text] : []
 }
 
 /** Keeps the first message, which usually states the task, and the newest ones. */

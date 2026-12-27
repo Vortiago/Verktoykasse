@@ -79,6 +79,26 @@ test("reviews a routine command that hides another one", () => {
   for (const command of hidden) assert.equal(allowedShell(command), true, command)
 })
 
+test("reads a command as the shell does, so quotes, tabs and braces hide no option or file", () => {
+  for (const command of [
+    "rg '--pre=./x' a b",
+    'rg "--pre" ./x a',
+    "rg --p're'=./x a",
+    "rg a\t--pre=./x",
+    "find . '-exec' ./x '{}' ';'",
+    "find . -ex\"ec\" ./x",
+    "git diff '--output=x'",
+    "cat {,.}env",
+    "cat .en{v,x}",
+    "npx eslint '--config=/tmp/x.js' .",
+  ]) {
+    assert.equal(allowedShell(command), true, command)
+  }
+  for (const command of ["rg 'a b' src", "rg 'function \\w+\\{' src", "find . -name '*.ts'", "grep -n '{' a.ts"]) {
+    assert.equal(allowedShell(command), false, command)
+  }
+})
+
 test("reviews a test or lint tool that a flag or a path points at outside code", () => {
   for (const command of [
     "npx eslint -c /tmp/x.js .",

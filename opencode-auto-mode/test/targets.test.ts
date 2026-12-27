@@ -124,6 +124,10 @@ test("reviews a git command that prints a secret file, and shows the ones a comm
   assert.equal(await isGitReviewed("git diff --cached"), true)
   assert.ok((await reached("cd src && git commit -m x"))?.includes(".env"))
   git("commit", "--no-verify", "-qm", "feat: b")
+  writeFileSync(join(repo, ".env"), "KEY=2\n")
+  for (const command of ["git commit -am x", "git commit --all", "git commit .env -m x"]) {
+    assert.ok((await reached(command))?.includes(".env"), command)
+  }
   assert.equal(await isGitReviewed("git show"), true)
   assert.equal(await isGitReviewed("git log -p -2"), true)
   assert.equal(await isGitReviewed("git log --oneline"), false)

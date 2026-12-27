@@ -5,7 +5,9 @@ import {
   clip,
   findToolInput,
   firstAndNewest,
+  questionAnswers,
   recentToolCalls,
+  typedText,
   userMessages,
   type Evidence,
   type Message,
@@ -219,13 +221,14 @@ async function evidenceFor(
 ): Promise<Evidence> {
   const { messages, rootMessages, rootID, call } = session
   const isSubagent = rootID !== event.sessionID
+  const fromUser = [...userMessages(rootMessages), ...(isSubagent ? questionAnswers(messages) : [])]
   return {
     ...project,
     userNotes: await readNotes(),
-    userMessages: firstAndNewest(userMessages(rootMessages), MAX_USER_MESSAGES).map((text) =>
+    userMessages: firstAndNewest(fromUser, MAX_USER_MESSAGES).map((text) =>
       clip(text, MAX_USER_MESSAGE_CHARS),
     ),
-    delegatedTask: isSubagent ? clip(userMessages(messages).at(-1) ?? "", MAX_USER_MESSAGE_CHARS) : undefined,
+    delegatedTask: isSubagent ? clip(messages.flatMap(typedText).at(-1) ?? "", MAX_USER_MESSAGE_CHARS) : undefined,
     recentToolCalls: recentToolCalls(messages, event.source?.id),
     scripts: await scriptsFor(event, call, project.directory),
     reaches: reachedFiles(event, targets ?? []),

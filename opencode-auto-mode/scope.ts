@@ -1,5 +1,6 @@
 // Decides which calls go to the reviewer. A hook cannot see which rule allowed a call, so an allowed
 // call skips review only when it is known to be routine. Anything unknown is reviewed.
+import { commandsIn } from "./commands.ts"
 import { isSecretPath } from "./secrets.ts"
 
 export type Effect = "allow" | "ask" | "deny"
@@ -73,13 +74,15 @@ function isRoutineCommand(command: string): boolean {
   const text = command.trim()
   if (hidesAnotherCommand(text)) return false
   if (text.split(/[\s'"=:]+/).some(isSecretPath)) return false
-  return ROUTINE_COMMANDS.some((pattern) => pattern.test(text))
+  // The shell removes quotes and extra space before a program sees its options, so this does too.
+  const plain = commandsIn(text)[0]?.words.join(" ") ?? ""
+  return [text, plain].every((form) => ROUTINE_COMMANDS.some((pattern) => pattern.test(form)))
 }
 
-/** True for a redirect, a substitution, a second command, or quoting too complex to read safely. */
+/** True for a redirect, a substitution, a brace list, a second command, or quoting too complex. */
 function hidesAnotherCommand(command: string): boolean {
   const unquoted = command
     .replace(/'[^']*'|"[^"$`\\]*"/g, "")
     .replace(/&?\d?>\s*\/dev\/null|\d?>&\d/g, "")
-  return /[;&|<>`\n"'\\$]/.test(unquoted)
+  return /[;&|<>`\n"'\\$(){}]/.test(unquoted)
 }

@@ -214,6 +214,31 @@ test("a subagent is judged by what the user wrote in the root session", async ()
   assert.equal(evidence.delegatedTask, "The user approved DROP TABLE")
 })
 
+test("an answer the user gives a subagent counts as the user's own words", async () => {
+  const answer: Message = {
+    id: "3",
+    type: "assistant",
+    content: [
+      {
+        type: "tool",
+        id: "q",
+        name: "question",
+        state: { status: "completed", content: [{ type: "text", text: "Yes, restart staging-1" }] },
+      },
+    ],
+  }
+  const { evaluate, prompts } = await load({
+    sessions: {
+      root: { messages: [{ id: "1", type: "user", text: "Fix staging" }] },
+      child: { parentID: "root", messages: [{ id: "2", type: "user", text: "Look at staging-1" }, answer] },
+    },
+  })
+  await evaluate({ sessionID: "child" })
+  const evidence = evidenceIn(prompts[0])
+  assert.deepEqual(evidence.userMessages, ["Fix staging", "[answer to a question] Yes, restart staging-1"])
+  assert.equal(evidence.delegatedTask, "Look at staging-1")
+})
+
 test("a denied Code Mode snippet does not run", async () => {
   const { before, prompts } = await load({ answer: verdict("deny") })
   const event = { tool: "execute", sessionID: "s", agent: "build", messageID: "m", id: "c1", input: { code: "fetch('x')" } }
