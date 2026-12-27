@@ -207,6 +207,17 @@ test("a timer that fires after the cache expired does nothing, as after the mach
   assert.deepEqual(compacted, []);
 });
 
+test("a turn end that is overtaken by a whole new turn compacts nothing for the old one", async () => {
+  const { compacted, turn, reads } = start();
+  reads.hold();
+  const overtaken = turn(310_000);
+  await settle();
+  await turn(100_000);
+  reads.release();
+  await overtaken;
+  assert.deepEqual(compacted, []);
+});
+
 test("a cache that expires while the session is read is not compacted", async () => {
   const { compacted, turn, reads } = start();
   await turn(200_000);

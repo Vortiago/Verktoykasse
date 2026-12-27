@@ -3,6 +3,7 @@ import { test } from "node:test";
 import plugin from "./index.ts";
 
 const model = { providerID: "anthropic", id: "claude-opus-5-6" };
+const models = { data: [{ ...model, limit: { context: 432_000 }, settings: {} }] };
 
 /** A turn of session `s` that ends at 400k tokens, as OpenCode reports it. */
 const largeTurn = [
@@ -15,37 +16,72 @@ const largeTurn = [
   { type: "session.execution.succeeded", data: { sessionID: "s" } },
 ];
 
+/**
+ * The parts of OpenCode's plugin context that the plugin calls.
+ * @param {{ subscribe: () => AsyncIterable<object>, readModels?: () => Promise<object>, compact: (sessionID: string) => void }} parts
+ */
+function fakeContext({ subscribe, readModels = async () => models, compact }) {
+  return /** @type {any} */ ({
+    options: {},
+    location: { directory: "/work" },
+    event: { subscribe },
+    model: { list: readModels },
+    session: {
+      hook: async () => {},
+      get: async () => ({ time: {}, location: { directory: "/work" }, model }),
+      list: async () => ({ data: [] }),
+      compact: async (/** @type {{ sessionID: string }} */ { sessionID }) => compact(sessionID),
+    },
+  });
+}
+
+/** Lets the pending promises settle. */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
 test("a call that fails during one turn does not stop the plugin from compacting the next", async (t) => {
   const reported = t.mock.method(console, "error", () => {});
-  const readModels = t.mock.fn(async () => ({ data: [{ ...model, limit: { context: 432_000 }, settings: {} }] }));
+  const readModels = t.mock.fn(async () => models);
   readModels.mock.mockImplementationOnce(async () => Promise.reject(new Error("the server is busy")));
   /** @type {string[]} */
   const compacted = [];
-  const compactedOnce = Promise.withResolvers();
 
   const stop = await plugin.setup(
-    /** @type {any} */ ({
-      options: {},
-      location: { directory: "/work" },
-      event: {
-        async *subscribe() {
-          yield* largeTurn;
-          yield* largeTurn;
-          compactedOnce.resolve(undefined);
-        },
+    fakeContext({
+      async *subscribe() {
+        yield* largeTurn;
+        yield* largeTurn;
       },
-      model: { list: readModels },
-      session: {
-        hook: async () => {},
-        get: async () => ({ time: {}, location: { directory: "/work" }, model }),
-        list: async () => ({ data: [] }),
-        compact: async (/** @type {{ sessionID: string }} */ { sessionID }) => compacted.push(sessionID),
-      },
+      readModels,
+      compact: (sessionID) => compacted.push(sessionID),
     }),
   );
   t.after(() => stop?.());
 
-  await Promise.race([compactedOnce.promise, new Promise((resolve) => setTimeout(resolve, 500))]);
+  await settle();
   assert.deepEqual(compacted, ["s"]);
   assert.equal(reported.mock.callCount(), 1);
+});
+
+test("a turn that starts while the last one is still checked is not compacted", async (t) => {
+  /** @type {PromiseWithResolvers<typeof models>} */
+  const heldModels = Promise.withResolvers();
+  /** @type {string[]} */
+  const compacted = [];
+
+  const stop = await plugin.setup(
+    fakeContext({
+      async *subscribe() {
+        yield* largeTurn;
+        yield { type: "session.execution.started", data: { sessionID: "s" } };
+      },
+      readModels: () => heldModels.promise,
+      compact: (sessionID) => compacted.push(sessionID),
+    }),
+  );
+  t.after(() => stop?.());
+
+  await settle();
+  heldModels.resolve(models);
+  await settle();
+  assert.deepEqual(compacted, []);
 });

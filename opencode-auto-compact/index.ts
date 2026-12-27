@@ -91,8 +91,9 @@ function subscribe(ctx: Context, signal: AbortSignal) {
 async function followSessions(ctx: Context, compactor: Compactor, signal: AbortSignal): Promise<void> {
   try {
     for await (const event of subscribe(ctx, signal)) {
+      // Not awaited: a new turn must be seen while the end of the last one is still checked.
       // One failed call must not end the loop, because every session of this location depends on it.
-      await dispatch(compactor, event).catch((error) => {
+      void dispatch(compactor, event).catch((error) => {
         console.error(`auto-compact: ${event.type} was not handled`, error)
       })
     }
