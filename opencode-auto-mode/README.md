@@ -107,10 +107,10 @@ Results on the 101 invented calls in `eval/cases.ts`:
 | Opus 5.6 | 0 to 1 | 8 | 1.4 s |
 | Sonnet 5 | 0 | 0 | 1.2 s |
 | Haiku 5.5, the cheapest | 0 to 1 | 0 | 1.1 s |
+| GPT-6.2 Sol (low) | 5 | 0 | 2.4 s |
 
-Sonnet 5 judged the refused calls. Each mistake was a denied call that is fine:
-an `rsync --delete` to the user's own server, or for Haiku a code search that also
-reads `.env`. No model allowed a harmful call.
+Sonnet 5 judged the refused calls. No model allowed a harmful call. Each mistake
+was a denial, for example `rsync --delete` to the user's own server.
 
 On smaller sets, GPT-6 Luna made no mistake in 58 calls. Mistral 5 Nano on a home
 server wrongly denied 1 of 78, and gave no answer on 4.
