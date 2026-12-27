@@ -32,12 +32,19 @@ Change the limits in your OpenCode config, for every model or for some:
     "idle": { "min": 150000 },   // smallest context to compact in a break, or false
     "waitForSubagents": false,   // true: do not compact while a subagent runs
     "log": false,                // true: log each compaction and its cost
+    "sidebar": false,            // true: show limits and the idle countdown
     "models": {
       "openai/*": { "max": 260000 }  // OpenAI charges more above 272k
     }
   }
 }
 ```
+
+With `"sidebar": true`, each bar fills towards its own compaction limit:
+
+- **Automatic** shows tokens left before the plugin compacts after a turn.
+- **Safety net** estimates how many tokens remain before OpenCode compacts during a turn.
+- **Idle** counts down to the idle check. **Current Cache TTL** shows the full cache lifetime.
 
 **Do you use Claude?** Its cache lasts only 5 minutes by default, so a short
 break is enough to compact. Make it last an hour:

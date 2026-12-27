@@ -1,6 +1,6 @@
 // Follows the sessions of one server, and compacts one when its turn ends too large, or when it
 // sits idle until just before its prompt cache expires.
-import { cacheLifetime, turnEndLimit } from "./limits.js";
+import { cacheLifetime, IDLE_SHARE, turnEndLimit } from "./limits.js";
 
 /** @typedef {import("./settings.js").ModelRef} ModelRef */
 /** @typedef {import("./settings.js").Settings} Settings */
@@ -27,15 +27,15 @@ import { cacheLifetime, turnEndLimit } from "./limits.js";
  * @property {"turn-end" | "idle"} [requested] the compaction this plugin asked for and that has not ended
  * @property {boolean} [compacted] true until the first response after a compaction is logged
  * @property {NodeJS.Timeout} [idleTimer]
+ * @property {number} [idleAt]
+ * @property {boolean} [compacting]
  */
 
-/** The share of the cache lifetime to wait. The rest is room for the compaction to read the cache. */
-const IDLE_SHARE = 0.9;
 /** setTimeout fires at once for a longer delay than this. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
-/** @param {{ host: Host, settingsFor: (model: ModelRef) => Settings }} parts */
-export function createCompactor({ host, settingsFor }) {
+/** @param {{ host: Host, settingsFor: (model: ModelRef) => Settings, changed?: (id: string) => void }} parts */
+export function createCompactor({ host, settingsFor, changed }) {
   /** @type {Map<string, Tracked>} */
   const sessions = new Map();
 
@@ -45,6 +45,7 @@ export function createCompactor({ host, settingsFor }) {
     if (!session) return;
     clearTimeout(session.idleTimer);
     session.idleTimer = undefined;
+    session.idleAt = undefined;
   }
 
   /**
@@ -54,10 +55,12 @@ export function createCompactor({ host, settingsFor }) {
    */
   async function compact(sessionID, session, trigger) {
     session.requested = trigger;
+    changed?.(sessionID);
     try {
       await host.compact(sessionID);
     } catch (error) {
       session.requested = undefined;
+      changed?.(sessionID);
       host.log({ event: "failed", sessionID, trigger, size: session.size, error: String(error) });
     }
   }
@@ -72,15 +75,38 @@ export function createCompactor({ host, settingsFor }) {
     const { followed, model } = await host.readSession(sessionID);
     // The next request goes to another model, which has no cache of this session to save.
     const sameModel = model?.providerID === session.model.providerID && model.id === session.model.id;
-    if (!followed || !sameModel) return;
     // A new turn cancelled this timer during the read, and may have started its own.
     if (!ownTimer || session.idleTimer !== ownTimer) return;
+    session.idleAt = undefined;
+    changed?.(sessionID);
+    if (!followed || !sameModel) return;
     // The machine may have slept. Without a cache, the compaction costs what it should save.
     if (Date.now() >= session.sentAt + lifetime) return;
     await compact(sessionID, session, "idle");
   }
 
   return {
+    /**
+     * @param {string} sessionID
+     * @param {ModelRef} [model]
+     */
+    status(sessionID, model) {
+      const session = sessions.get(sessionID);
+      const sameModel = !model || (model.providerID === session?.model.providerID && model.id === session.model.id);
+      return {
+        ...(sameModel && session?.size && !session.compacted ? { size: session.size } : {}),
+        ...(sameModel && session?.idleAt ? { idleAt: session.idleAt } : {}),
+        compacting: Boolean(session?.requested || session?.compacting),
+      };
+    },
+
+    /** @param {string} sessionID */
+    compactionStarted(sessionID) {
+      cancelIdle(sessionID);
+      const session = sessions.get(sessionID);
+      if (session) session.compacting = true;
+    },
+
     /** @param {string} sessionID */
     turnStarted(sessionID) {
       cancelIdle(sessionID);
@@ -134,8 +160,10 @@ export function createCompactor({ host, settingsFor }) {
       if (session.turn !== turn || sessions.get(sessionID) !== session) return;
       if (isTooLarge) return compact(sessionID, session, "turn-end");
 
-      const delay = session.sentAt + Number(lifetime) * IDLE_SHARE - Date.now();
+      const idleAt = session.sentAt + Number(lifetime) * IDLE_SHARE;
+      const delay = idleAt - Date.now();
       if (delay > MAX_TIMER_MS) return;
+      session.idleAt = idleAt;
       session.idleTimer = setTimeout(() => void compactIdle(sessionID, session, Number(lifetime)), delay);
       session.idleTimer.unref?.();
     },
@@ -149,7 +177,7 @@ export function createCompactor({ host, settingsFor }) {
       const session = sessions.get(sessionID);
       if (!session) return;
       const { requested, size, model } = session;
-      Object.assign(session, { requested: undefined, hasResponse: false, compacted: true });
+      Object.assign(session, { requested: undefined, hasResponse: false, compacted: true, compacting: false });
       if (!(await host.readSession(sessionID)).followed) return;
       const trigger = reason === "auto" ? "mid-turn" : (requested ?? "manual");
       host.log({ event: "compacted", sessionID, trigger, model: `${model.providerID}/${model.id}`, size, ...usage });
@@ -164,6 +192,7 @@ export function createCompactor({ host, settingsFor }) {
       if (!session) return;
       const { requested, size } = session;
       session.requested = undefined;
+      session.compacting = false;
       if (!(await host.readSession(sessionID)).followed) return;
       host.log({ event: "failed", sessionID, trigger: requested ?? "other", size, error });
     },

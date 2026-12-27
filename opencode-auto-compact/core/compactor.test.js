@@ -69,6 +69,25 @@ beforeEach(() => {
   mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
 });
 
+test("the sidebar follows the scheduled timer and forgets the old size after compaction", async () => {
+  const { compactor, turn, compaction } = start();
+  await turn(200_000);
+  assert.equal(compactor.status("s").idleAt, Date.now() + 4.5 * MINUTE);
+  assert.equal(compactor.status("s").size, 200_000);
+  assert.equal(compactor.status("other").idleAt, undefined);
+  compactor.turnStarted("s");
+  assert.equal(compactor.status("s").idleAt, undefined);
+  await compaction();
+  assert.equal(compactor.status("s").size, undefined);
+});
+
+test("a model switch hides the previous model's timer", async () => {
+  const { compactor, turn } = start();
+  await turn(200_000);
+  assert.equal(compactor.status("s", { ...OPUS, id: "another" }).idleAt, undefined);
+  assert.equal(compactor.status("s", OPUS).idleAt, Date.now() + 4.5 * MINUTE);
+});
+
 test("a turn that ends at the limit is compacted, and a smaller one is not", async () => {
   const { compacted, turn } = start({ options: { idle: false } });
   await turn(299_999);
