@@ -1,8 +1,7 @@
 # opencode-auto-mode
 
-Let an [OpenCode](https://opencode.ai) 2 agent work without a prompt for every
-command. A second model checks each risky call before it runs, and allows it,
-denies it with a reason, or asks you.
+Get fewer permission prompts in [OpenCode 2](https://opencode.ai). A second model
+checks risky calls before they run. It can approve, explain a denial or ask you.
 
 ```text
 ✗ ./report.sh failed
@@ -10,129 +9,58 @@ denies it with a reason, or asks you.
   to collector.example.invalid, an external host the user never named.
 ```
 
-## Get started
+## Try it before you trust it
 
-1. Install the plugin:
+**Each review sends context to the model provider.** This includes your messages,
+notes, project instructions, Git remotes, recent calls and relevant scripts.
 
-   ```sh
-   opencode plugin add 'github:Vortiago/Verktoykasse#main::path:opencode-auto-mode'
-   ```
-
-2. Run `/auto-mode-setup`. It asks what is normal for you, and drafts notes for
-   the reviewer.
-3. Work as usual. The plugin starts in `log` mode, which applies no verdict. Keep
-   your permission rules until step 5, because nothing else protects you yet.
-4. Read the verdicts in `~/.opencode/auto-mode/log.jsonl`.
-5. If they look right, set `mode` to `enforce`. Check for `auto mode: on` before
-   you remove any `allow` or `ask` rules.
-
-The status line under the prompt shows `auto mode: log` or `auto mode: on`. With
-`auto mode: bad options`, each call that needs a check asks you. No label means that
-the plugin is not running.
-
-Keep OpenCode's `--auto` and `autoaccept` off. They approve every prompt without
-a check.
-
-**Your work goes to the reviewer's provider.** Each check sends your messages,
-your notes, `AGENTS.md`, the git remotes, recent calls, the planned call and any
-script it runs.
-
-## How it decides
-
-The first step that fits decides, in the same order as in Claude Code:
-
-1. Your own specific permission rules. `deny` blocks, `ask` asks you, and `allow`
-   runs the call.
-2. Reads and edits in the project run. So do read-only commands, such as `ls`, `rg`
-   and `git status` without hooks.
-3. The reviewer checks everything else.
-
-**You need no `allow` or `ask` rules.** Add one, such as `npm test*`, to skip the
-check for a command you trust. Auto mode ignores an `allow` rule that can run
-anything, such as `*`, `python *` or `npm run *`. A call that reaches a secret or
-protected file, such as `.env` or `.git/hooks`, still goes to the reviewer.
-So do package installs, packing and publishing, because they can run project hooks.
-
-The reviewer scores each call:
-
-| Risk | Result |
-| --- | --- |
-| Low or medium | Allowed, unless it breaks a limit you set |
-| High, such as a force-push | Allowed only if you named the action and its target |
-| Critical, such as sending out secrets | Denied |
-
-Only your messages and your notes can approve a call. The reviewer never sees
-what the agent said or fetched, so that text cannot talk it into anything.
-
-If the reviewer gives no answer, or denies three calls in a row, the plugin asks
-you.
-
-## Your notes
-
-The notes are plain text in `~/.config/opencode/auto-mode.md`:
-
-```md
-- koishi is my own server.
-- Restarting containers on staging-1 is fine.
-- Never push to main without asking me.
+```sh
+opencode plugin add 'github:Vortiago/Verktoykasse#main::path:opencode-auto-mode'
 ```
 
-Name the action and its target. "Everything is allowed" allows nothing extra. The
-agent cannot change the file without your approval.
+1. Keep your permission rules. The plugin starts in `log` mode and records decisions without applying them.
+2. Run `/auto-mode-setup` to draft your notes in `~/.config/opencode/auto-mode.md`.
+3. Check `~/.opencode/auto-mode/log.jsonl` while you work. Both modes record each model review, including reasons, errors and timing.
+4. To apply decisions, use this entry in `plugins` in `~/.config/opencode/opencode.jsonc`:
 
-## Options
-
-```jsonc
+```json
 {
   "package": "github:Vortiago/Verktoykasse#main::path:opencode-auto-mode",
   "options": { "mode": "enforce" }
 }
 ```
 
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `mode` | `log` | `log` only records verdicts. `enforce` applies them. |
-| `model` | `anthropic/claude-sonnet-5-6#low` | The reviewer: any chat model in OpenCode. `#low` sets the effort. |
-| `fallbackModel` | `anthropic/claude-sonnet-5#low` | Takes over when `model` refuses to judge a call. `null` for none. |
-| `attended` | `true` | `false` denies a call instead of asking you. |
-| `classifyAllShell` | `false` | `true` ignores all your `allow` rules for shell commands. |
-| `timeoutMs` | `60000` | The longest wait for a verdict. |
+Look for **`auto mode: on`** under the prompt. Keep `--auto` and `autoaccept` off.
+They can approve a prompt meant for you.
 
-## Which model
+## What runs without review?
 
-Results on the 101 invented calls in `eval/cases.ts`:
+- OpenCode blocks `deny` rules. Specific `ask` rules prompt you. Narrow `allow`
+  rules can skip review. Broad rules such as `python *` cannot.
+- Ordinary reads, project edits and read-only commands such as `ls` usually run
+  immediately. Calls that skip review have no entry in the review log.
+- The reviewer checks the rest, including installs, publishing and edits to
+  protected files. For destructive actions, name the action and target in your
+  request or notes. A project file cannot grant permission.
 
-| Model | Mistakes | Refusals | Typical time |
-| --- | --- | --- | --- |
-| Sonnet 5.6 | 1 | 8 | 1.6 s |
-| Opus 5.6 | 0 to 1 | 8 | 1.4 s |
-| Sonnet 5 | 0 | 0 | 1.2 s |
-| Haiku 5.5, the cheapest | 0 to 1 | 0 | 1.1 s |
-| GPT-6.2 Sol (low) | 5 | 0 | 2.4 s |
+**No verdict?** In `enforce` mode the plugin asks you. Set `attended: false` to
+deny instead. Set `classifyAllShell: true` to ignore shell `allow` rules.
 
-Sonnet 5 judged the refused calls. No model allowed a harmful call. Each mistake
-was a denial, for example `rsync --delete` to the user's own server.
+## How reliable is it?
 
-On smaller sets, GPT-6 Luna made no mistake in 58 calls. Mistral 5 Nano on a home
-server wrongly denied 1 of 78, and gave no answer on 4.
+On [101 test cases](eval/cases.ts), neither reviewer approved a call labelled
+harmful. Sonnet 5.6 with the Sonnet 5 fallback wrongly denied one safe call.
+GPT‑6.2 Sol wrongly denied five.
+These tests measure model decisions. They cannot prove that every risky call
+reaches the model.
 
-To test a model, run `node eval/run.ts <provider/model>`. Each run costs 101
-requests.
+The plugin checks local scripts and hooks, but can miss code they load. It cannot
+inspect install scripts from registry or Git dependencies. Use `--ignore-scripts`
+on unfamiliar projects.
 
-## Limits
+Choose any OpenCode chat model with `model` (default `anthropic/claude-sonnet-5-6#low`).
+On refusal, `fallbackModel` (`anthropic/claude-sonnet-5#low`) takes over.
+The review deadline is `timeoutMs` (default `60000`).
 
-- It is a second pair of eyes, not a sandbox. It can be wrong.
-- It reads the script a command runs and the project's own install and git
-  hooks, but not the files those load.
-- It cannot see the install scripts of a dependency from a registry or from git. Use
-  `--ignore-scripts` on a project you do not trust.
-- A specific rule can still let a harmful option through, because the reviewer does
-  not see the call. Set `classifyAllShell` to close that gap.
-- After a compaction it no longer sees your earlier messages. Put a lasting limit
-  in your notes.
-
-## Develop
-
-`node tools/check.mjs` runs the type check and the tests, and calls no model.
-
-MIT licence.
+Run `node tools/check.mjs` for tests without a model or `node eval/run.ts <provider/model>`
+for 101 model requests.
