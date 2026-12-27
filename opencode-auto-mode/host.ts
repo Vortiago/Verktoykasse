@@ -3,7 +3,7 @@
 import type { Message } from "./evidence.ts"
 import type { Generate } from "./reviewer.ts"
 import type { AutoMode, Status } from "./rpc.ts"
-import type { Effect } from "./scope.ts"
+import type { Effect, Rule } from "./rules.ts"
 
 export interface ToolSource {
   readonly type: "tool"
@@ -14,6 +14,7 @@ export interface ToolSource {
 /** The hook's caller applies `effect` and `message` after the hook returns. */
 export interface PermissionEvent {
   readonly sessionID: string
+  readonly agent?: string
   readonly action: string
   readonly resources: readonly string[]
   readonly source?: ToolSource
@@ -43,8 +44,11 @@ export interface Host {
   readonly location: { readonly directory: string }
   readonly session: {
     context(input: { sessionID: string }): Promise<readonly Message[]>
-    get(input: { sessionID: string }): Promise<{ parentID?: string }>
+    get(input: { sessionID: string }): Promise<{ parentID?: string; agent?: string; permissions?: readonly Rule[] }>
     prompt(input: { sessionID: string; text: string; delivery: Delivery }): Promise<unknown>
+  }
+  readonly agent: {
+    get(input: { agentID: string }): Promise<{ data: { permissions: readonly Rule[] } }>
   }
   readonly command: {
     transform(edit: (editor: { add(command: Command): void }) => void): Promise<unknown>

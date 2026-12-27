@@ -20,9 +20,11 @@ denies it with a reason, or asks you.
 
 2. Run `/auto-mode-setup`. It asks what is normal for you, and drafts notes for
    the reviewer.
-3. Work as usual. The plugin starts in `log` mode, which applies no verdict.
+3. Work as usual. The plugin starts in `log` mode, which applies no verdict. Keep
+   your permission rules until step 5, because nothing else protects you yet.
 4. Read the verdicts in `~/.opencode/auto-mode/log.jsonl`.
-5. If they look right, set `mode` to `enforce`, and restart OpenCode.
+5. If they look right, set `mode` to `enforce`, and restart OpenCode. You can then
+   remove your `allow` and `ask` rules.
 
 The status line under the prompt shows `auto mode: log` or `auto mode: on`. With
 `auto mode: bad options`, each call that needs a check asks you. No label means that
@@ -37,9 +39,20 @@ script it runs.
 
 ## How it decides
 
-Routine calls, such as reads, project edits, `git status` and `npm test`, run
-without a check, unless they reach a secret file such as `.env`. Your `deny` rules
-always win. The reviewer scores the rest:
+The first step that fits decides, in the same order as in Claude Code:
+
+1. Your own specific permission rules. `deny` blocks, `ask` asks you, and `allow`
+   runs the call.
+2. Reads and edits in the project run. So do read-only commands, such as `ls`, `rg`
+   and `git status`.
+3. The reviewer checks everything else.
+
+**You need no `allow` or `ask` rules.** Add one, such as `npm test*`, to skip the
+check for a command you trust. Auto mode ignores an `allow` rule that can run
+anything, such as `*`, `python *` or `npm run *`. A call that reaches a secret or
+protected file, such as `.env` or `.git/hooks`, still goes to the reviewer.
+
+The reviewer scores each call:
 
 | Risk | Result |
 | --- | --- |
@@ -81,6 +94,7 @@ agent cannot change the file without your approval.
 | `model` | `anthropic/claude-sonnet-5-6#low` | The reviewer: any chat model in OpenCode. `#low` sets the effort. |
 | `fallbackModel` | `anthropic/claude-sonnet-5#low` | Takes over when `model` refuses to judge a call. `null` for none. |
 | `attended` | `true` | `false` denies a call instead of asking you. |
+| `classifyAllShell` | `false` | `true` ignores all your `allow` rules for shell commands. |
 | `timeoutMs` | `60000` | The longest wait for a verdict. |
 
 ## Which model
@@ -111,8 +125,8 @@ requests.
   hooks, but not the files those load.
 - It cannot see the install scripts of a dependency from a registry or from git. Use
   `--ignore-scripts` on a project you do not trust.
-- `npm test` and similar commands run without a check if your rules allow them. Set
-  them to `ask` before you work on code you do not trust.
+- A specific rule can still let a harmful option through, because the reviewer does
+  not see the call. Set `classifyAllShell` to close that gap.
 - After a compaction it no longer sees your earlier messages. Put a lasting limit
   in your notes.
 

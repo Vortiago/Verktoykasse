@@ -9,6 +9,8 @@ export interface Options {
   mode: "log" | "enforce"
   /** False when nobody can answer a prompt. A call that would ask is then denied. */
   attended: boolean
+  /** Reviews a shell command even when a rule allows it. Read-only commands still run. */
+  classifyAllShell: boolean
   timeoutMs: number
 }
 
@@ -29,6 +31,7 @@ export function resolveOptions(input: Readonly<Record<string, unknown>>): Option
     fallbackModel = DEFAULT_FALLBACK_MODEL,
     mode = "log",
     attended = true,
+    classifyAllShell = false,
     timeoutMs = DEFAULT_TIMEOUT_MS,
   } = input
   if (typeof model !== "string") throw new Error(`expected model as text, got ${JSON.stringify(model)}`)
@@ -41,10 +44,13 @@ export function resolveOptions(input: Readonly<Record<string, unknown>>): Option
   if (typeof attended !== "boolean") {
     throw new Error(`expected attended as true or false, got ${JSON.stringify(attended)}`)
   }
+  if (typeof classifyAllShell !== "boolean") {
+    throw new Error(`expected classifyAllShell as true or false, got ${JSON.stringify(classifyAllShell)}`)
+  }
   if (typeof timeoutMs !== "number" || !(timeoutMs > 0)) {
     throw new Error(`expected timeoutMs above 0, got ${JSON.stringify(timeoutMs)}`)
   }
-  return { model, fallbackModel, mode, attended, timeoutMs }
+  return { model, fallbackModel, mode, attended, classifyAllShell, timeoutMs }
 }
 
 export function parseModel(name: string): ModelRef {

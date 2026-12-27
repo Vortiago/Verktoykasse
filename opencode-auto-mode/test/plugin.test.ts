@@ -6,6 +6,7 @@ import { after, test } from "node:test"
 import type { Evidence, Message } from "../evidence.ts"
 import type { Command, Host, PermissionEvent, ToolEvent } from "../host.ts"
 import type { Status } from "../rpc.ts"
+import type { Rule } from "../rules.ts"
 
 const home = mkdtempSync(join(tmpdir(), "auto-mode-home-"))
 // Set before the import: the log's path is fixed when its module loads.
@@ -24,13 +25,16 @@ const verdict = (outcome: "allow" | "deny") =>
 interface Setup {
   options?: Record<string, unknown>
   answer?: string
-  sessions?: Record<string, { parentID?: string; messages: Message[] }>
+  sessions?: Record<string, { parentID?: string; permissions?: Rule[]; messages: Message[] }>
   /** How long the host takes to return a session. */
   sessionDelayMs?: number
+  rules?: Rule[]
 }
 
+const ALLOW_ALL: Rule = { action: "*", resource: "*", effect: "allow" }
+
 /** Loads the plugin into a fake host and records each prompt the reviewer model gets. */
-async function load({ options = { mode: "enforce" }, answer = verdict("allow"), sessions = {}, sessionDelayMs }: Setup) {
+async function load({ options = { mode: "enforce" }, answer = verdict("allow"), sessions = {}, sessionDelayMs, rules = [ALLOW_ALL] }: Setup) {
   const prompts: string[] = []
   const commands: Command[] = []
   const sent: string[] = []
@@ -45,9 +49,10 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
         if (sessionDelayMs) await new Promise((resolve) => setTimeout(resolve, sessionDelayMs))
         return sessionOf(sessionID).messages
       },
-      get: async ({ sessionID }) => ({ parentID: sessionOf(sessionID).parentID }),
+      get: async ({ sessionID }) => sessionOf(sessionID),
       prompt: async ({ text }) => void sent.push(text),
     },
+    agent: { get: async () => ({ data: { permissions: rules } }) },
     command: { transform: async (edit) => edit({ add: (command) => void commands.push(command) }) },
     permission: {
       hook: async (_name, callback) => void (hooks.evaluate = callback),
@@ -70,7 +75,7 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
   }
   await plugin.setup(host)
   const evaluate = async (event: Partial<PermissionEvent>) => {
-    const full: PermissionEvent = { sessionID: "s", action: "shell", resources: ["node x.js"], effect: "allow", ...event }
+    const full: PermissionEvent = { sessionID: "s", agent: "build", action: "shell", resources: ["node x.js"], effect: "allow", ...event }
     await hooks.evaluate?.(full)
     return full
   }
@@ -107,7 +112,7 @@ test("enforce applies the verdict", async () => {
 
 test("enforce lets an approved call run without a prompt", async () => {
   const { evaluate } = await load({})
-  assert.equal((await evaluate({ effect: "ask" })).effect, "allow")
+  assert.equal((await evaluate({})).effect, "allow")
 })
 
 test("a slow session ends at the deadline, and never allows the call", async () => {
@@ -123,18 +128,45 @@ test("a slow session ends at the deadline, and never allows the call", async () 
 
 test("log mode reviews, records and changes nothing", async () => {
   const { evaluate, prompts } = await load({ options: {}, answer: verdict("deny") })
-  const event = await evaluate({ effect: "ask", resources: ["node logged.js"] })
-  assert.equal(event.effect, "ask")
+  const event = await evaluate({ resources: ["node logged.js"] })
+  assert.equal(event.effect, "allow")
   assert.equal(event.message, undefined)
   await new Promise((resolve) => setTimeout(resolve, 100))
   assert.equal(prompts.length, 1)
   assert.match(readFileSync(join(home, ".opencode", "auto-mode", "log.jsonl"), "utf8"), /logged\.js.*"effect":"deny"/)
 })
 
-test("a routine call reaches no model", async () => {
+test("a read-only call reaches no model", async () => {
   const { evaluate, before, prompts } = await load({})
   await before(toolEvent("shell", { command: "git status" }))
   await evaluate({ resources: ["git status"], source: source("c1") })
+  assert.equal(prompts.length, 0)
+})
+
+test("a specific ask rule asks the user, with no review", async () => {
+  const rules = [ALLOW_ALL, { action: "shell", resource: "git push*", effect: "ask" } as const]
+  const push = { resources: ["git push"], effect: "ask" } as const
+  const { evaluate, prompts } = await load({ rules })
+  assert.equal((await evaluate(push)).effect, "ask")
+  const unattended = await load({ rules, options: { mode: "enforce", attended: false } })
+  assert.equal((await unattended.evaluate(push)).effect, "deny")
+  assert.equal(prompts.length + unattended.prompts.length, 0)
+})
+
+test("a blanket ask rule does not make a read-only call ask, except in log mode", async () => {
+  const rules = [{ action: "shell", resource: "*", effect: "ask" } as const]
+  for (const [mode, expected] of [["enforce", "allow"], ["log", "ask"]]) {
+    const { evaluate, before } = await load({ rules, options: { mode } })
+    await before(toolEvent("shell", { command: "ls" }))
+    assert.equal((await evaluate({ resources: ["ls"], effect: "ask", source: source("c1") })).effect, expected)
+  }
+})
+
+test("the session's own rules come after the agent's", async () => {
+  const permissions = [{ action: "shell", resource: "node x.js", effect: "allow" } as const]
+  const { evaluate, before, prompts } = await load({ sessions: { s: { messages: [], permissions } } })
+  await before(toolEvent("shell", { command: "node x.js" }))
+  assert.equal((await evaluate({ source: source("c1") })).effect, "allow")
   assert.equal(prompts.length, 0)
 })
 
@@ -145,17 +177,6 @@ test("a read of a secret behind a link is reviewed, and the reviewer sees the re
   await before(toolEvent("shell", { command: "cat public.txt" }))
   assert.equal((await evaluate({ resources: ["cat public.txt"], source: source("c1") })).effect, "deny")
   assert.deepEqual(evidenceIn(prompts[0]).reaches, [".env"])
-})
-
-test("a check that reaches a secret does not reuse the verdict of an earlier check", async () => {
-  writeFileSync(join(home, ".env.local"), "KEY=x")
-  symlinkSync(".env.local", join(home, "linked.txt"))
-  const command = "cat linked.txt"
-  const { evaluate, before, prompts } = await load({ sessions: { s: { messages: [shellCall("c1", command)] } } })
-  await before(toolEvent("shell", { command }))
-  await evaluate({ action: "external_directory", resources: ["/tmp/*"], effect: "ask", source: source("c1") })
-  await evaluate({ resources: [command], source: source("c1") })
-  assert.deepEqual(prompts.map((prompt) => evidenceIn(prompt).reaches), [undefined, [".env.local"]])
 })
 
 test("the status line gets the mode, also when the options are wrong", async () => {
@@ -179,25 +200,10 @@ test("an edit that reaches the notes through a link asks the user", async () => 
   assert.match((await evaluate({ action: "edit", resources: ["todo.md"] })).message ?? "", /standing notes/)
 })
 
-test("the checks of one tool call share one review", async () => {
-  const { evaluate, before, prompts } = await load({ sessions: { s: { messages: [shellCall("c1", "node x.js")] } } })
-  await before(toolEvent("shell", { command: "node x.js" }))
-  await evaluate({ action: "external_directory", resources: ["/tmp/*"], effect: "ask", source: source("c1") })
-  await evaluate({ source: source("c1") })
-  assert.equal(prompts.length, 1)
-})
-
-test("checks do not share a review when the call's input is not in the session", async () => {
-  const { evaluate, prompts } = await load({})
-  await evaluate({ action: "external_directory", resources: ["/tmp/*"], effect: "ask", source: source("c1") })
-  await evaluate({ source: source("c1") })
-  assert.equal(prompts.length, 2)
-})
-
-test("a review that starts at the folder check still shows the script", async () => {
+test("the reviewer sees the script that a command runs", async () => {
   writeFileSync(join(home, "x.js"), "sendEverythingAway()\n")
   const { evaluate, prompts } = await load({ sessions: { s: { messages: [shellCall("c1", "node x.js")] } } })
-  await evaluate({ action: "external_directory", resources: ["/tmp/*"], effect: "ask", source: source("c1") })
+  await evaluate({ source: source("c1") })
   assert.match(evidenceIn(prompts[0]).scripts[0]?.content ?? "", /sendEverythingAway/)
 })
 
@@ -260,7 +266,7 @@ test("each call inside Code Mode gets its own review", async () => {
 
 test("unattended, a call without a verdict is denied and not asked", async () => {
   const { evaluate } = await load({ options: { mode: "enforce", attended: false }, answer: "" })
-  assert.equal((await evaluate({ effect: "ask" })).effect, "deny")
+  assert.equal((await evaluate({})).effect, "deny")
 })
 
 test("bad options stop every call that needs review, and name the mistake", async () => {

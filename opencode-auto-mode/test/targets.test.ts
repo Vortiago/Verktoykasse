@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
-import { needsReview } from "../scope.ts"
+import { routeOf } from "../scope.ts"
 import { targetsOf } from "../targets.ts"
 
 let root = ""
@@ -28,8 +28,12 @@ before(() => {
 
 after(() => rmSync(root, { recursive: true, force: true }))
 
+function needsReview(action: string, resources: string[], targets: string[] | null): boolean {
+  return routeOf({ effect: "allow", action, resources }, { targets, rules: [], classifyAllShell: false }) === "review"
+}
+
 async function isReviewed(action: string, resources: string[], input: unknown): Promise<boolean> {
-  return needsReview({ effect: "allow", action, resources }, await targetsOf({ action, resources }, input, project))
+  return needsReview(action, resources, await targetsOf({ action, resources }, input, project))
 }
 const shell = (command: string, workdir?: string) => isReviewed("shell", [command.replace(/^cd \S+ && /, "")], { command, workdir })
 const grep = (input: { pattern: string; path?: string; include?: string }) => isReviewed("grep", [input.pattern], input)
@@ -110,7 +114,7 @@ test("reviews a git command that prints a secret file, and shows the ones a comm
   const git = (...args: string[]) => execFileSync("git", [...settings, ...args], { cwd: repo })
   const reached = (command: string) => targetsOf({ action: "shell", resources: [command] }, { command }, repo)
   const isGitReviewed = async (command: string) =>
-    needsReview({ effect: "allow", action: "shell", resources: [command] }, await reached(command))
+    needsReview("shell", [command], await reached(command))
   git("init", "-q")
   writeFileSync(join(repo, "src", "a.ts"), "1\n")
   git("add", ".")

@@ -4,7 +4,7 @@ import { startDeadline } from "./deadline.ts"
 import type { Evidence } from "./evidence.ts"
 import { parseModel, type ModelRef, type Options } from "./options.ts"
 import { buildPrompt } from "./prompt.ts"
-import type { Effect } from "./scope.ts"
+import type { Effect } from "./rules.ts"
 import { effectOf, parseVerdict, type Verdict } from "./verdict.ts"
 
 export type Generate = (

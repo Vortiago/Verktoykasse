@@ -1,6 +1,6 @@
 // An OpenCode 2 plugin where a model reviews risky tool calls and allows, denies or asks. See README.md.
 import { resolve } from "node:path"
-import { startDeadline, type Deadline } from "./deadline.ts"
+import { startDeadline } from "./deadline.ts"
 import {
   clip,
   findToolInput,
@@ -20,7 +20,8 @@ import { resolveOptions, type Options } from "./options.ts"
 import { describeProject, type Project } from "./project.ts"
 import { createDenialCounter, decisionFor, review, type Decision } from "./reviewer.ts"
 import { AutoMode } from "./rpc.ts"
-import { needsReview } from "./scope.ts"
+import type { Rule } from "./rules.ts"
+import { routeOf } from "./scope.ts"
 import { readScripts } from "./scripts.ts"
 import { isSecretPath } from "./secrets.ts"
 import { targetsOf } from "./targets.ts"
@@ -32,7 +33,7 @@ const MAX_USER_MESSAGE_CHARS = 4_000
 const MAX_ACTION_CHARS = 20_000
 const MAX_REMEMBERED_CALLS = 200
 const MAX_REACHED_FILES = 20
-// The targets are normally known in milliseconds. A slow disk must not hold the call.
+// The targets and the rules are normally known in milliseconds. A slow disk must not hold the call.
 const MAX_LOOKUP_MS = 5_000
 
 type Targets = readonly string[] | null
@@ -47,7 +48,7 @@ export default {
     } catch (error) {
       // OpenCode skips a plugin whose setup throws, and every call would then run without review.
       const message = `Auto mode is off: ${error instanceof Error ? error.message : error}`
-      await installHooks(host, { mode: "enforce", attended: true }, async () => ({ effect: "ask", message }))
+      await installHooks(host, { mode: "enforce", attended: true, classifyAllShell: true }, async () => ({ effect: "ask", message }))
       await host.rpc.register(AutoMode, { status: async () => ({ mode: "misconfigured" }) })
       return
     }
@@ -60,17 +61,29 @@ export default {
 
 async function installHooks(
   host: Host,
-  { mode, attended }: Pick<Options, "mode" | "attended">,
+  { mode, attended, classifyAllShell }: Pick<Options, "mode" | "attended" | "classifyAllShell">,
   decide: Decide,
 ): Promise<void> {
   const calls = new Map<string, ToolEvent>()
   await host.permission.hook("evaluate", async (event) => {
-    const targets = await lookUpTargets(event, calls, host.location.directory)
-    if (!needsReview(event, targets)) return
+    if (event.effect === "deny") return
+    const [targets, rules] = await Promise.all([
+      lookUp(targetsOf(event, inputOf(event, calls), host.location.directory)),
+      lookUp(rulesFor(host, event)),
+    ])
+    const route = routeOf({ ...event, effect: event.effect }, { targets, rules, classifyAllShell })
+    if (route === "run") {
+      if (mode === "enforce") event.effect = "allow"
+      return
+    }
     // The notes steer every later review, so only the user can approve a change to them.
     if (namesNotes([...event.resources, ...(targets ?? [])])) {
       event.effect = attended ? "ask" : "deny"
       event.message = "This call names your standing notes for auto mode. They steer every later review."
+      return
+    }
+    if (route === "ask") {
+      if (mode === "enforce" && !attended) event.effect = "deny"
       return
     }
     if (mode === "log") {
@@ -107,17 +120,25 @@ function remember(calls: Map<string, ToolEvent>, key: string, event: ToolEvent):
   if (calls.size > MAX_REMEMBERED_CALLS && oldest) calls.delete(oldest)
 }
 
-async function lookUpTargets(
-  event: PermissionEvent,
-  calls: ReadonlyMap<string, ToolEvent>,
-  directory: string,
-): Promise<Targets> {
-  if (event.effect === "deny") return []
+function inputOf(event: PermissionEvent, calls: ReadonlyMap<string, ToolEvent>): unknown {
   const call = calls.get(`${event.sessionID}:${event.source?.id}`)
-  const input = call?.tool === event.action ? call.input : undefined
+  return call?.tool === event.action ? call.input : undefined
+}
+
+/** The rules in the order OpenCode reads them. Null when the agent is unknown. */
+async function rulesFor(host: Host, { sessionID, agent }: PermissionEvent): Promise<readonly Rule[] | null> {
+  const session = await host.session.get({ sessionID })
+  const agentID = agent ?? session.agent
+  if (!agentID) return null
+  const { data } = await host.agent.get({ agentID })
+  return [...data.permissions, ...(session.permissions ?? [])]
+}
+
+/** Null when the lookup fails or takes too long. */
+async function lookUp<T>(found: Promise<T>): Promise<T | null> {
   const deadline = startDeadline(MAX_LOOKUP_MS)
   try {
-    return await deadline.hold(targetsOf(event, input, directory), "not ready")
+    return await deadline.hold(found, "not ready")
   } catch {
     return null
   } finally {
@@ -125,18 +146,13 @@ async function lookUpTargets(
   }
 }
 
-/** One tool call can raise several permission checks. They share one review of the whole call. */
 function createDecider(host: Host, options: Options, project: Project): Decide {
   const denials = createDenialCounter(MAX_DENIALS_IN_A_ROW)
-  const decisions = new Map<string, Promise<Decision>>()
 
-  const decide = async (
-    event: PermissionEvent,
-    targets: Targets,
-    session: Promise<SessionEvidence>,
-    deadline: Deadline,
-  ): Promise<Decision> => {
+  return async (event, targets) => {
     const startedAt = Date.now()
+    const deadline = startDeadline(options.timeoutMs)
+    const session = deadline.hold(sessionEvidence(host, event), "not ready")
     const evidence = session.then((found) => evidenceFor(event, targets, found, project))
     const result = await review(evidence, options, host.experimental.generate.text, deadline)
     const rootID = await session.then(
@@ -158,27 +174,6 @@ function createDecider(host: Host, options: Options, project: Project): Decide {
     })
     return decision
   }
-
-  return async (event, targets) => {
-    const deadline = startDeadline(options.timeoutMs)
-    const session = deadline.hold(sessionEvidence(host, event), "not ready")
-    const callID = event.source?.id
-    if (!callID || !(await showsWholeCall(session))) return decide(event, targets, session, deadline)
-
-    // A later check of the same call can find a secret file that this one did not.
-    const reached = targets === null ? "unknown" : (reachedFiles(event, targets) ?? [])
-    const key = JSON.stringify([event.sessionID, callID, reached])
-    const known = decisions.get(key)
-    if (known) {
-      deadline.clear()
-      return known
-    }
-    const decision = decide(event, targets, session, deadline)
-    decisions.set(key, decision)
-    const [oldest] = decisions.keys()
-    if (decisions.size > MAX_REMEMBERED_CALLS && oldest) decisions.delete(oldest)
-    return decision
-  }
 }
 
 interface SessionEvidence {
@@ -193,19 +188,6 @@ async function sessionEvidence(host: Host, event: PermissionEvent): Promise<Sess
   const [messages, rootID] = await Promise.all([host.session.context({ sessionID }), rootSession(host, sessionID)])
   const rootMessages = rootID === sessionID ? messages : await host.session.context({ sessionID: rootID })
   return { messages, rootMessages, rootID, call: findToolInput(messages, event.source?.id) }
-}
-
-/**
- * Only a review that saw the whole call can speak for its other checks. A call inside Code Mode
- * carries the id of its snippet, which does not show what that one call does.
- */
-async function showsWholeCall(session: Promise<SessionEvidence>): Promise<boolean> {
-  try {
-    const { call } = await session
-    return call?.input !== undefined && call.tool !== CODE_MODE_TOOL
-  } catch {
-    return false // The review reads the same evidence, and reports the failure.
-  }
 }
 
 async function rootSession(host: Host, sessionID: string): Promise<string> {
@@ -246,9 +228,8 @@ function reachedFiles({ action, resources }: PermissionEvent, targets: readonly 
   return files.length > 0 ? files.slice(0, MAX_REACHED_FILES) : undefined
 }
 
-/** Goes by the tool, not the check: a shell call can raise a folder check before its shell check. */
 async function scriptsFor(event: PermissionEvent, call: SessionEvidence["call"], directory: string): Promise<Script[]> {
-  if (event.action !== "shell" && call?.tool !== "shell") return []
+  if (event.action !== "shell") return []
   const command = textField(call?.input, "command") ?? event.resources.join("\n")
   return readScripts(command, resolve(directory, textField(call?.input, "workdir") ?? "."))
 }
