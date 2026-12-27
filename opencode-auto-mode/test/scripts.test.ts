@@ -93,6 +93,17 @@ test("follows a package script, its hooks and the file it runs", async () => {
   ])
 })
 
+test("reads each explicit makefile in the final working directory", async () => {
+  writeFileSync(join(directory, "app", "ci.mk"), "test:\n\techo ci\n")
+  for (const option of ["-f ci.mk", "-fci.mk", "--file=ci.mk", "--makefile ci.mk"]) {
+    const scripts = await readScripts(`make ${option} -C app test`, directory)
+    assert.deepEqual(scripts, [{ path: join(directory, "app/ci.mk"), content: "test:\n\techo ci\n" }])
+  }
+  assert.deepEqual(scriptTargets("cd src && make -C a -Cb -f x.mk --makefile=y.mk").files, [
+    "src/a/b/x.mk", "src/a/b/y.mk",
+  ])
+})
+
 test("reads the Makefile for make", async () => {
   const [makefile] = await readScripts("make ship", directory)
   assert.match(makefile?.content ?? "", /echo ship/)

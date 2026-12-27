@@ -42,10 +42,8 @@ const INLINE_CODE = /^(-c|-e|-p|-m|-pe|--eval|--print)$/
 export function scriptTargets(command: string): ScriptTargets {
   const targets: ScriptTargets = { files: [], packageCalls: [], gitCalls: [] }
   for (const { folder, words, program, args } of commandsIn(command)) {
-    targets.files.push(...scriptFiles(program, args).map((file) => within(folder, file)))
-    if (program === "make") {
-      targets.files.push(within(within(folder, takeFolderOption(args).chosen), "Makefile"))
-    }
+    if (programName(program) === "make") targets.files.push(...makefiles(args, folder))
+    else targets.files.push(...scriptFiles(program, args).map((file) => within(folder, file)))
     if (programName(program) === "git") targets.gitCalls.push(gitCall(args, folder))
     const manager = findPackageManager(words)
     if (manager) {
@@ -54,6 +52,22 @@ export function scriptTargets(command: string): ScriptTargets {
     }
   }
   return targets
+}
+
+/** Make applies every -C before it opens any of the files named by -f. */
+function makefiles(args: readonly string[], folder: string): string[] {
+  const files: string[] = []
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index] ?? ""
+    if (arg === "--") break
+    const match = /^(?:-([Cf])(.*)|--(directory|file|makefile)(?:=(.*))?)$/.exec(arg)
+    if (!match) continue
+    const value = match[2] || match[4] || args[++index]
+    if (!value) continue
+    if (match[1] === "C" || match[3] === "directory") folder = within(folder, value)
+    else files.push(value)
+  }
+  return (files.length ? files : ["Makefile"]).map((file) => within(folder, file))
 }
 
 export async function hookRoute(command: string, directory: string): Promise<Route> {
