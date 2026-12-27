@@ -11,7 +11,6 @@ const evidence: Evidence = {
   instructions: [],
   userMessages: ["Build it"],
   recentToolCalls: [],
-  scripts: [],
   action: { action: "shell", resources: ["npm run build"] },
 }
 const settings = { model: "anthropic/claude-sonnet-5-6", fallbackModel: null, timeoutMs: 50 }
@@ -159,6 +158,12 @@ test("reads the options, and names a bad one", () => {
   assert.equal(resolveOptions({ model: "openai/gpt-6-luna", mode: "enforce" }).model, "openai/gpt-6-luna")
   assert.throws(() => resolveOptions({ mode: "on" }), /expected mode "log" or "enforce", got "on"/)
   assert.equal(resolveOptions({ fallbackModel: null }).fallbackModel, null)
+  assert.equal(resolveOptions({}).quickModel, null)
+  assert.equal(resolveOptions({ quickModel: "a/fast#low" }).quickModel, "a/fast#low")
+  assert.throws(() => resolveOptions({ quickModel: false }), /quickModel/)
+  assert.throws(() => resolveOptions({ quickModel: "oops" }), /provider\/model/)
+  assert.throws(() => resolveOptions({ model: "oops", quickModel: "a/fast" }), /provider\/model/)
+  assert.throws(() => resolveOptions({ fallbackModel: "oops", quickModel: "a/fast" }), /provider\/model/)
   assert.throws(() => resolveOptions({ fallbackModel: 5 }), /fallbackModel as text or null/)
   assert.throws(() => resolveOptions({ timeoutMs: 0 }), /timeoutMs/)
   assert.throws(() => parseModel("sonnet"), /expected a model as "provider\/model"/)

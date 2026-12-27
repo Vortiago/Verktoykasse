@@ -43,6 +43,7 @@ export interface Host {
   readonly options: Readonly<Record<string, unknown>>
   readonly location: { readonly directory: string }
   readonly session: {
+    hook(name: "compaction", callback: (event: { sessionID: string }) => Promise<void>): Promise<unknown>
     context(input: { sessionID: string }): Promise<readonly Message[]>
     get(input: { sessionID: string }): Promise<{ parentID?: string; agent?: string; permissions?: readonly Rule[] }>
     prompt(input: { sessionID: string; text: string; delivery: Delivery }): Promise<unknown>

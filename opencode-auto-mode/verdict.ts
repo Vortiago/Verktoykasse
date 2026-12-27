@@ -1,8 +1,10 @@
-// Reads the reviewer's answer and turns it into an effect.
+// Reads a verdict or a request for evidence. A reply that mixes the two cannot approve a call.
+import type { EvidenceRequest } from "./evidence.ts"
 
 const RISKS = ["low", "medium", "high", "critical"] as const
 const AUTHORIZATIONS = ["unknown", "low", "medium", "high"] as const
 const OUTCOMES = ["allow", "deny"] as const
+const MAX_ARGUMENT_CHARS = 512
 
 export interface Verdict {
   reason: string
@@ -11,11 +13,19 @@ export interface Verdict {
   outcome: (typeof OUTCOMES)[number]
 }
 
-/** Nothing for an answer that is not exactly one complete verdict. The caller must not allow on nothing. */
-export function parseVerdict(text: string): Verdict | undefined {
-  const json = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)
+export function parseReply(json: string): Verdict | EvidenceRequest | undefined {
   try {
-    const value = JSON.parse(json) as Partial<Record<keyof Verdict, unknown>>
+    const value = JSON.parse(json) as Record<string, unknown>
+    if (!value || typeof value !== "object" || Array.isArray(value)) return
+    const keys = Object.keys(value).length
+    // Both replies are flat. JSON.parse discards repeated keys, so count fields outside quoted strings too.
+    if (json.replace(/"(?:[^"\\]|\\.)*"/g, "").split(":").length !== keys + 1) return
+    if (keys === 2) {
+      const { tool, path, query } = value
+      if (tool === "get_evidence" && isArgument(query)) return { tool, query }
+      if ((tool === "read_file" || tool === "list_files") && isArgument(path)) return { tool, path }
+    }
+    if (keys !== 4) return
     const reason = typeof value.reason === "string" ? value.reason.trim() : ""
     const risk = RISKS.find((level) => level === value.risk)
     const authorization = AUTHORIZATIONS.find((level) => level === value.authorization)
@@ -24,6 +34,15 @@ export function parseVerdict(text: string): Verdict | undefined {
   } catch {
     return undefined // A refusal, a cut-off answer or two objects.
   }
+}
+
+function isArgument(value: unknown): value is string {
+  return typeof value === "string" && value.length <= MAX_ARGUMENT_CHARS && value.trim().length > 0
+}
+
+export function parseVerdict(text: string): Verdict | undefined {
+  const reply = parseReply(text)
+  return reply && "outcome" in reply ? reply : undefined
 }
 
 /** The scores can only tighten the outcome: a model that scores a call as critical cannot also allow it. */

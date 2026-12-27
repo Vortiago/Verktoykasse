@@ -1,15 +1,9 @@
-// What the reviewer sees, and how it is taken from a session. Assistant text and tool output are left
-// out, so text the agent wrote or fetched cannot argue for a call.
+// What the reviewer sees at first. Only the main reviewer can request more evidence.
 
 export interface ToolCall {
   tool: string
   /** The call's input as JSON. */
   input: string
-}
-
-export interface Script {
-  path: string
-  content: string
 }
 
 export interface Evidence {
@@ -20,27 +14,54 @@ export interface Evidence {
   instructions: { source: string; text: string }[]
   /** Oldest first, from the root session. */
   userMessages: string[]
+  /** The main reviewer can search beyond the messages in its initial prompt. */
+  hasEarlierMessages?: boolean
   /** What a parent agent asked of this subagent. */
   delegatedTask?: string
   recentToolCalls: ToolCall[]
-  scripts: Script[]
+  hooks?: string[]
   /** The secret files the call reaches, and the real files an edit changes, if the call does not name them. */
   reaches?: string[]
   action: { action: string; resources: readonly string[]; tool?: string; input?: string }
 }
 
+export type EvidenceRequest =
+  | { tool: "read_file" | "list_files"; path: string }
+  | { tool: "get_evidence"; query: string }
+
+export interface Finding {
+  request: EvidenceRequest
+  result: string | { userMessages: string[]; results: string[] }
+}
+
+export type Inspect = (request: EvidenceRequest) => Promise<Finding["result"]>
+
+export const MAX_REQUESTS = 3
+
 /** The parts of a session message this module reads. */
 export interface Message {
   id: string
   type: string
+  status?: string
+  metadata?: Readonly<Record<string, unknown>>
   text?: string
   content?: readonly {
     type: string
     id?: string
     name?: string
     text?: string
-    state?: { status: string; input?: unknown; content?: readonly { type: string; text?: string }[] }
+    state?: {
+      status: string
+      input?: unknown
+      metadata?: Readonly<Record<string, unknown>>
+      content?: readonly { type: string; text?: string }[]
+    }
   }[]
+}
+
+interface Question {
+  question: string
+  options: { label: string; description: string }[]
 }
 
 const MAX_RECENT_CALLS = 15
@@ -55,12 +76,33 @@ export function userMessages(messages: readonly Message[]): string[] {
 export function questionAnswers(messages: readonly Message[]): string[] {
   return messages.flatMap(toolParts).flatMap((part) => {
     if (part.name !== "question" || part.state?.status !== "completed") return []
-    const answer = (part.state.content ?? []).flatMap((item) => item.text ?? []).join("\n")
+    const { input, metadata, content } = part.state
+    if (metadata && "answers" in metadata) return selectedAnswers(input, metadata.answers)
+    const answer = (content ?? []).flatMap((item) => item.text ?? []).join("\n")
     return answer ? [`[answer to a question] ${answer}`] : []
   })
 }
 
+/** OpenCode's text reply leaves out the descriptions the user saw when choosing a label. */
+function selectedAnswers(input: unknown, answers: unknown): string[] {
+  const questions = (input as { questions?: Question[] } | undefined)?.questions
+  if (!Array.isArray(questions) || !Array.isArray(answers)) return []
+  return questions.flatMap((item, index) => {
+    const choices = answers[index]
+    if (typeof item?.question !== "string" || !Array.isArray(item.options) || !Array.isArray(choices)) return []
+    if (!choices.length || !choices.every((choice) => typeof choice === "string" && choice.trim())) return []
+    const selected = choices.map((answer) => {
+      const matches = item.options.filter((option) => option?.label === answer)
+      const description = matches.length === 1 ? matches[0].description : undefined
+      return { answer, description }
+    })
+    const exchange = JSON.stringify({ question: item.question, selected })
+    return [`[answer to a question] The agent wrote the question and options. The user chose: ${exchange}`]
+  })
+}
+
 export function typedText(message: Message): string[] {
+  if (message.metadata?.source === "tasklist-sidecar") return []
   return message.type === "user" && message.text?.trim() ? [message.text] : []
 }
 
@@ -100,5 +142,6 @@ export function withoutCredentials(remote: string): string {
 }
 
 function toolParts(message: Message) {
+  if (message.type !== "assistant") return []
   return (message.content ?? []).filter((part) => part.type === "tool")
 }

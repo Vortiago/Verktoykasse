@@ -1,19 +1,37 @@
 // Asks the model for a verdict and turns the result into a decision. Every path without a readable
 // verdict ends in a question to the user, never in an allowed call.
-import { startDeadline } from "./deadline.ts"
-import type { Evidence } from "./evidence.ts"
+import { startDeadline, type Deadline } from "./deadline.ts"
+import { MAX_REQUESTS, type Evidence, type EvidenceRequest, type Finding, type Inspect } from "./evidence.ts"
 import { parseModel, type ModelRef, type Options } from "./options.ts"
-import { buildPrompt } from "./prompt.ts"
+import { buildPrompt, quickPrompt } from "./prompt.ts"
 import type { Effect } from "./rules.ts"
-import { effectOf, parseVerdict, type Verdict } from "./verdict.ts"
+import { effectOf, parseReply, parseVerdict, type Verdict } from "./verdict.ts"
 
 export type Generate = (
   input: { model: ModelRef; prompt: string },
   request: { signal: AbortSignal },
 ) => Promise<{ text: string }>
 
-/** `refusedBy` names the models that refused before this result. */
-export type ReviewResult = ({ verdict: Verdict; judge: string } | { failure: string }) & { refusedBy?: string[] }
+interface ReviewOptions extends Pick<Options, "model" | "fallbackModel" | "timeoutMs"> {
+  quickModel?: string | null
+  inspect?: Inspect
+}
+
+interface Step {
+  stage: "quick" | "main" | "fallback"
+  model: string
+  ms: number
+  escalation?: string
+  tool?: EvidenceRequest["tool"]
+  evidenceMs?: number
+}
+
+interface Trace {
+  steps: Step[]
+  refusedBy?: string[]
+}
+
+export type ReviewResult = ({ verdict: Verdict; judge: string } | { failure: string }) & Trace
 
 export interface Decision {
   effect: Effect
@@ -25,32 +43,86 @@ const ATTEMPTS = 2
 /** Clears the deadline, which can start before the review so that it also covers the evidence. */
 export async function review(
   evidence: Evidence | Promise<Evidence>,
-  { model, fallbackModel, timeoutMs }: Pick<Options, "model" | "fallbackModel" | "timeoutMs">,
+  { model, quickModel, fallbackModel, timeoutMs, inspect }: ReviewOptions,
   generate: Generate,
   deadline = startDeadline(timeoutMs),
 ): Promise<ReviewResult> {
-  let step = "evidence"
-  const refusedBy: string[] = []
+  const trace: Trace = { steps: [] }
+  const findings: Finding[] = []
+  let stage = "evidence"
   try {
-    const prompt = buildPrompt(await deadline.hold(Promise.resolve(evidence), "not ready"))
-    for (const judge of new Set([model, fallbackModel ?? model])) {
-      step = judge
-      const request = { model: parseModel(judge), prompt }
-      const { text } = await deadline.hold(generateWithRetry(generate, request, deadline.signal), "no answer")
-      // OpenCode's generate call drops the stop reason, so a refusal arrives as an empty text.
+    const input = await deadline.hold(Promise.resolve(evidence), "not ready")
+    if (quickModel && !input.hasEarlierMessages && !input.hooks?.length && !input.reaches?.length) {
+      stage = quickModel
+      const step: Step = { stage: "quick", model: quickModel, ms: 0 }
+      trace.steps.push(step)
+      const verdict = await screen(input, step, generate, deadline)
+      if (verdict) return { verdict, judge: quickModel, ...trace }
+    }
+
+    let judge = model
+    while (true) {
+      stage = judge
+      const step: Step = { stage: judge === model ? "main" : "fallback", model: judge, ms: 0 }
+      trace.steps.push(step)
+      const text = await ask(buildPrompt(input, inspect ? findings : undefined), step, generate, deadline)
+      // OpenCode drops the stop reason, so a refusal arrives as empty text.
       if (!text.trim()) {
-        refusedBy.push(judge)
+        trace.refusedBy = [...(trace.refusedBy ?? []), judge]
+        if (!fallbackModel || judge === fallbackModel) {
+          return { failure: `${trace.refusedBy.join(" and ")} refused to judge it`, ...trace }
+        }
+        step.escalation = "refusal"
+        judge = fallbackModel
         continue
       }
-      const verdict = parseVerdict(text)
-      const result = verdict ? { verdict, judge } : { failure: `${judge} gave no readable verdict` }
-      return refusedBy.length > 0 ? { ...result, refusedBy } : result
+      const reply = parseReply(text)
+      if (!reply) return { failure: `${judge} gave no readable verdict`, ...trace }
+      if ("outcome" in reply) return { verdict: reply, judge, ...trace }
+      if (!inspect) return { failure: "evidence lookup unavailable", ...trace }
+      if (findings.length >= MAX_REQUESTS) return { failure: "evidence request limit reached", ...trace }
+      stage = reply.tool
+      findings.push(await lookup(reply, inspect, step, deadline))
     }
-    return { failure: `${refusedBy.join(" and ")} refused to judge it`, refusedBy }
   } catch (error) {
-    return { failure: `${step}: ${error instanceof Error ? error.message : String(error)}` }
+    return { failure: `${stage}: ${error instanceof Error ? error.message : String(error)}`, ...trace }
   } finally {
     deadline.clear()
+  }
+}
+
+async function lookup(request: EvidenceRequest, inspect: Inspect, step: Step, deadline: Deadline): Promise<Finding> {
+  step.tool = request.tool
+  const start = Date.now()
+  try {
+    return { request, result: await deadline.hold(inspect(request), "not ready") }
+  } finally {
+    step.evidenceMs = Date.now() - start
+  }
+}
+
+async function screen(input: Evidence, step: Step, generate: Generate, deadline: Deadline): Promise<Verdict | undefined> {
+  try {
+    const text = await ask(quickPrompt(input), step, generate, deadline)
+    const verdict = parseVerdict(text)
+    if (verdict?.risk === "low" && verdict.authorization === "high" && verdict.outcome === "allow") return verdict
+    step.escalation = verdict?.reason ?? (text.trim() ? "unreadable answer" : "refusal")
+  } catch (error) {
+    if (deadline.signal.aborted) throw error
+    step.escalation = "quick model unavailable"
+  }
+  return undefined
+}
+
+async function ask(prompt: string, step: Step, generate: Generate, deadline: Deadline): Promise<string> {
+  const start = Date.now()
+  try {
+    const request = { model: parseModel(step.model), prompt }
+    const { signal } = deadline
+    const work = step.stage === "quick" ? generate(request, { signal }) : generateWithRetry(generate, request, signal)
+    return (await deadline.hold(work, "no answer")).text
+  } finally {
+    step.ms = Date.now() - start
   }
 }
 
