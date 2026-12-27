@@ -290,6 +290,25 @@ class Hook(unittest.TestCase):
         self.assertEqual(self.fire("Stop"), "")
         self.assertIn('"Add the parser"', self.fire("Stop", prompt_id="newer"))
 
+    def test_a_late_stop_reads_the_code_as_its_request_left_it(self):
+        self.reviewer_answers("not signed in", is_error=True)
+        self.prompt()
+        (self.repo / "mine.sh").write_text("# a\n" * 5)
+        self.prompt("Now the docs", prompt_id="newer")
+        (self.repo / "mine.sh").write_text("x=1\n")
+        (self.repo / "later.sh").write_text("# b\n" * 5)
+        self.fire("Stop")
+        note = self.fire("Stop", prompt_id="newer")
+        self.assertEqual(note.count("mine.sh:1: a comment of 5 lines"), 1)
+        self.assertEqual(note.count("later.sh:1: a comment of 5 lines"), 1)
+
+    def test_a_late_stop_leaves_the_code_of_a_newer_request_alone(self):
+        self.prompt()
+        self.prompt("Now the docs", prompt_id="newer")
+        self.add_code()
+        self.fire("Stop")
+        self.assertFalse((self.home / "diff").exists())
+
     def test_a_session_older_than_the_state_lifetime_goes_on(self):
         self.prompt()
         session = self.home / ".cache/verktoykasse/clean-code-review/s"

@@ -10,6 +10,7 @@
     "review/generated_files.py",
     "review/long_comments.py",
     "review/opencode.py",
+    "review/publish.py",
     "review/snapshots.py"
   ],
   "scripts": {

@@ -23,20 +23,6 @@ WAKE_MAIN_AGENT = 2
 AGENT_TASKS = {"subagent", "workflow", "teammate"}
 
 
-def read_source(path):
-    """Nothing for a link, a submodule or a file deleted since: none holds code of its own."""
-    if path.is_symlink() or not path.is_file():
-        return None
-    return path.read_text(encoding="utf-8", errors="replace")
-
-
-def read_written_sources(repo, paths):
-    """{path: source} of the files an author wrote."""
-    sources = {path: read_source(repo / path) for path in paths}
-    return {path: source for path, source in sources.items()
-            if source is not None and not is_generated(source)}
-
-
 def list_long_comments(repo, sources, added_lines):
     return [f"- {repo / path}:{line}: a comment of {length} lines. "
             f"Shorten it to {MAX_COMMENT_LINES}, or move its reasoning to a document."
@@ -48,9 +34,10 @@ def find_problems(cwd, request):
     """The findings on this turn's code, or an empty string."""
     added_count, long_comments, diffs = 0, [], []
     for repo in find_repos(cwd):
-        snapshots = Snapshots(repo, request.folder)
+        snapshots = Snapshots(repo, request.folder, request.next_folder())
         added_lines = parse_added_lines(snapshots.diff_since_saved(context_lines=0))
-        sources = read_written_sources(repo, added_lines)
+        sources = {path: source for path, source in snapshots.read_files(added_lines).items()
+                   if not is_generated(source)}
         added_count += sum(len(added_lines[path]) for path in sources)
         long_comments += list_long_comments(repo, sources, added_lines)
         diff = snapshots.diff_since_saved(DIFF_CONTEXT_LINES, excluded=added_lines.keys() - sources.keys())
