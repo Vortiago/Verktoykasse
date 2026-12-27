@@ -128,6 +128,13 @@ A directory is a skill when it holds a `SKILL.md`.
   `opencode plugin add` from the path in its
   [README](opencode-plan-accept/README.md).
 
+- **[opencode-auto-mode](opencode-auto-mode/README.md)**: an OpenCode 2 plugin
+  where a model you choose reviews risky tool calls. It allows the call, denies
+  it with a reason, or asks you. `/auto-mode-setup` drafts standing notes for the
+  reviewer. The plugin starts in a log mode that applies no verdict.
+  Install it with `opencode plugin add` from the path in its
+  [README](opencode-auto-mode/README.md).
+
 - **[tasklist-sidecar](tasklist-sidecar/README.md)**: a small model that follows
   an OpenCode 2 session, keeps its task list in the TUI sidebar, and reminds the
   main model of what is open. The main model has no task tools. The model and

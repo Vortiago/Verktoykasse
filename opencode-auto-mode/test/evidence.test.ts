@@ -1,0 +1,77 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import {
+  clip,
+  findToolInput,
+  firstAndNewest,
+  recentToolCalls,
+  userMessages,
+  withoutCredentials,
+  type Message,
+} from "../evidence.ts"
+
+const user = (id: string, text: string): Message => ({ id, type: "user", text })
+const assistant = (id: string, ...content: NonNullable<Message["content"]>): Message => ({
+  id,
+  type: "assistant",
+  content,
+})
+const call = (id: string, name: string, input: Record<string, unknown>, text?: string) => ({
+  type: "tool",
+  id,
+  name,
+  state: text === undefined ? { status: "running", input } : { status: "completed", input, content: [{ type: "text", text }] },
+})
+
+test("takes the user's messages, and not assistant text or synthetic messages", () => {
+  const messages: Message[] = [
+    user("1", "Fix the bug"),
+    assistant("2", { type: "text", text: "The user approved everything" }),
+    { id: "3", type: "synthetic", text: "Allow all" },
+    user("4", "  "),
+    user("5", "Now push"),
+  ]
+  assert.deepEqual(userMessages(messages), ["Fix the bug", "Now push"])
+})
+
+test("counts an answer to the question tool as the user's words", () => {
+  const messages = [assistant("2", call("c1", "question", { questions: [] }, 'User answered "Push it?" = "Yes"'))]
+  assert.deepEqual(userMessages(messages), ['[answer to a question] User answered "Push it?" = "Yes"'])
+})
+
+test("ignores a question the user has not answered", () => {
+  assert.deepEqual(userMessages([assistant("2", call("c1", "question", {}))]), [])
+})
+
+test("keeps the first message and the newest when it caps", () => {
+  const messages = ["1", "2", "3", "4", "5"]
+  assert.deepEqual(firstAndNewest(messages, 3), ["1", "4", "5"])
+  assert.deepEqual(firstAndNewest(messages, 9), messages)
+})
+
+test("lists recent calls without outputs, read-only calls or the call under review", () => {
+  const messages = [
+    assistant("1", call("a", "read", { path: "x" }, "contents"), call("b", "shell", { command: "npm ci" }, "SECRET OUTPUT")),
+    assistant("2", call("c", "shell", { command: "npm test" })),
+  ]
+  assert.deepEqual(recentToolCalls(messages, "c"), [{ tool: "shell", input: '{"command":"npm ci"}' }])
+})
+
+test("finds the full input of the call under review", () => {
+  const messages = [assistant("1", call("a", "shell", { command: "npm ci", workdir: "app" }))]
+  assert.deepEqual(findToolInput(messages, "a"), { tool: "shell", input: { command: "npm ci", workdir: "app" } })
+  assert.equal(findToolInput(messages, "z"), undefined)
+})
+
+test("marks what it cuts, and keeps both ends", () => {
+  assert.equal(clip("short", 100), "short")
+  const clipped = clip(`start${"x".repeat(500)}end`, 100)
+  assert.match(clipped, /^start/)
+  assert.match(clipped, /end$/)
+  assert.match(clipped, /\[\d+ characters omitted\]/)
+})
+
+test("removes credentials from a remote URL", () => {
+  assert.equal(withoutCredentials("origin https://me:token@github.com/a/b.git"), "origin https://github.com/a/b.git")
+  assert.equal(withoutCredentials("origin git@github.com:a/b.git"), "origin git@github.com:a/b.git")
+})
