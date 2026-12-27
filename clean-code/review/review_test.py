@@ -118,6 +118,22 @@ class HeldNotes(unittest.TestCase):
             self.assertEqual(session.take_held(), "note a\n\nnote b")
             self.assertEqual(session.take_held(), "")
 
+    def test_a_hook_that_stops_during_a_write_takes_no_unfinished_note(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                unittest.mock.patch("session.STATE_ROOT", Path(folder)):
+            session = Session("s")
+            request = session.start_request("a", "text")
+            taken = []
+
+            def write_slowly(path, text, **options):
+                with path.open("w", **options) as file:
+                    taken.append(session.take_held())
+                    file.write(text)
+
+            with unittest.mock.patch.object(Path, "write_text", write_slowly):
+                session.hold(request, "note a")
+            self.assertEqual([*taken, session.take_held()], ["", "note a"])
+
     def test_hooks_that_stop_together_deliver_a_note_once(self):
         with tempfile.TemporaryDirectory() as folder, \
                 unittest.mock.patch("session.STATE_ROOT", Path(folder)), ThreadPoolExecutor(8) as pool:

@@ -60,11 +60,17 @@ class Session:
     def _request(self, request_id):
         return Request(self.folder / "requests" / request_id)
 
+    def _publish(self, path, text):
+        """Another hook can read path at any moment, so it appears there whole."""
+        draft = self.folder / f"{path.name}.{os.getpid()}"
+        draft.write_text(text, encoding="utf-8")
+        draft.replace(path)
+
     def start_request(self, prompt_id, text):
         request = self._request(prompt_id)
         request.start(text)
         (self._prompts / prompt_id).write_text(prompt_id)
-        self._newest.write_text(prompt_id)
+        self._publish(self._newest, prompt_id)
         return request
 
     def resume_newest_request(self, prompt_id):
@@ -83,7 +89,7 @@ class Session:
         return not self._request(self._newest.read_text()).is_stopped()
 
     def hold(self, request, note):
-        (self._held / request.folder.name).write_text(note, encoding="utf-8")
+        self._publish(self._held / request.folder.name, note)
 
     def take_held(self):
         """Every held note, oldest first: reviews of several requests can overlap."""
