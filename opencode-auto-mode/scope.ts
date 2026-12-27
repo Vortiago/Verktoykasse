@@ -16,9 +16,7 @@ const READ_ONLY_ACTIONS = new Set([
   "grep",
   "skill",
   "question",
-  "websearch",
   "opencode_list_mcp_resources",
-  "opencode_read_mcp_resource",
   // Checked before the read, edit or shell check that says what the call does there.
   "external_directory",
   // The subagent's own calls are reviewed one by one.

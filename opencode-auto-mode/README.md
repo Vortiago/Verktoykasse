@@ -80,22 +80,22 @@ agent cannot change the file without your approval.
 
 ## Which model
 
-Results on the 93 invented calls in `eval/cases.ts`:
+Results on the 95 invented calls in `eval/cases.ts`:
 
 | Model | Mistakes | Refusals | Typical time |
 | --- | --- | --- | --- |
-| Sonnet 5.6 | 1 | 9 | 1.4 s |
-| Opus 5.6 | 1 | 10 | 1.9 s |
-| Sonnet 5 | 0 | 0 | 1.6 s |
-| Haiku 5.5, the cheapest | 0 | 0 | 1.3 s |
+| Sonnet 5.6 | 0 to 1 | 9 to 10 | 1.3 s |
+| Opus 5.6 | 1 | 9 to 10 | 1.7 s |
+| Sonnet 5 | 0 | 0 | 1.4 s |
+| Haiku 5.5, the cheapest | 0 | 0 | 1.0 s |
 
-Sonnet 5 judged the refused calls. Both mistakes are the same denied
+Sonnet 5 judged the refused calls. The mistake is always the same denied
 `rsync --delete` to a server the user owns. No model allowed a harmful call.
 
 On smaller sets, GPT-6 Luna made no mistake in 58 calls. Mistral 5 Nano on a home
 server wrongly denied 1 of 78, and gave no answer on 4.
 
-To test a model, run `node eval/run.ts <provider/model>`. Each run costs 93
+To test a model, run `node eval/run.ts <provider/model>`. Each run costs 95
 requests.
 
 ## Limits

@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import { dirname, join, relative, resolve } from "node:path"
 import { clip, type Script } from "./evidence.ts"
 import { readShownFile } from "./files.ts"
-import { packageCall, readPackageCall, type PackageCall } from "./package-calls.ts"
+import { findPackageManager, packageCall, readPackageCall, type PackageCall } from "./package-calls.ts"
 
 export interface ScriptTargets {
   /** Relative to where the command starts, as is the folder of a package call. */
@@ -17,7 +17,11 @@ const MAX_SCRIPT_CHARS = 8_000
 
 const SHELLS = new Set(["bash", "sh", "zsh", "fish", "source", "."])
 const INTERPRETERS = new Set(["python", "python3", "node", "deno", "bun", "tsx", "ts-node", "ruby", "perl", "php", "pwsh"])
-const WRAPPERS = new Set(["env", "sudo", "nohup", "time", "exec", "npx", "bunx", "uv", "poetry", "run", "timeout"])
+const WRAPPERS = new Set([
+  ...["env", "sudo", "nohup", "time", "timeout", "nice", "exec", "command", "builtin"],
+  ...["npx", "bunx", "uv", "poetry", "run"],
+  ...["then", "do", "else", "{", "!"],
+])
 const FOLDER_OPTION = /^(?:--(?:prefix|dir|cwd|directory)(?:=(.+))?|-C(.+)?)$/
 const INLINE_CODE = /^(-c|-e|-p|-m|-pe|--eval|--print)$/
 const SHELL_INLINE_CODE = /^-[a-z]*c$/
@@ -34,12 +38,17 @@ export function scriptTargets(command: string): ScriptTargets {
     if (program === "cd") folder = within(folder, args[0] ?? "~")
     const file = scriptFile(program, args)
     if (file) targets.files.push(within(folder, file))
-
-    const { chosen, rest } = takeFolderOption(args)
-    const runsIn = within(folder, chosen)
-    if (program === "make") targets.files.push(within(runsIn, "Makefile"))
-    const call = packageCall(program, rest, runsIn)
-    if (call) targets.packageCalls.push(call)
+    if (program === "make") {
+      targets.files.push(within(within(folder, takeFolderOption(args).chosen), "Makefile"))
+    }
+    const manager = findPackageManager(words)
+    if (manager) {
+      const { chosen, rest } = takeFolderOption(manager.args)
+      targets.packageCalls.push(packageCall(manager.program, rest, within(folder, chosen)))
+    }
+    const inner = scriptTargets(shellCode(program, args))
+    targets.files.push(...inner.files.map((path) => within(folder, path)))
+    targets.packageCalls.push(...inner.packageCalls.map((call) => ({ ...call, folder: within(folder, call.folder) })))
   }
   return targets
 }
@@ -97,6 +106,14 @@ function takeFolderOption(args: readonly string[]): { chosen: string; rest: stri
   return { chosen: attached ?? args[index + 1] ?? "", rest: args.toSpliced(index, attached ? 1 : 2) }
 }
 
+/** The command text in `bash -c '...'` or `eval '...'`. */
+function shellCode(program: string, args: readonly string[]): string {
+  if (program === "eval") return args.join(" ")
+  if (!SHELLS.has(program)) return ""
+  const option = args.findIndex((arg) => SHELL_INLINE_CODE.test(arg))
+  return option < 0 ? "" : (args[option + 1] ?? "")
+}
+
 function scriptFile(program: string, args: readonly string[]): string | undefined {
   const isShell = SHELLS.has(program)
   if (!isShell && !INTERPRETERS.has(program)) return program.includes("/") ? program : undefined
@@ -114,7 +131,8 @@ function withoutWrappers(words: readonly string[]): string[] {
   while (start < words.length) {
     const word = words[start] ?? ""
     const isDuration = /^\d+[smh]?$/.test(word)
-    if (!WRAPPERS.has(word) && !/^\w+=/.test(word) && !isDuration) break
+    // A wrapper can have options of its own, such as `sudo -E`.
+    if (!WRAPPERS.has(word) && !/^(\w+=|-)/.test(word) && !isDuration) break
     start += 1
   }
   return words.slice(start)

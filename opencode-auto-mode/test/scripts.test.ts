@@ -43,6 +43,7 @@ test("follows each way a command changes folder", () => {
   assert.deepEqual(scriptTargets("cd a && cd /b && ./x.sh").files, ["/b/x.sh"])
   assert.deepEqual(scriptTargets("(cd app && ./x.sh)").files, ["app/x.sh"])
   assert.deepEqual(scriptTargets("(cd app && ./x.sh) && ./y.sh").files, ["app/x.sh", "y.sh"])
+  assert.deepEqual(scriptTargets("cd app && bash -c 'cd sub && command ./x.sh'").files, ["app/sub/x.sh"])
   assert.deepEqual(scriptTargets("make -C app ship").files, ["app/Makefile"])
   for (const command of ["cd app && npm run build", "npm --prefix app run build", "npm run build --prefix=app", "pnpm -C app run build"]) {
     const [call] = scriptTargets(command).packageCalls

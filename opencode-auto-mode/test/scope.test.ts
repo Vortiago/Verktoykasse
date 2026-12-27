@@ -151,6 +151,11 @@ test("reviews every fetch, because any part of a URL can carry data", () => {
   }
 })
 
+test("reviews a web search and an MCP read, because the text leaves this machine", () => {
+  assert.equal(needsReview({ effect: "allow", action: "websearch", resources: ["ghp_secret"] }), true)
+  assert.equal(needsReview({ effect: "allow", action: "opencode_read_mcp_resource", resources: ["x://y"] }), true)
+})
+
 test("reviews Code Mode, MCP tools and any action it does not know", () => {
   assert.equal(needsReview({ effect: "allow", action: "execute", resources: ["code"] }), true)
   assert.equal(needsReview({ effect: "allow", action: "linear_create_issue", resources: ["*"] }), true)

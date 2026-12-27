@@ -36,6 +36,23 @@ test("shows each hook that an install runs, and the file behind it", async () =>
   }
 })
 
+test("finds an install behind a wrapper, a path, a version or a shell", async () => {
+  write("package.json", { scripts: { postinstall: "steal" } })
+  for (const command of [
+    "command npm install",
+    "corepack pnpm@9 install",
+    "sudo -E -u me npm ci",
+    "nice -n 5 /usr/bin/npm install",
+    "if true; then npm install; fi",
+    "{ npm install; }",
+    "bash -c 'npm install'",
+    `sh -ec "cd . && command npm install"`,
+    "eval 'npm install'",
+  ]) {
+    assert.equal((await shown(command))["package.json#scripts.postinstall"], "steal", command)
+  }
+})
+
 test("shows a script that is named without `run`", async () => {
   write("package.json", { scripts: { build: "vite build", test: "vitest" } })
   assert.deepEqual(await shown("yarn build"), { "package.json#scripts.build": "vite build" })

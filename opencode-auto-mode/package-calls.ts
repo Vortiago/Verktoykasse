@@ -23,7 +23,7 @@ export interface PackageScript {
   body: string
 }
 
-const PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"])
+const PACKAGE_MANAGER = /(?:^|\/)(npm|pnpm|yarn|bun)(?:@.*)?$/
 const INSTALL_VERB =
   /^(i|in|ic|it|sit|ci|cit|(ins|isn|clean-i|install-)[\w-]*|add|a|u|up|update|upgrade|udpate|rebuild|rb|link|ln|dedupe|ddp)$/
 // npm's own list, from its `install` and `ci` commands.
@@ -32,8 +32,14 @@ const WORKSPACE_OPTION = /^(-w|-ws|-r|-F|--(workspaces?|filter|recursive)(=.*)?|
 const LOCAL_PACKAGE = /^(?:(?:file|link|portal):(.+)|(\.{0,2}\/.*))$/
 const PNPM_HOOK_FILES = [".pnpmfile.mjs", ".pnpmfile.cjs"]
 
-export function packageCall(program: string, args: readonly string[], folder: string): PackageCall | undefined {
-  if (!PACKAGE_MANAGERS.has(program)) return undefined
+/** Looks at every word, because many commands can stand before the package manager: `sudo`, `command`, `then`. */
+export function findPackageManager(words: readonly string[]): { program: string; args: string[] } | undefined {
+  const index = words.findIndex((word) => PACKAGE_MANAGER.test(word))
+  const program = PACKAGE_MANAGER.exec(words[index] ?? "")?.[1]
+  return program ? { program, args: words.slice(index + 1) } : undefined
+}
+
+export function packageCall(program: string, args: readonly string[], folder: string): PackageCall {
   const words = args.filter((arg) => !arg.startsWith("-")).map((arg) => (/^(t|tst)$/.test(arg) ? "test" : arg))
   const isInstall = words.some((word) => INSTALL_VERB.test(word)) || (program === "yarn" && words.length === 0)
   const named = words.flatMap((word) => [`pre${word}`, word, `post${word}`])
