@@ -13,6 +13,7 @@ export function splitUnread(messages, seen) {
   const firstIncomplete = messages.findIndex((message) => !message.isComplete);
   const complete = firstIncomplete === -1 ? messages : messages.slice(0, firstIncomplete);
   return {
+    isComplete: firstIncomplete === -1,
     unread: complete.filter((message) => !seen.has(message.id)),
     earlier: complete.filter((message) => seen.has(message.id)),
   };

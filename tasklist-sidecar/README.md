@@ -1,8 +1,7 @@
 # tasklist-sidecar
 
-A small model that follows a coding session, keeps its task list, and reminds
-the main model of what is open. The main model has no task tools and spends no
-tokens on the list.
+A small model follows a coding session and keeps its task list. It can remind
+the main model about unfinished work. The main model needs no task tools.
 
 It runs in [OpenCode](https://opencode.ai) 2.6.7 or later. The core knows
 nothing about OpenCode, so another tool needs only an adapter, and another
@@ -53,8 +52,8 @@ failed look again after 2 seconds, and again after 10. In each look the model
 also decides again for every open task, so it can close one that an earlier look
 missed.
 
-- **Every change needs a quote from the conversation.** A change without one is
-  rejected, so an invented task does not reach the list.
+- **Every change needs a quote from the conversation.** The sidecar rejects
+  a change if it cannot find the quote.
 - **Only you and the main model can add or drop a task.** Text from a tool, such
   as a file or a web page, counts as proof of a result and nothing else.
 - **One look runs at a time in each session.** Triggers that arrive meanwhile
@@ -66,20 +65,34 @@ missed.
 
 ### Reminders
 
-When a turn ends with open tasks, the main model gets one message that names
-them. It goes on with what it can, and says for each other task that it is done,
-no longer needed, or what it waits for. The sidecar reads that answer in its next
-look.
+The sidecar stays silent by default. When a turn ends successfully, the sidecar
+model decides whether the main model overlooked work it can do now. It sets
+`nudge: true` for each such task in its review. The sidecar checks that each
+selected task is still open and writes one reminder using the stored task names.
+
+Only the final look can request a reminder. If a step already read the last
+message, the model can review the open tasks again without changing the list.
+The sidecar never saves permission to send a reminder in a later turn.
+
+The sidecar checks that OpenCode is still idle before it queues the reminder.
+If work starts during submission, OpenCode holds the message until the turn
+ends. A queued reminder cannot steer a running turn.
 
 There is no reminder:
 
+- when the model omits a decision, gives an invalid review or reports a wait
+- when a change fails its evidence check
+- when OpenCode reports background work, such as a command or a subagent
+- when OpenCode does not confirm that the same turn is still idle
+- when new input arrives or the main model resumes work
 - after two reminders without progress
 - after an answer in words alone, until something changes
-- when the open work waits for the user, or for background work such as a
-  subagent or a CI job
 - in the `plan` agent
 - after an interrupt or a failure
-- when a new turn has already started
+
+Progress depends on the full list of open tasks. Selecting different tasks
+for a reminder does not reset the limit. An answer that reports a wait keeps
+the remaining reminders available when the result arrives.
 
 ### After a compaction
 
@@ -91,9 +104,12 @@ message.
 Each session has these files in `~/.opencode/tasklist-sidecar/`:
 
 - `<sessionID>.json` holds the list and the ids of the messages already read.
-- `<sessionID>.log.jsonl` holds one line per decision: the changes applied, the
-  changes rejected and why, the reminders, the model, and the time it took. The
-  lines quote the conversation.
+- `<sessionID>.log.jsonl` records the model, the time each look took, and the
+  changes it accepted or rejected. The lines quote the conversation.
+  `report.waiting` shows the wait in effect. `report.invalidWaiting` means
+  the model omitted the wait or returned an unknown value.
+  `report.nudge` lists the task IDs selected after validation. A separate
+  `reminder` entry confirms that OpenCode accepted the message.
 - `sessions/<sessionID>.json` holds the state of the session and its subagents as
   a tree, for a dashboard. An archived or deleted session loses this file, within
   a minute when another OpenCode server deleted it.

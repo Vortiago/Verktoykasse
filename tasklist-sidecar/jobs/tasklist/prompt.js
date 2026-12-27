@@ -35,20 +35,29 @@ Rules:
 - "background": the work goes on without the assistant, for example in a subagent, a background command, a test run or a CI job, and the assistant continues when it reports back.
 - "nobody": the assistant could go on right now.
 
-Before the changes, write "review": one entry for each task on the list that is not completed, in the form {"id":"...","state":"done" or "open"}. Decide each one again from both parts of the conversation, because an earlier look can have missed a result. A later message that treats the work as finished, such as a report, a commit or a test that passed, means "done". Every "done" needs a "complete" change.
+Before the changes, write "review": one entry for each task on the list that is not completed, in the form {"id":"...","state":"done" or "open"}. Decide each one again from both parts of the conversation, because an earlier look can have missed a result. A later message that treats the work as finished, such as a report, a commit or a test that passed, means "done".
 
 Reply with one JSON object and nothing else:
 {"review":[],"changes":[],"waiting":"nobody"}`;
 
-/** @param {import("./tasks.js").TaskList} list @param {Look} look */
-export function buildPrompt(list, { unread, earlier, hasTurnEnded }) {
+const NUDGE = `The assistant has stopped. Decide whether a reminder would help it continue now.
+Add a boolean "nudge" to each review entry, for example {"id":"1","state":"open","nudge":false}.
+Choose true only for unfinished work the assistant has overlooked or stopped short of doing, when it can act now.
+An open task alone is insufficient. Choose false for work already addressed, continuing in the background, awaiting a callback or needing the user.
+If uncertain, choose false. If "waiting" is not "nobody", choose false for every task.`;
+
+/** @param {import("./tasks.js").TaskList} list @param {Look} look @param {string} previousWait */
+export function buildPrompt(list, { unread, earlier, hasTurnEnded }, previousWait) {
   return [
     INSTRUCTIONS,
+    ...(previousWait === "nobody" ? [] : [`Previous wait: ${previousWait}. Keep it unless the new messages clearly show the wait has ended.`]),
     section("task-list", list.tasks.length > 0 ? formatTasks(list.tasks) : "(empty)"),
     section("already-processed", earlier.length > 0 ? formatTranscript(earlier, MAX_EARLIER_CHARS) : "(nothing)"),
     section("new-messages", formatTranscript(unread, MAX_UNREAD_CHARS)),
-    hasTurnEnded ? "The assistant has stopped." : "The assistant is still working.",
-    "Return the changes for the new messages as JSON.",
+    hasTurnEnded ? NUDGE : "The assistant is still working.",
+    unread.length
+      ? 'Every "done" needs a "complete" change. Return the changes for the new messages as JSON.'
+      : 'Review the earlier messages and leave "changes" empty. Do not change the task list.',
   ].join("\n\n");
 }
 

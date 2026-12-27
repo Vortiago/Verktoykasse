@@ -8,8 +8,6 @@ import { splitUnread, takeBatch } from "./transcript.js";
 /** @typedef {"user" | "assistant" | "tool" | "reminder" | "notice"} Role */
 /** @typedef {{ id: string, role: Role, text: string, isComplete: boolean }} Message */
 /** @typedef {{ unread: Message[], earlier: Message[], hasTurnEnded: boolean }} Look */
-/** `openItems` identifies what is left: a reminder that changes it made progress. */
-/** @typedef {{ text: string, openItems: string }} Reminder */
 
 /**
  * What a sidecar does with a conversation. Every function is pure.
@@ -18,9 +16,9 @@ import { splitUnread, takeBatch } from "./transcript.js";
  * @property {number} maxUnreadChars How much new conversation fits in one prompt. The rest waits for the next look.
  * @property {() => Data} emptyData
  * @property {(data: Data, look: Look) => string} buildPrompt
- * @property {(data: Data, reply: Record<string, unknown>, look: Look) => { data: Data, report: unknown }} applyReply
- *   Throws when the reply is unusable. The messages then stay unread.
- * @property {(data: Data) => Reminder | null} buildReminder Null when there is nothing to say.
+ * @property {(data: Data, reply: Record<string, unknown>, look: Look) => { data: Data, report: unknown, reminder: string | null }} applyReply
+ *   Only this look can use the reminder. Throws when the reply is unusable, so the messages stay unread.
+ * @property {(data: Data) => string} openItems All open work, or an empty string while waiting.
  */
 
 /** `seen` holds the ids of the messages the job has read. */
@@ -35,13 +33,14 @@ import { splitUnread, takeBatch } from "./transcript.js";
  * @property {(sessionID: string, state: SavedState) => void} save
  * @property {(sessionID: string, entry: Record<string, unknown>) => void} log
  * @property {(sessionID: string) => Promise<boolean>} canRemind
- * @property {(sessionID: string, text: string) => Promise<void>} remind
+ * @property {(sessionID: string, text: string) => Promise<boolean>} remind False if activity prevented submission.
  */
 
 /**
  * @typedef {object} Turn
+ * @property {number} stepCount
  * @property {boolean} isFinished
- * @property {boolean} isReminderDue
+ * @property {boolean} hasRead
  * @property {boolean} hasReminder The turn answers a reminder.
  * @property {boolean} hasUsedTools
  */
@@ -49,7 +48,6 @@ import { splitUnread, takeBatch } from "./transcript.js";
 /**
  * @typedef {object} Run
  * @property {Turn} turn Replaced when a turn starts, so a look can tell its turn is over.
- * @property {number} stepCount
  * @property {number} lastLookAt
  * @property {boolean} isLookWanted
  * @property {Promise<void> | null} looking
@@ -79,7 +77,6 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
     /** @type {Run} */
     const run = {
       turn: newTurn(),
-      stepCount: 0,
       lastLookAt: 0,
       isLookWanted: false,
       looking: null,
@@ -100,23 +97,28 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
   }
 
   /** @param {string} sessionID @param {Run} run */
+  function isCurrentRun(sessionID, run) {
+    return !signal?.aborted && runs.get(sessionID) === run;
+  }
+
+  /** @param {string} sessionID @param {Run} run */
   async function lookWhileWanted(sessionID, run) {
-    while (run.isLookWanted && !signal?.aborted) {
-      run.isLookWanted = false;
-      await lookWithRetries(sessionID, run);
-    }
+    while (run.isLookWanted && isCurrentRun(sessionID, run)) await lookWithRetries(sessionID, run);
     // In the same step as the check above: a trigger in between would wait for a look that never comes.
     run.looking = null;
   }
 
   /** Logs a `problem` only when every try failed. @param {string} sessionID @param {Run} run */
   async function lookWithRetries(sessionID, run) {
-    for (let attempt = 0; !signal?.aborted; attempt++) {
+    for (let attempt = 0; isCurrentRun(sessionID, run); attempt++) {
+      // A retry serves any new trigger too. That trigger gets its own retry budget.
+      if (run.isLookWanted) attempt = 0;
+      run.isLookWanted = false;
       const startedAt = Date.now();
       try {
         return await lookOnce(sessionID, run);
       } catch (error) {
-        if (signal?.aborted) return;
+        if (!isCurrentRun(sessionID, run)) return;
         const ms = Date.now() - startedAt;
         if (attempt === retryDelaysMs.length) return host.log(sessionID, { problem: errorText(error), ms });
         host.log(sessionID, { retry: errorText(error), ms });
@@ -130,90 +132,87 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
     const turn = run.turn;
     const isTurnFinished = turn.isFinished;
     const state = host.load(sessionID) ?? { seen: [], data: job.emptyData() };
-    const { unread, earlier } = splitUnread(await host.readMessages(sessionID), new Set(state.seen));
-    if (unread.every((message) => message.role === "reminder")) {
-      // The look of the last step can read the final message before the turn ends.
-      if (isTurnFinished) await remindOnce(sessionID, run, turn, job.buildReminder(state.data));
-      return;
-    }
-
+    const messages = await host.readMessages(sessionID);
+    if (!isCurrentRun(sessionID, run) || run.turn !== turn) return;
+    const { unread, earlier, isComplete } = splitUnread(messages, new Set(state.seen));
     const batch = takeBatch(unread, job.maxUnreadChars);
     const isLastBatch = batch.length === unread.length;
-    const hasTurnEnded = isTurnFinished && isLastBatch;
+    const hasTurnEnded = isTurnFinished && isLastBatch && isComplete;
+    if (!unread.length) {
+      // The last step can read the final message. Only this turn can ask for a fresh decision.
+      if (!hasTurnEnded || !turn.hasRead || !earlier.length) return;
+      if (!withinLimit(run, turn, job.openItems(state.data))) return;
+      if (!(await host.canRemind(sessionID)) || !isCurrentRun(sessionID, run) || run.turn !== turn) return;
+    } else if (unread.every((message) => message.role === "reminder")) return;
+
     const look = { unread: batch, earlier, hasTurnEnded };
     const startedAt = Date.now();
     const text = await host.generate(job.buildPrompt(state.data, look));
-    if (signal?.aborted) return;
-    const { data, report } = job.applyReply(state.data, parseJsonReply(text), look);
+    if (!isCurrentRun(sessionID, run)) return;
+    const { data, report, reminder } = job.applyReply(state.data, parseJsonReply(text), look);
     host.save(sessionID, { seen: [...earlier, ...batch].map((message) => message.id), data });
     host.log(sessionID, { report, read: batch.length, hasTurnEnded, ms: Date.now() - startedAt });
 
     if (!isLastBatch) run.isLookWanted = true;
+    turn.hasRead = true;
     turn.hasReminder ||= batch.some((message) => message.role === "reminder");
     turn.hasUsedTools ||= batch.some((message) => message.role === "tool");
     if (batch.some((message) => message.role === "user")) run.reminded = { openItems: "", sent: 0 };
-    if (!hasTurnEnded) return;
-    await remindOnce(sessionID, run, turn, job.buildReminder(data));
+    if (!hasTurnEnded || run.turn !== turn) return;
+    if (!withinLimit(run, turn, job.openItems(data)) || !reminder) return;
+    if (!(await host.canRemind(sessionID)) || !isCurrentRun(sessionID, run) || run.turn !== turn) return;
+    if (!(await host.remind(sessionID, reminder))) return;
+    run.reminded.sent++;
+    host.log(sessionID, { reminder });
   }
 
-  /** @param {string} sessionID @param {Run} run @param {Run["turn"]} turn @param {Reminder | null} reminder */
-  async function remindOnce(sessionID, run, turn, reminder) {
-    if (!turn.isReminderDue) return;
-    if (reminder) {
-      // An answer without work says all there is to say about what is still open, so the same question
-      // again would only get the same answer.
-      const isSettled = turn.hasReminder && !turn.hasUsedTools;
-      if (isSettled) run.reminded = { openItems: reminder.openItems, sent: MAX_REMINDERS_WITHOUT_PROGRESS };
-      else await remindWithinLimit(sessionID, run, turn, reminder);
-    }
-    // Only now, so that a reminder that failed is still due when the look is tried again.
-    turn.isReminderDue = false;
+  /** An answer in words settles the full list, even if the model selects a different subset.
+   * @param {Run} run @param {Turn} turn @param {string} openItems */
+  function withinLimit(run, turn, openItems) {
+    if (!openItems) return false;
+    if (run.reminded.openItems !== openItems) run.reminded = { openItems, sent: 0 };
+    if (turn.hasReminder && !turn.hasUsedTools) run.reminded.sent = MAX_REMINDERS_WITHOUT_PROGRESS;
+    return run.reminded.sent < MAX_REMINDERS_WITHOUT_PROGRESS;
   }
 
-  /** @param {string} sessionID @param {Run} run @param {Turn} turn @param {Reminder} reminder */
-  async function remindWithinLimit(sessionID, run, turn, reminder) {
-    const sent = run.reminded.openItems === reminder.openItems ? run.reminded.sent : 0;
-    if (sent >= MAX_REMINDERS_WITHOUT_PROGRESS) return;
-    if (!(await host.canRemind(sessionID)) || signal?.aborted) return;
-    if (run.turn !== turn) return; // The user or a queued prompt started a new turn during the look.
-    await host.remind(sessionID, reminder.text);
-    run.reminded = { openItems: reminder.openItems, sent: sent + 1 };
-    host.log(sessionID, { reminder: reminder.text });
+  /** New input can arrive before the host reports the next turn. @param {string} sessionID */
+  function activeRun(sessionID) {
+    const run = runFor(sessionID);
+    if (run.turn.isFinished) run.turn = newTurn();
+    return run;
   }
 
   return {
     /** @param {string} sessionID */
     turnStarted(sessionID) {
-      const run = runFor(sessionID);
-      run.turn = newTurn();
-      run.stepCount = 0;
+      runFor(sessionID).turn = newTurn();
     },
     /** @param {string} sessionID */
-    promptDelivered: (sessionID) => requestLook(sessionID, runFor(sessionID)),
+    promptDelivered: (sessionID) => requestLook(sessionID, activeRun(sessionID)),
     // The first step often holds the plan, so it gets a look of its own.
     /** @param {string} sessionID */
     async stepEnded(sessionID) {
-      const run = runFor(sessionID);
-      run.stepCount += 1;
+      const run = activeRun(sessionID);
+      run.turn.stepCount += 1;
       const isLookOld = Date.now() - run.lastLookAt >= MAX_LOOK_AGE_MS;
-      if (isLookOld || run.stepCount % STEPS_PER_LOOK === 1) await requestLook(sessionID, run);
+      if (isLookOld || run.turn.stepCount % STEPS_PER_LOOK === 1) await requestLook(sessionID, run);
     },
     /** The main model stopped by itself. @param {string} sessionID */
     turnEnded(sessionID) {
       const run = runFor(sessionID);
+      if (run.turn.isFinished) return run.looking ?? Promise.resolve();
       run.turn.isFinished = true;
-      run.turn.isReminderDue = true;
       return requestLook(sessionID, run);
     },
     /** A person or a failure stopped the main model, so no reminder follows. @param {string} sessionID */
-    turnStopped: (sessionID) => requestLook(sessionID, runFor(sessionID)),
+    turnStopped: (sessionID) => requestLook(sessionID, activeRun(sessionID)),
     /** @param {string} sessionID */
     forget: (sessionID) => void runs.delete(sessionID),
   };
 }
 
 /** @returns {Turn} */
-const newTurn = () => ({ isFinished: false, isReminderDue: false, hasReminder: false, hasUsedTools: false });
+const newTurn = () => ({ stepCount: 0, isFinished: false, hasRead: false, hasReminder: false, hasUsedTools: false });
 
 /** An abort ends the wait early. @param {number} ms @param {AbortSignal} [signal] */
 const sleep = (ms, signal) => setTimeout(ms, undefined, { signal }).catch(() => {});
