@@ -1,19 +1,27 @@
 // The footer and the open dialog follow one session. Only the elapsed time changes between events.
 import type { Plugin } from "@opencode/plugin/tui"
 import type { JSX } from "@opentui/solid"
-import { ReviewRPC, type Status } from "./rpc.ts"
+import { COMPARISON_TIMEOUT_MS, ReviewRPC, type Status } from "./rpc.ts"
+
+// The interrupt hint and Auto Mode share the footer while Build runs.
+const FULL_PENDING_COLUMNS = 94
+const SHORT_PENDING_COLUMNS = 86
 
 export function warning(state: Status["state"]) {
   return ["failed", "timeout", "invalid", "baseline", "partial", "overdue"].includes(state)
 }
 
-export function label({ state, durationMs, findings }: Status) {
+export function label({ state, durationMs, findings }: Status, columns = Infinity) {
   const count = findings.length
   const found = count ? `${count} finding${count === 1 ? "" : "s"}` : ""
   if (warning(state)) return found ? `review: ⚠ ${found}` : "review: ⚠"
   if (found) return `review: ${found}`
   if (state === "running") return `review: ${Math.floor(durationMs / 1000)}s`
   if (state === "clean") return "review: ✓"
+  if (state === "pending") {
+    if (columns < SHORT_PENDING_COLUMNS) return "R…"
+    return columns < FULL_PENDING_COLUMNS ? "review…" : "review: pending"
+  }
   if (state === "local" || state === "cancelled") return `review: ${state}`
   return "review: on"
 }
@@ -77,6 +85,12 @@ export function watchReview(
   connect()
   const offConnected = context.data.on("server.connected", connect)
   const offUpdated = context.data.on("config.updated", connect)
+  const offIdle = context.data.on("session.idle", event => {
+    if (current?.state !== "pending" || event.data.sessionID !== sessionID) return
+    if (event.location && event.location.directory !== location.directory) return
+    clearTimeout(recovery)
+    recovery = setTimeout(read, 2 * COMPARISON_TIMEOUT_MS)
+  })
   return {
     open(render: () => JSX.Element) {
       if (!current || isOpen) return
@@ -93,6 +107,7 @@ export function watchReview(
       stop?.()
       offConnected()
       offUpdated()
+      offIdle()
     },
   }
 }

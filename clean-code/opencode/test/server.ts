@@ -21,7 +21,7 @@ export interface Request {
   stream?: boolean
 }
 
-type Reply = (input: Request) => Promise<object>
+export type Reply = (input: Request) => Promise<object>
 type Configure = (plugin: string) => object
 
 function respond(response: ServerResponse, request: Request, answer: object) {
@@ -98,7 +98,11 @@ function fixture(home: string, baseURL: string, configure: Configure) {
     model: "fixture/build", update: "disable", snapshots: false,
     instructions: ["~/.claude/rules/clean-code-rules.md", "~/.claude/rules/ste-rules.md"],
     permissions: [{ action: "read", resource: "*denied.js", effect: "ask" }],
-    policies: [{ action: "tool.use", resource: "read:*blocked.js", effect: "deny" }],
+    policies: [
+      { action: "provider.use", resource: "*", effect: "deny" },
+      { action: "provider.use", resource: "fixture", effect: "allow" },
+      { action: "tool.use", resource: "read:*blocked.js", effect: "deny" },
+    ],
     providers: { fixture: {
       name: "Test", package: "@opencode/ai/providers/openai-compatible",
       settings: { baseURL, apiKey: "test" }, models: { build: model, review: model },

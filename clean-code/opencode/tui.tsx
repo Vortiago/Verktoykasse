@@ -8,6 +8,7 @@ import { label, warning, watchReview } from "./status-line.ts"
 
 const description: Record<Status["state"], string> = {
   idle: "Ready. Reviews start after Build finishes a request with eligible code changes.",
+  pending: "Waiting for Build and its background tasks to finish. The reviewer then checks which edits qualify.",
   running: "Reviewing the added lines…",
   clean: "No findings in the reviewed lines.",
   findings: "Review complete.",
@@ -85,6 +86,7 @@ function Details(props: { status: Status }) {
 
 function Indicator(props: { sessionID?: string }) {
   const context = usePlugin()
+  const dimensions = useTerminalDimensions()
   const [status, setStatus] = createSignal<Status>()
   const [hovered, setHovered] = createSignal(false)
   const directory = createMemo(() => {
@@ -120,15 +122,15 @@ function Indicator(props: { sessionID?: string }) {
     if (!current || hovered()) return text.base
     if (warning(current.state) || current.findings.length) return text.feedback.warning.base
     if (current.state === "clean") return text.feedback.success.base
-    return current.state === "running" ? text.base : text.muted
+    return current.state === "pending" || current.state === "running" ? text.base : text.muted
   }
   return (
     <Show when={status()}>
       {(value: () => Status) => (
         <text
-          fg={colour()} selectable={false} wrapMode="none"
+          fg={colour()} selectable={false} wrapMode="none" flexShrink={value().state === "pending" ? 0 : 1}
           onMouseOver={() => setHovered(true)} onMouseOut={() => setHovered(false)} onMouseUp={click(open)}
-        >{label(value())}</text>
+        >{label(value(), dimensions().width)}</text>
       )}
     </Show>
   )

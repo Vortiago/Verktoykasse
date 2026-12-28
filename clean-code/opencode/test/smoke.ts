@@ -2,10 +2,10 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { test } from "node:test"
+import { test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import type { Lookup } from "../reviewer.ts"
-import { isolated, openCode, type Request, WORKTREE } from "./server.ts"
+import { isolated, openCode, type Reply, type Request, WORKTREE } from "./server.ts"
 import { hasTerminal, terminal } from "./terminal.ts"
 
 const QUOTE = "const unused = 1;"
@@ -48,10 +48,18 @@ function model(findings: typeof FINDING[], lookups: Lookup[] =
   return { main, reviews, reply, started: started.promise, release: release.resolve, done: done.promise }
 }
 
+function withReviewer(plugin: string) {
+  return { plugins: [{ package: plugin, options: { model: "fixture/review#low" } }] }
+}
+
+function reviewTerminal(t: TestContext, reply: Reply) {
+  return isolated(t, withReviewer, reply, async (home, env) => terminal(t, home, env))
+}
+
 test("OpenCode loads each rule once, reviews after idle and queues one follow-up for Build", async t => {
   const mock = model([FINDING])
-  const configure = (plugin: string) => ({ plugins: [{ package: plugin, options: { model: "fixture/review#low" } }] })
-  const { api, path, request, home, idle, until } = await openCode(t, configure, mock.reply)
+  const { api, path, request, home, idle, until } = await openCode(t, withReviewer, mock.reply)
+  assert.deepEqual((await api("provider")).map((provider: { id: string }) => provider.id), ["fixture"])
   const status = () => api(`rpc/clean-code-review/status?location[directory]=${encodeURIComponent(home)}`, {
     input: { sessionID: path.split("/")[1] },
   })
@@ -101,10 +109,34 @@ test("a permission plugin loaded later can withhold a search without waiting for
   assert.deepEqual(await api(`${path}/permission`), [])
 })
 
+test("the terminal shows pending edits until Build finishes and updates the open dialog", { skip: !hasTerminal }, async t => {
+  const mock = model([])
+  const finish = Promise.withResolvers<void>()
+  t.after(() => finish.resolve())
+  t.after(() => mock.release())
+  const reply = async (input: Request) => {
+    if (input.tools?.length && mock.main.length === 1) await finish.promise
+    return mock.reply(input)
+  }
+  const { host, until } = await reviewTerminal(t, reply)
+  const pending = await until(host.screen(/review: pending/))
+  host.click(pending, "review: pending")
+  const waiting = await until(host.screen(/Waiting for Build/))
+  assert.match(waiting, /fixture\/review#low/)
+  assert.doesNotMatch(waiting, /Files in review|Sent to Build for verification/)
+  assert.equal(mock.reviews.length, 0)
+  finish.resolve()
+  await until(host.screen(/Reviewing the added lines/))
+  mock.release()
+  await until(host.screen(/No findings in the reviewed lines/))
+  host.press("Escape")
+  await until(host.screen(/review: ✓/))
+  assert.equal(mock.reviews.length, 2)
+})
+
 test("the terminal opens a running review and updates the dialog on delivery", { skip: !hasTerminal }, async t => {
   const mock = model([FINDING])
-  const configure = (plugin: string) => ({ plugins: [{ package: plugin, options: { model: "fixture/review#low" } }] })
-  const { host, until } = await isolated(t, configure, mock.reply, async (home, env) => terminal(t, home, env))
+  const { host, until } = await reviewTerminal(t, mock.reply)
   const running = await until(host.screen(/review: [1-9]\d*s/))
   host.click(running, "review:")
   const details = await until(host.screen(/Reviewing the added lines/))

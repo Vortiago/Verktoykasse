@@ -23,12 +23,21 @@ test("only a completed model review can show a tick", () => {
   assert.equal(label({ ...idle, state: "failed", findings: [finding] }), "review: ⚠ 1 finding")
 })
 
+test("pending leaves room for Auto Mode and the interrupt hint", () => {
+  const pending = { ...idle, state: "pending" } as const
+  assert.equal(label(pending), "review: pending")
+  assert.equal(label(pending, 94), "review: pending")
+  assert.equal(label(pending, 93), "review…")
+  assert.equal(label(pending, 86), "review…")
+  assert.equal(label(pending, 80), "R…")
+})
+
 function connect() {
   let read = async (): Promise<Partial<Status>> => idle
   const shown: (Status | undefined)[] = []
   const calls: object[] = []
   const updates = new Set<(event: object) => void>()
-  const listeners = new Map<string, () => void>()
+  const listeners = new Map<string, (event?: object) => void>()
   const dialogs: unknown[] = []
   let dismiss = () => {}
   const location = { directory: "/project" }
@@ -48,7 +57,7 @@ function connect() {
   const context = {
     client: { rpc: () => rpc },
     data: {
-      on(name: string, listener: () => void) {
+      on(name: string, listener: (event?: object) => void) {
         listeners.set(name, listener)
         return () => listeners.delete(name)
       },
@@ -123,6 +132,53 @@ test("an event already in flight cannot restart the timer after disposal", async
   await settle()
   assert.equal(app.calls.length, 1)
   assert.equal(app.shown.length, 1)
+})
+
+async function pendingReview() {
+  const app = connect()
+  app.reply(async () => ({ ...idle, state: "pending" }))
+  app.update()
+  await settle()
+  return app
+}
+
+test("pending edits have no clock or deadline while Build is busy", async t => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] })
+  const app = await pendingReview()
+  t.mock.timers.tick(4 * 60 * 60 * 1000)
+  assert.deepEqual(app.shown.map(status => status?.state), ["pending"])
+  assert.equal(app.calls.length, 2)
+  app.watch.dispose()
+})
+
+test("a missed pending update gets one recovery read after this session goes idle", async t => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] })
+  const app = await pendingReview()
+  app.reply(async () => idle)
+  const onIdle = app.listeners.get("session.idle")!
+  onIdle({ data: { sessionID: "other" } })
+  onIdle({ data: { sessionID: "current" }, location: { directory: "/other" } })
+  t.mock.timers.tick(60_000)
+  assert.equal(app.calls.length, 2)
+  onIdle({ data: { sessionID: "current" } })
+  t.mock.timers.tick(60_000)
+  await settle()
+  assert.equal(app.shown.at(-1)?.state, "idle")
+  assert.equal(app.calls.length, 3)
+  app.watch.dispose()
+})
+
+test("a normal completion cancels the pending recovery read", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const app = await pendingReview()
+  app.listeners.get("session.idle")!({ data: { sessionID: "current" } })
+  app.reply(async () => ({ ...idle, state: "clean" }))
+  app.update()
+  await settle()
+  t.mock.timers.tick(60_000)
+  assert.equal(app.calls.length, 3)
+  assert.equal(app.shown.at(-1)?.state, "clean")
+  app.watch.dispose()
 })
 
 test("a missing completion event triggers a single read at the review deadline", async t => {

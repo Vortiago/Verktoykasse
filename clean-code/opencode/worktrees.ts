@@ -172,12 +172,14 @@ export function trackChanges(directory: string, access: Access, signal: AbortSig
     }
     claim(tree, target)
     await markNewSource(tree, target, await tree.baseline)
+    return !!target.path
   }
 
   async function before(tool: string, input: unknown) {
     const targets = await targetsFor(directory, tool, input)
     signal.throwIfAborted()
-    await Promise.all(targets.map(track))
+    const edits = await Promise.all(targets.map(track))
+    return edits.some(Boolean)
   }
 
   async function compare(root: string, tree: Tracked): Promise<Tree | undefined> {

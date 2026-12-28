@@ -197,13 +197,13 @@ test("a shell cannot claim a second session's edits in the same worktree", async
   assert.deepEqual((await turn.finish()).changes, {})
 })
 
-test("overlapping writes to the same path do not cause two reviews", async t => {
+test("overlapping writes both count as edits but neither contributes to a review", async t => {
   const { repo, turn, tracker } = setup(t)
   const other = tracker()
   const path = join(repo, "src/time.js")
-  await turn.before("write", { path })
+  assert.equal(await turn.before("write", { path }), true)
   writeFileSync(path, code)
-  await other.before("write", { path })
+  assert.equal(await other.before("write", { path }), true)
   writeFileSync(path, code + code)
   assert.deepEqual((await turn.finish()).changes, {})
   assert.deepEqual((await other.finish()).changes, {})

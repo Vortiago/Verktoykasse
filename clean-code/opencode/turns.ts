@@ -5,6 +5,7 @@ import { within } from "./deadline.ts"
 import { optionsFor } from "./options.ts"
 import { accessFor, eligible, refusePrompts, SOURCE } from "./permissions.ts"
 import { review, type Finding } from "./reviewer.ts"
+import { COMPARISON_TIMEOUT_MS } from "./rpc.ts"
 import { registerStatus, type Finish } from "./status.ts"
 import { trackChanges } from "./worktrees.ts"
 
@@ -23,12 +24,13 @@ type TurnEvent = Extract<OpenCodeEvent, { type: (typeof EVENTS)[number] }>
 type Tracker = ReturnType<typeof trackChanges>
 // A slow filesystem or permission hook must not keep Build waiting for a baseline.
 const BASELINE_TIMEOUT_MS = 5_000
-const COMPARISON_TIMEOUT_MS = 15_000
 type Turn = {
   requestID: string
   startedAt: number
   controller: AbortController
   pending: Set<string>
+  // Only the first successful edit needs to announce the pending review.
+  edits?: Set<string>
   model?: SessionInfo["model"]
   tracker?: Tracker
   idle?: number
@@ -69,7 +71,12 @@ async function capture(ctx: Context, turn: Turn, sessionID: string, tool: string
     signal.throwIfAborted()
     turn.tracker ??= trackChanges(directory, accessFor(ctx, sessionID), signal)
   }
-  await turn.tracker.before(tool, input)
+  return turn.tracker.before(tool, input)
+}
+
+// A provider can reuse a tool call ID in another assistant message.
+function callKey(messageID: string, id: string) {
+  return JSON.stringify([messageID, id])
 }
 
 export async function followTurns(ctx: Context, stopped: AbortSignal) {
@@ -97,17 +104,21 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     if (!turns.get(sessionID)?.finish) status.clear(sessionID)
     forget(sessionID)
     turns.set(sessionID, {
-      requestID: messageID, startedAt: Date.now(), pending: new Set(), controller: new AbortController(), reviewing: false,
+      requestID: messageID, startedAt: Date.now(), controller: new AbortController(),
+      pending: new Set(), edits: new Set(), model: options.model, reviewing: false,
     })
   })
 
   // A session with no explicit model still resolves a model and variant for each Build request.
   await ctx.session.hook("model.request", ({ sessionID, agent, kind, model }) => {
+    if (options.model || agent !== "build" || kind !== "primary") return
     const turn = turns.get(sessionID)
-    if (turn && agent === "build" && kind === "primary") turn.model = model
+    if (!turn) return
+    turn.model = model
+    status.selectModel(sessionID, model)
   })
 
-  await ctx.tool.hook("execute.before", async ({ tool, input, sessionID, agent }) => {
+  await ctx.tool.hook("execute.before", async ({ tool, input, sessionID, agent, messageID, id }) => {
     const turn = turns.get(sessionID)
     if (!turn || turn.reviewing || agent !== "build" || !["edit", "patch", "write", "shell"].includes(tool)) return
     try {
@@ -115,14 +126,22 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
         // Register after setup so that a later permission plugin can still turn an allow into an ask.
         await (permissionGuard ??= refusePrompts(ctx))
         signal.throwIfAborted()
-        await capture(ctx, turn, sessionID, tool, input)
+        if (await capture(ctx, turn, sessionID, tool, input)) turn.edits?.add(callKey(messageID, id))
       })
     } catch {
       if (turns.get(sessionID) !== turn) return
-      forget(sessionID)
       status.fail(sessionID, "baseline")
+      forget(sessionID)
       console.warn("clean-code-review: could not capture the baseline, skipping this turn")
     }
+  })
+
+  await ctx.tool.hook("execute.after", event => {
+    const turn = turns.get(event.sessionID)
+    if (!turn?.edits?.size || turn.reviewing || event.agent !== "build") return
+    if (!turn.edits.delete(callKey(event.messageID, event.id)) || event.status !== "completed") return
+    turn.edits = undefined
+    status.pending(event.sessionID, turn.model, turn.controller.signal)
   })
 
   await ctx.session.hook("experimental.step", ({ sessionID }) => {
@@ -145,7 +164,7 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     const evidence = await within(signal, COMPARISON_TIMEOUT_MS, turn.tracker.finish)
     if (signal.aborted) return
     if (!evidence.paths.size) return status.clear(sessionID)
-    const model = options.model ?? turn.model ?? session.model
+    const model = turn.model ?? session.model
     const finish = status.start(sessionID, model, evidence.paths)
     turn.finish = finish
     const { state, findings } = await review({

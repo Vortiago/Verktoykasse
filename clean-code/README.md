@@ -29,19 +29,28 @@ Remove the plugin entry to stop background review. The rules stay installed.
 
 ## Review status
 
-Click `review:` in the terminal status bar or choose **Show clean-code review**
+Click the review status in the terminal or choose **Show clean-code review**
 from the command palette. The dialog shows the model, elapsed time, changed
 files in the review and findings sent to Build. Opening it makes no model call.
 
 | Status | Meaning |
 | --- | --- |
 | `review: on` | The plugin is ready. No review result is available for this request. |
+| `review: pending` | Build made an edit. The reviewer waits for Build and its background tasks to finish. |
 | `review: 34s` | The review has run for 34 seconds, including time in the model queue. |
 | `review: ✓` | The model and local check finished with no findings in the reviewed lines. |
 | `review: local` | Only the local comment check ran. |
 | `review: 2 findings` | The plugin sent two findings to Build for verification. |
 | `review: cancelled` | The session or files changed during the review. |
 | `review: ⚠` | A check failed, timed out or was incomplete. The dialog explains what happened. |
+
+The first successful `edit`, `write` or `patch` in a tracked Git worktree
+sets `pending`. The plugin checks eligibility and detects shell changes
+when Build finishes. If no eligible additions remain, the status returns to
+`review: on`. The timer and file list appear only when a review starts.
+
+To leave room for Auto Mode, the status bar shows `review…` at 86 to 93
+columns and `R…` below 86 columns. Both open the same pending review.
 
 A warning can include a finding count. The plugin keeps the latest result
 in memory for up to 64 sessions per location. A new request clears the

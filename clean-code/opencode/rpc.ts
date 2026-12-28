@@ -1,8 +1,11 @@
 // Only the session ID travels in events. The terminal reads the latest review from its own location.
 import type { Finding, ReviewResult } from "./reviewer.ts"
 
+// The terminal gives the server time to compare files before recovering a missed status update.
+export const COMPARISON_TIMEOUT_MS = 15_000
+
 export interface Status {
-  state: "idle" | "running" | "overdue" | "baseline" | ReviewResult["state"]
+  state: "idle" | "pending" | "running" | "overdue" | "baseline" | ReviewResult["state"]
   model: string
   durationMs: number
   remainingMs?: number

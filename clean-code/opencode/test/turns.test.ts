@@ -70,8 +70,10 @@ async function host(t: TestContext, options = {}) {
       messages.push({ id: messageID, type: "user", text: "Original request", metadata })
     },
     async write(content = code) {
-      await run("execute.before", { agent: session.agent, tool: "write", input: { path } })
+      const event = { agent: session.agent, tool: "write", input: { path }, messageID: "msg_build", id: "write" }
+      await run("execute.before", event)
       writeFileSync(join(directory, path), content)
+      await run("execute.after", { ...event, status: "completed" })
     },
     idle: (background: object[] = []) => run("experimental.idle", { background }),
     emit(type = "session.execution.succeeded", data = {}, created = Date.now()) {
@@ -91,8 +93,13 @@ test("the status follows a review and exposes only the findings queued for Build
     return { findings: [{ ...finding, extra: "raw model data" }] }
   })
   await app.prompt()
-  await app.write()
   assert.equal((await app.status()).state, "idle")
+  await app.write()
+  assert.deepEqual(await app.status(), {
+    state: "pending", model: "koishi/current#low", durationMs: 0, files: [], findings: [],
+  })
+  assert.deepEqual(await app.status("ses_other"), {})
+  assert.equal(app.calls.length, 0)
   await app.idle()
   const pending = app.emit()
   await started.promise
@@ -111,11 +118,86 @@ test("the status follows a review and exposes only the findings queued for Build
   assert.deepEqual(completed.findings, [{ path, line: 1, rule: finding.rule, reason: finding.reason, fix: finding.fix }])
   assert.equal(app.calls.length, 1)
   assert.equal(app.notes.length, 1)
-  assert.deepEqual(app.updates, Array(2).fill({ name: "updated", data: { sessionID: app.session.id } }))
+  assert.deepEqual(app.updates, Array(3).fill({ name: "updated", data: { sessionID: app.session.id } }))
   await app.prompt("msg_followup", "clean-code-review")
   assert.deepEqual(await app.status(), completed)
   await app.prompt("msg_second")
   assert.equal((await app.status()).state, "idle")
+})
+
+test("only a successful tracked edit marks the current request pending, once", async t => {
+  const app = await host(t)
+  await app.prompt()
+  await app.run("model.request", { agent: "build", kind: "primary", model })
+  const edit = { agent: "build", tool: "edit", input: { path }, messageID: "msg_step", id: "edit" }
+  const shell = { ...edit, id: "shell", tool: "shell", input: { command: "git status" } }
+  const outside = { ...edit, id: "outside", input: { path: join(tmpdir(), path) } }
+  for (const event of [shell, outside]) {
+    await app.run("execute.before", event)
+    await app.run("execute.after", { ...event, status: "completed" })
+  }
+  await app.run("execute.before", edit)
+  assert.equal((await app.status()).state, "idle")
+  await app.run("execute.after", { ...edit, status: "error" })
+  assert.deepEqual(app.updates, [])
+  await app.run("execute.before", edit)
+  writeFileSync(join(app.directory, path), code)
+  await app.run("execute.after", { ...edit, status: "completed" })
+  const pending = await app.status()
+  assert.equal(pending.state, "pending")
+  assert.equal(pending.model, "local/session#high")
+  await app.run("experimental.step")
+  await app.emit("session.compaction.ended")
+  await app.write(code + "\nmore()")
+  assert.equal((await app.status()).state, "pending")
+  assert.equal(app.updates.length, 1)
+  assert.equal(app.calls.length, 0)
+})
+
+test("the pending dialog follows a change of Build model unless the reviewer has an override", async t => {
+  for (const override of [undefined, "koishi/current#low"]) {
+    const app = await host(t, { model: override })
+    await app.prompt()
+    const primary = { agent: "build", kind: "primary", model }
+    await app.run("model.request", primary)
+    await app.write()
+    await app.run("model.request", { ...primary, model: { ...model } })
+    const next = { ...model, id: "next" }
+    await app.run("model.request", { ...primary, model: next })
+    assert.equal((await app.status()).model, override ?? "local/next#high")
+    assert.equal(app.updates.length, override ? 1 : 2)
+    assert.deepEqual(app.calls, [])
+  }
+})
+
+test("an older edit finishing during a new request cannot mark it pending", async t => {
+  const app = await host(t)
+  const edit = { tool: "write", agent: "build", id: "write", messageID: "msg_old", input: { path } }
+  await app.prompt()
+  await app.run("execute.before", edit)
+  await app.prompt("msg_new")
+  const current = { ...edit, messageID: "msg_current" }
+  await app.run("execute.before", current)
+  await app.run("execute.after", { ...edit, status: "completed" })
+  assert.equal((await app.status()).state, "idle")
+  await app.run("execute.after", { ...current, status: "completed" })
+  assert.equal((await app.status()).state, "pending")
+  await app.prompt("msg_next")
+  assert.equal((await app.status()).state, "idle")
+})
+
+test("pending edits with no remaining additions return to ready without a review", async t => {
+  const app = await host(t)
+  writeFileSync(join(app.directory, path), code)
+  await app.prompt()
+  await app.write("temporary()")
+  assert.equal((await app.status()).state, "pending")
+  await app.write(code)
+  await app.idle()
+  await app.emit()
+  assert.equal((await app.status()).state, "idle")
+  assert.equal(app.calls.length, 0)
+  assert.equal(app.updates.length, 2)
 })
 
 test("status reads cannot expose another session's files and permission changes discard the result", async t => {
@@ -145,9 +227,15 @@ test("only the status resolves worktree aliases to paths relative to the session
     const cwd = join(app.directory, name)
     mkdirSync(cwd)
     execFileSync("git", ["init", "-q"], { cwd })
-    await app.run("execute.before", { agent: "build", tool: "write", input: { path: join(name, path) } })
+    const edit = { agent: "build", tool: "write", messageID: "msg_step", id: name, input: { path: join(name, path) } }
+    await app.run("execute.before", edit)
     writeFileSync(join(cwd, path), code)
+    await app.run("execute.after", { ...edit, status: "completed" })
   }
+  const pending = await app.status()
+  assert.equal(pending.state, "pending")
+  assert.deepEqual(pending.files, [])
+  assert.equal(app.updates.length, 1)
   app.reply(async () => ({ findings: [{ ...finding, path: "tree2/time.js" }] }))
   await app.idle()
   await app.emit()
@@ -300,6 +388,7 @@ test("a clean result with an override makes one model call after the background 
   await app.idle([{ kind: "shell" }])
   await app.emit()
   assert.equal(app.calls.length, 0)
+  assert.equal((await app.status()).state, "pending")
   await app.run("experimental.step", { first: true })
   await app.idle()
   await app.emit()
@@ -319,14 +408,18 @@ test("the selected Build model survives a title request when the session uses th
   assert.deepEqual(app.calls.map(call => call.model), [model])
 })
 
-for (const type of ["session.execution.failed", "session.execution.interrupted", "session.revert.staged", "session.archived"]) {
+for (const type of [
+  "session.execution.failed", "session.execution.interrupted", "session.revert.staged", "session.archived", "session.permissions",
+]) {
   test(`${type} invalidates a pending idle turn`, async t => {
     const app = await host(t)
     await app.prompt()
     await app.write()
+    assert.equal((await app.status()).state, "pending")
     await app.idle()
     await app.emit(type)
     await app.emit()
+    assert.equal((await app.status()).state, "idle")
     assert.deepEqual(app.calls, [])
   })
 }
@@ -339,6 +432,7 @@ test("Plan, child sessions, other locations and Tasklist Sidecar prompts cannot 
     if (kind === "other") app.session.location.directory = "/other"
     await app.prompt("msg_test", kind === "tasklist-sidecar" ? kind : undefined)
     await app.write()
+    assert.deepEqual(app.updates, [], kind)
     await app.idle()
     await app.emit()
     assert.deepEqual(app.calls, [], kind)
