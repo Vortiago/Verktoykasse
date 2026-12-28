@@ -5,6 +5,7 @@ export interface WireTask {
   subject: string
   status: import("../../jobs/tasklist/tasks.js").Status
   source: string
+  completionOrder?: number
 }
 
 export interface WireList {
@@ -42,6 +43,7 @@ export const TasklistSidecar = Rpc.define({
                 subject: { type: "string" },
                 status: { type: "string" },
                 source: { type: "string" },
+                completionOrder: { type: "integer" },
               },
               required: ["id", "subject", "status", "source"],
               additionalProperties: false,

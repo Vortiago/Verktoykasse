@@ -58,6 +58,26 @@ test("start reopens a completed task", () => {
   assert.equal(apply([{ op: "start", id: "1", evidence: "fix the login bug" }], list).list.tasks[0].status, "in_progress");
 });
 
+test("completion order follows accepted changes without moving tasks or counting a repeat", () => {
+  const evidence = "fix the login bug";
+  const { list } = apply([
+    add(), add({ subject: "Write tests", status: "completed" }), add({ subject: "Update the README" }),
+    { op: "complete", id: "1", evidence: "absent" },
+    { op: "complete", id: "3", evidence }, { op: "complete", id: "1", evidence },
+    { op: "complete", id: "2", evidence },
+  ]);
+  assert.deepEqual(list.tasks.map((task) => [task.id, task.completionOrder]), [["1", 3], ["2", 1], ["3", 2]]);
+});
+
+test("reopening removes a completion and finishing again makes it the latest", () => {
+  const { list } = apply([add({ status: "completed" }), add({ subject: "Write tests", status: "completed" })]);
+  const target = { id: "1", evidence: "fix the login bug" };
+  const reopened = apply([{ op: "start", ...target }], list).list;
+  assert.ok(!("completionOrder" in reopened.tasks[0]));
+  const finished = apply([{ op: "complete", ...target }], reopened).list;
+  assert.deepEqual(finished.tasks.map((task) => task.completionOrder), [3, 2]);
+});
+
 for (const [op, status, result] of /** @type {const} */ ([
   ["block", "blocked", message("tool", "Permission to edit was denied")],
   ["wait", "waiting", message("notice", "The login tests are running")],
