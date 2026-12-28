@@ -53,7 +53,7 @@ export async function review(
   let stage = "evidence"
   try {
     const input = await deadline.hold(Promise.resolve(evidence), "not ready")
-    if (quickPass && !input.hasEarlierMessages && !input.hooks?.length && !input.reaches?.length) {
+    if (quickPass && !input.hasEarlierMessages && !input.hooks?.length && !input.reaches?.length && !input.temporaryScript) {
       stage = model
       const step: Step = { stage: "quick", model, ms: 0 }
       trace.steps.push(step)

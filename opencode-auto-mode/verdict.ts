@@ -1,10 +1,9 @@
 // Reads a verdict or a request for evidence. A reply that mixes the two cannot approve a call.
-import type { EvidenceRequest } from "./evidence.ts"
+import { MAX_ARGUMENT_CHARS, type EvidenceRequest } from "./evidence.ts"
 
 const RISKS = ["low", "medium", "high", "critical"] as const
 const AUTHORIZATIONS = ["unknown", "low", "medium", "high"] as const
 const OUTCOMES = ["allow", "deny"] as const
-const MAX_ARGUMENT_CHARS = 512
 
 export interface Verdict {
   reason: string

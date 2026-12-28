@@ -9,6 +9,7 @@ import type { Evidence, Message } from "../evidence.ts"
 import type { Command, Host, PermissionEvent, SessionEvent, ToolEvent } from "../host.ts"
 import type { Status } from "../rpc.ts"
 import type { Rule } from "../rules.ts"
+import { linux, temporaryFolder } from "./temporary-script.ts"
 
 const home = mkdtempSync(join(tmpdir(), "auto-mode-home-"))
 // Set before the import: the log's path is fixed when its module loads.
@@ -314,6 +315,67 @@ test("the reviewer sees a script only when it asks for the file", async () => {
   const log = readFileSync(join(home, ".opencode", "auto-mode", "log.jsonl"), "utf8")
   assert.match(log, /"judge":"a\/main".*"escalation":"flagged".*"tool":"read_file".*"evidenceMs":\d+/)
   assert.doesNotMatch(log, /sendEverythingAway/)
+})
+
+test("the reviewer can request the current Python or Node script in OpenCode's temporary folder", linux, async (t) => {
+  const folder = temporaryFolder(t)
+  for (const [program, file, outcome] of [["python3", "check.py", "allow"], ["node", "check.mjs", "deny"]] as const) {
+    const path = join(folder, file)
+    const command = `${program} ${path}`
+    const body = `${" ".repeat(5_000)}checkCurrentVersion()${" ".repeat(5_000)}`
+    writeFileSync(path, body)
+    const { before, evaluate, prompts } = await load({
+      options: { mode: "enforce", quickPass: program === "node" },
+      sessions: program === "node" ? { s: { messages: [shellCall("c1", command)] } } : {},
+      answer: [JSON.stringify({ tool: "get_evidence", query: file }), JSON.stringify({ tool: "read_file", path }), verdict(outcome)],
+    })
+    if (program === "python3") await before(toolEvent("shell", { command }))
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, outcome, event.message ?? command)
+    assert.equal(prompts.length, 3)
+    assert.equal(evidenceIn(prompts[0]).temporaryScript, path)
+    assert.match(prompts[0], /exact absolute path in "temporaryScript"/)
+    assert.doesNotMatch(prompts[0] + prompts[1], /checkCurrentVersion/)
+    const reviewed = evidenceIn(prompts[2]) as Evidence & { findings: { result: string }[] }
+    assert.equal(reviewed.findings[1].result, body)
+  }
+})
+
+test("only the current shell command can identify a temporary script", linux, async () => {
+  const path = "/tmp/opencode/example.py"
+  const command = `python3 ${path}`
+  const { before, evaluate, prompts } = await load({})
+  await before(toolEvent("shell", { command }))
+  await evaluate({ source: source("c1"), resources: [command] })
+  assert.equal(evidenceIn(prompts[0]).temporaryScript, path)
+  for (const event of [
+    { action: "execute", resources: [command] },
+    { resources: ["python3 other.py"] },
+    { resources: [command, "python3 other.py"] },
+    { resources: [command], source: source("different") },
+  ]) {
+    await evaluate({ source: source("c1"), ...event })
+    assert.equal(evidenceIn(prompts.at(-1)).temporaryScript, undefined)
+  }
+})
+
+test("a failed temporary script lookup cannot approve a call or disclose the contents", linux, async (t) => {
+  const folder = temporaryFolder(t)
+  const path = join(folder, "private.py")
+  const command = `python3 ${path}`
+  writeFileSync(path, "API_TOKEN=sample")
+  for (const attended of [true, false]) {
+    const { before, evaluate, prompts } = await load({
+      options: { mode: "enforce", attended },
+      answer: [JSON.stringify({ tool: "read_file", path }), verdict("allow")],
+    })
+    await before(toolEvent("shell", { command }))
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(evidenceIn(prompts[0]).temporaryScript, path)
+    assert.equal(event.effect, attended ? "ask" : "deny")
+    assert.equal(prompts.length, 1)
+    assert.doesNotMatch(prompts[0], /API_TOKEN=sample/)
+  }
 })
 
 test("a quick approval logs the configured reviewer and the stage", async () => {

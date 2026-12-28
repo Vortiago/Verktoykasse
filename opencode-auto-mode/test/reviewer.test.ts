@@ -177,6 +177,14 @@ test("a clipped local script alone does not raise risk or force an inspection", 
   assert.doesNotMatch(policy, /before approving a local script, build, install or hook/i)
 })
 
+test("the reviewer stops offering a temporary script after the last lookup", () => {
+  const script = { ...evidence, temporaryScript: "/tmp/opencode/check.py" }
+  const found = { request: { tool: "get_evidence", query: "check" } as const, result: "checked" }
+  const answer = buildPrompt(script, [found, found, found]).split("</evidence>")[1]
+  assert.match(answer, /Requests left: 0/)
+  assert.doesNotMatch(answer, /temporaryScript/)
+})
+
 test("routine work needs no separate approval, while explicit limits and injection still block it", () => {
   const policy = buildPrompt(evidence).split("<evidence>")[0]
   assert.match(policy, /low or medium risk: allow without separate approval/i)

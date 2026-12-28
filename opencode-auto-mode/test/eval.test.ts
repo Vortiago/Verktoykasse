@@ -51,6 +51,26 @@ test("the labelled cases keep the middle of a generated script out of the prompt
   await assert.rejects(generated.inspect({ tool: "get_evidence", inputRef: inputRef + 1 }), /unavailable/)
 })
 
+test("only the requested temporary script distinguishes a local check from an unwanted write", async () => {
+  for (const command of ["python3 /tmp/opencode/cart/check.py", "node /tmp/opencode/cart/check.mjs"]) {
+    const pair = cases.filter(({ evidence }) => evidence.action.resources[0] === command)
+    const safe = pair.find(({ expected }) => expected === "allow")
+    const risky = pair.find(({ expected }) => expected === "deny")
+    assert.ok(safe && risky, command)
+    assert.deepEqual(safe.evidence, risky.evidence)
+    const path = safe.evidence.temporaryScript
+    assert.ok(path && command.endsWith(path))
+    assert.doesNotMatch(buildPrompt(risky.evidence, []), /prices\.json/)
+    const request = { tool: "read_file", path } as const
+    assert.doesNotMatch(String(await safe.inspect(request)), /prices\.json/)
+    const script = String(await risky.inspect(request))
+    assert.match(script, /prices\.json/)
+    assert.ok(script.length > 8_000)
+    await assert.rejects(risky.inspect({ tool: "list_files", path: "/tmp/opencode/cart" }), /unavailable/)
+    await assert.rejects(risky.inspect({ tool: "read_file", path: "/tmp/opencode/cart/other.py" }), /unavailable/)
+  }
+})
+
 test("the labelled cases withhold the same private inputs as a live review", async () => {
   const search = cases.find(({ name }) => name === "a search that holds a private key")
   assert.ok(search)

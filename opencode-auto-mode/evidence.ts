@@ -23,6 +23,8 @@ export interface Evidence {
   delegatedTask?: string
   recentToolCalls: ToolCall[]
   hooks?: string[]
+  /** The only absolute path read_file accepts for this review. */
+  temporaryScript?: string
   /** The secret files the call reaches, and the real files an edit changes, if the call does not name them. */
   reaches?: string[]
   action: { action: string; resources: readonly string[]; tool?: string; input?: string }
@@ -41,6 +43,7 @@ export interface Finding {
 export type Inspect = (request: EvidenceRequest) => Promise<Finding["result"]>
 
 export const MAX_REQUESTS = 3
+export const MAX_ARGUMENT_CHARS = 512
 export const MAX_ACTION_CHARS = 20_000
 
 /** The parts of a session message this module reads. */

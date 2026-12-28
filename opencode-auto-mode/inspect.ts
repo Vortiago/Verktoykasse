@@ -1,8 +1,9 @@
-// The main reviewer can read project text, list one folder or look up earlier evidence in this session.
-import { lstat, opendir, realpath } from "node:fs/promises"
+// The reviewer can request project files, the current temporary script or earlier evidence in this session.
+import { constants } from "node:fs"
+import { lstat, open, opendir, readlink, realpath } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, sep } from "node:path"
 import { absolute, commandsIn } from "./commands.ts"
-import { clip, MAX_ACTION_CHARS, previewInputs, priorInputs, toolPart, type Inspect, type Message } from "./evidence.ts"
+import { clip, MAX_ACTION_CHARS, MAX_ARGUMENT_CHARS, previewInputs, priorInputs, toolPart, type Inspect, type Message } from "./evidence.ts"
 import { readShownFile } from "./files.ts"
 import type { ToolSource } from "./host.ts"
 import { hidesAnotherCommand } from "./read-only.ts"
@@ -17,8 +18,14 @@ interface Context {
   userMessages: readonly string[]
   source?: ToolSource
   hooks?: readonly string[]
+  command?: string
 }
 
+const SCRIPT_FOLDER = "/tmp/opencode/"
+// Linux names are case-sensitive. A versioned interpreter can also live in a virtual environment.
+const SCRIPT_INTERPRETER = /^(?:[\w./+-]*\/)?(python|node)(?:\d+(?:\.\d+)*)?$/
+// Give the reviewer the whole script or decline the lookup. Clipping could hide a side effect.
+const MAX_SCRIPT_BYTES = 20_000
 const MAX_CHARS = 8_000
 const MAX_ENTRIES = 60
 const MAX_RECENT = 50
@@ -31,12 +38,16 @@ const PRIVATE_TEXT = /\0|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|secret|t
 export function inspector(context: Context) {
   const calls = priorInputs(context.messages, context.source)
   const { recentToolCalls, originalInput } = sharedInputs(calls, context)
+  const temporaryScript = temporaryScriptFor(context)
   const inspect: Inspect = async (request) => {
     if (request.tool === "get_evidence") {
       if ("inputRef" in request) return originalInput(request.inputRef)
       return sessionMatches(context.userMessages, priorResults(context), request.query)
     }
     try {
+      if (request.tool === "read_file" && temporaryScript && request.path === temporaryScript) {
+        return await readTemporaryScript(temporaryScript)
+      }
       const root = await realpath(context.directory)
       const path = request.path
       const hooks = request.tool === "read_file" ? context.hooks : undefined
@@ -54,7 +65,47 @@ export function inspector(context: Context) {
       throw new Error("requested project evidence is unavailable")
     }
   }
-  return { recentToolCalls, inspect }
+  return { recentToolCalls, temporaryScript, inspect }
+}
+
+function temporaryScriptFor({ command, rules }: Context) {
+  if (process.platform !== "linux" || !rules || !command) return
+  const path = literalScriptPath(command)
+  if (!path || ruleFor("external_directory", join(dirname(path), "*"), rules)?.effect !== "allow") return
+  if (visible(path.slice(1), "/", rules)) return path
+}
+
+function literalScriptPath(command: string) {
+  if (command.length > MAX_ACTION_CHARS || !command.includes(SCRIPT_FOLDER)) return
+  // Only spaces and tabs separate shell words. The general command parser also splits on other whitespace.
+  if (/[^\S \t]/.test(command) || hidesAnotherCommand(command)) return
+  const [call, next] = commandsIn(command)
+  if (!call || next) return
+  const [program, path] = call.words
+  if (!path?.startsWith(SCRIPT_FOLDER) || path.length > MAX_ARGUMENT_CHARS) return
+  const interpreter = SCRIPT_INTERPRETER.exec(program)?.[1]
+  const isPython = interpreter === "python" && path.endsWith(".py")
+  const isNode = interpreter === "node" && /\.[cm]?[jt]s$/.test(path)
+  if (isPython || isNode) return path
+}
+
+async function readTemporaryScript(path: string): Promise<string> {
+  if (await realpath(path) !== path) throw new Error()
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    // A parent folder in /tmp can change between realpath and open. Check the file we actually opened.
+    if (await readlink(`/proc/self/fd/${file.fd}`) !== path) throw new Error()
+    const info = await file.stat()
+    if (!info.isFile() || info.nlink !== 1 || info.size > MAX_SCRIPT_BYTES) throw new Error()
+    const bytes = Buffer.alloc(info.size + 1)
+    const { bytesRead } = await file.read(bytes)
+    if (bytesRead !== info.size) throw new Error()
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytesRead))
+    if (PRIVATE_TEXT.test(text)) throw new Error()
+    return text
+  } finally {
+    await file.close()
+  }
 }
 
 function visible(path: string, root: string, rules: Context["rules"], hooks?: readonly string[]): boolean {

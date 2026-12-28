@@ -65,6 +65,9 @@ Without a verdict, it asks you straight away. Unattended mode denies instead.
 
 - The reviewer gets up to three lookups. It has no shell, network or write
   access. The plugin checks read permissions and filters known secrets.
+- On Linux, the reviewer can request the exact script in a command such as
+  `python3 /tmp/opencode/check.py` or `node /tmp/opencode/check.mjs`.
+  It cannot browse that folder. The lookup rejects links and scripts over 20,000 bytes.
 - If `.npmrc` sets a `script-shell`, the plugin asks you before running npm.
 - Your model provider gets the call, your messages and notes, project
   instructions, Git remotes, recent calls and any requested evidence.

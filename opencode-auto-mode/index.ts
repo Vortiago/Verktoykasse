@@ -161,6 +161,13 @@ function inputOf(event: PermissionEvent, calls: ReadonlyMap<string, ToolEvent>):
   return call?.tool === event.action ? call.input : undefined
 }
 
+/** A nested tool can share its caller's id. Both the permission and the tool must name this command. */
+function currentCommand(event: PermissionEvent, input: unknown, call: SessionEvidence["call"]) {
+  if (event.action !== "shell" || event.resources.length !== 1 || (call && call.tool !== "shell")) return
+  const command = textField(input ?? call?.input, "command")
+  if (command === event.resources[0]) return command
+}
+
 /** The rules in the order OpenCode reads them. Null when the agent is unknown. */
 async function rulesFor(host: Host, { sessionID, agent }: PermissionEvent): Promise<readonly Rule[] | null> {
   const session = await host.session.get({ sessionID })
@@ -201,6 +208,7 @@ async function createDecider(host: Host, options: Options, project: Project) {
       ...inspector({
         directory: project.directory, rules: checks.rules, hooks: checks.hooks,
         messages: found.messages, userMessages: found.fromUser, source: event.source,
+        command: currentCommand(event, checks.input, found.call),
       }),
     }))
     const evidence = session.then((found) => evidenceFor(event, checks, found, project))
@@ -231,9 +239,10 @@ async function createDecider(host: Host, options: Options, project: Project) {
 async function evidenceFor(
   event: PermissionEvent,
   { targets, input, hooks }: Checks,
-  { messages, fromUser, rootID, call, recentToolCalls }: SessionEvidence & Pick<Evidence, "recentToolCalls">,
+  session: SessionEvidence & Pick<Evidence, "recentToolCalls" | "temporaryScript">,
   project: Project,
 ): Promise<Evidence> {
+  const { messages, fromUser, rootID, call, recentToolCalls, temporaryScript } = session
   const isSubagent = rootID !== event.sessionID
   const toolInput = input ?? call?.input
   return {
@@ -245,6 +254,7 @@ async function evidenceFor(
     hasEarlierMessages: fromUser.length > MAX_USER_MESSAGES || undefined,
     delegatedTask: isSubagent ? clip(messages.flatMap(typedText).at(-1) ?? "", MAX_USER_MESSAGE_CHARS) : undefined,
     recentToolCalls,
+    temporaryScript,
     hooks,
     reaches: reachedFiles(event, targets ?? []),
     action: {
