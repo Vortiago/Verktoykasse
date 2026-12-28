@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Look } from "../../core/sidecar.js"
 import { summaryJob, type Summary } from "./index.ts"
+import { visiblePitch } from "./pitch.ts"
 
 const look: Look = {
   earlier: [{ id: "1", role: "user", text: "Compare Sol with Luna for permission reviews.", isComplete: true }],
@@ -48,18 +49,60 @@ test("a single measured result needs no second column or sample size", () => {
   assert.deepEqual(apply({ ...summary, results: single }).data?.results, single)
 })
 
-test("the pitch can use all 100 words and keeps paragraph breaks", () => {
-  const paragraph = "word ".repeat(50).trim()
-  const pitch = `${paragraph}\n\n${paragraph}`
+function assertPitchAtLimit(pitch: string) {
   assert.equal(apply({ ...summary, pitch }).data?.pitch, pitch)
+  assert.throws(() => apply({ ...summary, pitch: `${pitch} extra` }), /long/)
+}
+
+test("a 150-word pitch preserves bold text and paragraph breaks", () => {
+  const paragraph = "evidence ".repeat(50).trim()
+  assertPitchAtLimit(`**${paragraph}**\n\n${paragraph}\n\n${paragraph}`)
 })
 
-test("the model uses Markdown sparingly in the pitch and keeps the other fields plain", () => {
+test("the prompt asks for a fuller pitch without padding a short request", () => {
+  const prompt = summaryJob.buildPrompt(null, { earlier: [], unread: look.earlier, hasTurnEnded: false })
+  assert.match(prompt, /80 to 120 words/)
+  assert.match(prompt, /two or three short paragraphs/i)
+  assert.match(prompt, /blank line/i)
+  assert.match(prompt, /shorter.*evidence/i)
+  assert.match(prompt, /goal.*without claiming/i)
+})
+
+test("the prompt highlights the main point and uses lists beyond comparisons", () => {
   const prompt = summaryJob.buildPrompt(null, look)
   assert.match(prompt, /Markdown.*only.*pitch/i)
   assert.match(prompt, /headline.*results.*plain text/i)
-  for (const style of ["bold", "italics", "inline code", "bullet"]) assert.ok(prompt.includes(style))
-  assert.doesNotMatch(prompt, /write plain prose/i)
+  assert.match(prompt, /lead with.*\*\*bold\*\*.*finding or decision/i)
+  assert.match(prompt, /bullets.*findings, changes or comparisons/i)
+  for (const style of ["italics", "inline code"]) assert.ok(prompt.includes(style))
+  assert.doesNotMatch(prompt, /write plain prose|sparingly/i)
+})
+
+test("the example is a valid pitch with separate paragraphs and bullets in the target range", () => {
+  const prompt = summaryJob.buildPrompt(null, look)
+  const example = prompt.split("\n").find(line => line.startsWith('{"headline"'))
+  assert.ok(example)
+  const pitch = apply(JSON.parse(example)).data?.pitch
+  assert.ok(pitch)
+  assert.match(pitch, /^\*\*.+?\*\*.*\n\n.+\n\n- .+\n- /)
+  const words = visiblePitch(pitch).split(/\s+/).length
+  assert.ok(words >= 80 && words <= 120)
+})
+
+test("a change of approach rules out keeping the previous pitch before the assistant answers", () => {
+  const request = { ...look.earlier[0], text: "Keep the comparison, but measure accuracy instead of speed." }
+  const prompt = summaryJob.buildPrompt(summary, { earlier: look.earlier, unread: [request], hasTurnEnded: false })
+  assert.ok(prompt.includes(request.text))
+  assert.match(prompt, /latest user request.*goal and approach/i)
+  assert.match(prompt, /unchanged.*goal.*approach/i)
+})
+
+test("a completed turn calls for the outcome even when the goal stays the same", () => {
+  const prompt = summaryJob.buildPrompt(summary, look)
+  assert.match(prompt, /replace.*plans.*confirmed outcomes/i)
+  assert.match(prompt, /unchanged.*latest.*results.*format/i)
+  assert.ok(prompt.includes(summary.pitch))
+  assert.ok(prompt.includes(look.unread[0].text))
 })
 
 test("the pitch keeps separate bullets, emphasis and inline code alongside a plain results table", () => {
@@ -73,11 +116,9 @@ test("the pitch keeps separate bullets, emphasis and inline code alongside a pla
   })
 })
 
-test("bullet markers leave room for all 100 words without lifting the limit", () => {
-  const item = "word ".repeat(50).trim()
-  const pitch = `- ${item}\n- ${item}`
-  assert.equal(apply({ ...summary, pitch }).data?.pitch, pitch)
-  assert.throws(() => apply({ ...summary, pitch: `${pitch} extra` }), /long/)
+test("bullet markers leave room for all 150 words without lifting the limit", () => {
+  const item = "word ".repeat(75).trim()
+  assertPitchAtLimit(`- ${item}\n- ${item}`)
 })
 
 test("emphasis cannot hide a change of sign, percentage or value", () => {
@@ -101,9 +142,7 @@ test("literal underscores and spaces in commands keep their meaning", () => {
 })
 
 test("the word limit counts what is visible inside inline code", () => {
-  const pitch = "word ".repeat(99) + "` foo `"
-  assert.equal(apply({ ...summary, pitch }).data?.pitch, pitch)
-  assert.throws(() => apply({ ...summary, pitch: `${pitch} extra` }), /long/)
+  assertPitchAtLimit("word ".repeat(149) + "` foo `")
 })
 
 test("the pitch cannot add another results table, links or HTML to the dialog", () => {
@@ -120,8 +159,8 @@ test("existing plain text keeps its literal punctuation when the model keeps the
 
 test("empty, oversized and malformed replies cannot replace a good summary", () => {
   for (const invalid of [
-    { pitch: " " }, { pitch: "word ".repeat(101) }, { headline: 42 }, { headline: "" },
-    { pitch: "x".repeat(1000) }, { results: { ...results, rows: [] } },
+    { pitch: " " }, { pitch: "word ".repeat(151) }, { headline: 42 }, { headline: "" },
+    { pitch: "x".repeat(1501) }, { results: { ...results, rows: [] } },
     { results: { ...results, rows: [["Median", "2.4 s"]] } },
     { results: { ...results, scope: false } },
     { results: { ...results, rows: Array(5).fill(results.rows[0]) } },
@@ -188,6 +227,6 @@ test("the model sees the previous summary, the user request and the latest resul
   assert.ok(prompt.includes(look.earlier[0].text))
   assert.ok(prompt.includes(look.unread[0].text))
   assert.match(prompt, /unchanged/)
-  assert.match(prompt, /100 words/)
+  assert.match(prompt, /150 words/)
   assert.match(prompt, /preliminary/i)
 })

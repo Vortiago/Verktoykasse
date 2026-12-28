@@ -1,12 +1,14 @@
 # summary-sidecar
 
 One line in the [OpenCode](https://opencode.ai) sidebar describes the current
-work. Click it to open **Elevator pitch**. The pitch explains the goal, why
-it matters and how the work achieves it. It usually takes 40 to 80 words,
-with a limit of 100.
+work. Click it to open **Elevator pitch**. The pitch leads with the main
+finding, decision or goal in **bold**. It explains why the work matters,
+how it works and what changed. Confirmed outcomes replace earlier plans.
 
-The pitch can use **bold** for a key finding, *italics* for a caveat,
-`inline code` for technical names and short bullet lists for comparisons.
+The model aims for 80 to 120 words in two or three short paragraphs.
+The pitch can be shorter when little is known. The limit is 150 words.
+Short lists separate distinct findings, changes or comparisons.
+The pitch uses *italics* for caveats and `inline code` for technical names.
 OpenCode renders this Markdown in the dialog with your current theme.
 The sidebar headline and the **Results** table use plain text.
 
