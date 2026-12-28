@@ -90,7 +90,7 @@ test("a centred dialog uses the cache and closes if the session disappears", asy
   const app = connect()
   await settle()
   app.watch.open(() => "Elevator pitch")
-  assert.deepEqual(app.dialog, ["Elevator pitch", { size: "medium", centered: true }])
+  assert.deepEqual(app.dialog, ["Elevator pitch", { size: "large", centered: true }])
   assert.equal(app.reads.length, 1)
   assert.equal(app.refreshes.length, 0)
   app.reply(async () => ({}))
