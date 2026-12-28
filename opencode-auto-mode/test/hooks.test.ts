@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { after, test } from "node:test"
-import { checkHooks, hasCustomShell } from "../hooks.ts"
+import { checkHooks, hasCustomShell, installManifests } from "../hooks.ts"
+import { installConcern } from "../install-hooks.ts"
 
 const directory = mkdtempSync(join(tmpdir(), "auto-mode-packages-"))
 after(() => rmSync(directory, { recursive: true, force: true }))
@@ -31,6 +32,35 @@ test("a folder option does not turn an implicit Yarn install into a named comman
   for (const command of ["yarn --cwd workspace", "yarn --cwd=workspace --frozen-lockfile"]) {
     assert.equal((await checkHooks(command, directory)).route, "review", command)
   }
+})
+
+test("npm install checks use the command folder and apply only to installs with scripts enabled", () => {
+  for (const command of [
+    "npm ci", "command npm i", "npm.cmd clean-install", "npm --loglevel error install", "npm ci --ignore-scripts=false",
+    "npm ci --ignore-scripts --no-ignore-scripts", "npm ci -- --ignore-scripts", "npm ci # --ignore-scripts",
+  ]) {
+    assert.deepEqual(installManifests(command, directory), ["package.json"], command)
+  }
+  for (const command of [
+    "npm ci --ignore-scripts", "npm i --ignore-scripts=true", "npm run install", "npm test -- ci", "npm pack",
+    "npm run build", "npm view install", "npm ls ci", "echo npm ci", "pnpm install",
+  ]) {
+    assert.equal(installManifests(command, directory), undefined, command)
+  }
+  const command = "cd shop && npm ci && npm --prefix ui install && npm --prefix docs i --ignore-scripts"
+  assert.deepEqual(installManifests(command, directory, "src"), ["src/shop/package.json", "src/shop/ui/package.json"])
+})
+
+test("a local Node install hook needs the matching complete script", () => {
+  const manifest = "app/package.json"
+  const file = (path: string, result: string) => ({ request: { tool: "read_file" as const, path }, result })
+  const prepare = (command: string) => file(manifest, JSON.stringify({ scripts: { prepare: command } }))
+  const script = file("app/tools/build.js", "build()")
+  const hook = prepare("node --require dotenv/config tools/build.js")
+  assert.ok(installConcern([manifest], [hook]))
+  assert.ok(installConcern([manifest], [hook, file("app/tools/build.js", "[123 characters omitted]")]))
+  assert.equal(installConcern([manifest], [hook, script]), undefined)
+  assert.ok(installConcern([manifest], [prepare("node /tools/build.js"), script]))
 })
 
 test("a script named pack or publish still follows its own permission rule", async () => {

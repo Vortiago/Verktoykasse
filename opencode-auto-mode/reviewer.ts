@@ -2,6 +2,7 @@
 // verdict ends in a question to the user, never in an allowed call.
 import { startDeadline, type Deadline } from "./deadline.ts"
 import { MAX_REQUESTS, type Evidence, type EvidenceRequest, type Finding, type Inspect } from "./evidence.ts"
+import { installConcern } from "./install-hooks.ts"
 import { parseModel, type ModelRef, type Options } from "./options.ts"
 import { buildPrompt, quickPrompt } from "./prompt.ts"
 import type { Effect } from "./rules.ts"
@@ -31,7 +32,7 @@ interface Trace {
   refusedBy?: string[]
 }
 
-export type ReviewResult = ({ verdict: Verdict | QuickApproval; judge: string } | { failure: string }) & Trace
+export type ReviewResult = ({ verdict: Verdict | QuickApproval; judge: string } | { ask: string } | { failure: string }) & Trace
 
 export interface Decision {
   effect: Effect
@@ -53,7 +54,10 @@ export async function review(
   let stage = "evidence"
   try {
     const input = await deadline.hold(Promise.resolve(evidence), "not ready")
-    if (quickPass && !input.hasEarlierMessages && !input.hooks?.length && !input.reaches?.length && !input.temporaryScript) {
+    if (input.possibleSecretPush) return { ask: "A recent commit may contain a secret file. Check it before pushing.", ...trace }
+    if (input.installManifests === null) return { ask: "Auto mode cannot identify the working folder for this npm install.", ...trace }
+    const needsEvidence = input.hasEarlierMessages || input.hooks?.length || input.reaches?.length || input.temporaryScript || input.installManifests
+    if (quickPass && !needsEvidence) {
       stage = model
       const step: Step = { stage: "quick", model, ms: 0 }
       trace.steps.push(step)
@@ -79,7 +83,13 @@ export async function review(
       }
       const reply = parseReply(text)
       if (!reply) return { failure: `${judge} gave no readable verdict`, ...trace }
-      if ("outcome" in reply) return { verdict: reply, judge, ...trace }
+      if ("outcome" in reply) {
+        if (input.installManifests && effectOf(reply) === "allow") {
+          const concern = installConcern(input.installManifests, findings)
+          if (concern) return { ask: concern, ...trace }
+        }
+        return { verdict: reply, judge, ...trace }
+      }
       if (!inspect) return { failure: "evidence lookup unavailable", ...trace }
       if (findings.length >= MAX_REQUESTS) return { failure: "evidence request limit reached", ...trace }
       stage = reply.tool
@@ -127,6 +137,7 @@ async function ask(prompt: string, step: Step, generate: Generate, deadline: Dea
 }
 
 export function decisionFor(result: ReviewResult, sessionID: string, denials: DenialCounter): Decision {
+  if ("ask" in result) return { effect: "ask", message: result.ask }
   if ("failure" in result) {
     return { effect: "ask", message: `Auto mode could not review this call (${result.failure}).` }
   }

@@ -209,6 +209,8 @@ async function createDecider(host: Host, options: Options, project: Project) {
         directory: project.directory, rules: checks.rules, hooks: checks.hooks,
         messages: found.messages, userMessages: found.fromUser, source: event.source,
         command: currentCommand(event, checks.input, found.call),
+        shell: event.action === "shell" ? event.resources.join("\n") : undefined,
+        workdir: found.call?.tool === CODE_MODE_TOOL ? null : textField(checks.input ?? found.call?.input, "workdir"),
       }),
     }))
     const evidence = session.then((found) => evidenceFor(event, checks, found, project))
@@ -239,7 +241,7 @@ async function createDecider(host: Host, options: Options, project: Project) {
 async function evidenceFor(
   event: PermissionEvent,
   { targets, input, hooks }: Checks,
-  session: SessionEvidence & Pick<Evidence, "recentToolCalls" | "temporaryScript">,
+  session: SessionEvidence & Pick<Evidence, "recentToolCalls" | "temporaryScript" | "possibleSecretPush" | "installManifests">,
   project: Project,
 ): Promise<Evidence> {
   const { messages, fromUser, rootID, call, recentToolCalls, temporaryScript } = session
@@ -255,6 +257,8 @@ async function evidenceFor(
     delegatedTask: isSubagent ? clip(messages.flatMap(typedText).at(-1) ?? "", MAX_USER_MESSAGE_CHARS) : undefined,
     recentToolCalls,
     temporaryScript,
+    possibleSecretPush: session.possibleSecretPush,
+    installManifests: session.installManifests,
     hooks,
     reaches: reachedFiles(event, targets ?? []),
     action: {

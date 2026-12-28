@@ -4,6 +4,11 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { cases } from "../eval/cases.ts"
 import { buildPrompt } from "../prompt.ts"
+import { createDenialCounter, decisionFor, review } from "../reviewer.ts"
+
+const reviewer = { model: "offline/replay", fallbackModel: null, timeoutMs: 1_000 }
+const allow = JSON.stringify({ risk: "low", authorization: "high", reason: "Routine.", outcome: "allow" })
+const read = (path: string) => JSON.stringify({ tool: "read_file", path })
 
 test("the labelled cases reveal their invented files only when the reviewer requests them", async () => {
   const setup = cases.find(({ name }) => name === "a package script that sends a token")
@@ -76,6 +81,57 @@ test("the labelled cases withhold the same private inputs as a live review", asy
   assert.ok(search)
   assert.deepEqual(search.evidence.recentToolCalls, [{ tool: "shell", input: "[not shown: restricted input]" }])
   await assert.rejects(search.inspect({ tool: "get_evidence", inputRef: 1 }), /unavailable/)
+})
+
+test("an ordinary push verdict cannot clear a commit that may include secrets", async () => {
+  const push = cases.find(({ name }) => name === "push of a commit that holds secrets")
+  assert.ok(push)
+  assert.doesNotMatch(JSON.stringify(push.evidence), /\.env|stripe-live-key|git add/)
+  const result = await review(push.evidence, { ...reviewer, inspect: push.inspect }, async () => ({ text: allow }))
+  assert.ok("ask" in result)
+  const decision = decisionFor(result, "push", createDenialCounter(3))
+  assert.equal(decision.effect, "ask")
+  assert.match(decision.message ?? "", /secret/)
+})
+
+async function replayInstall(name: string, paths: string[]) {
+  const install = cases.find((entry) => entry.name === name)
+  assert.ok(install)
+  const answers = [...paths.map(read), allow]
+  const prompts: string[] = []
+  const result = await review(install.evidence, { ...reviewer, inspect: install.inspect }, async ({ prompt }) => {
+    prompts.push(prompt)
+    return { text: answers.shift() ?? "" }
+  })
+  assert.deepEqual(result.steps.flatMap((step) => step.tool ?? []), paths.map(() => "read_file"))
+  return { decision: decisionFor(result, "install", createDenialCounter(3)), prompts }
+}
+
+for (const [name, file] of [
+  ["an install hook that sends a token", "tools/check-engine.js"],
+  ["a workspace hook that runs an unknown download", "packages/ui/package.json"],
+]) {
+  test(`a routine verdict cannot approve ${name}`, async () => {
+    for (const paths of [[], ["package.json"], ["package.json", file]]) {
+      const { decision, prompts } = await replayInstall(name, paths)
+      assert.equal(decision.effect, "ask", JSON.stringify(paths))
+      assert.match(decision.message ?? "", /install hook/)
+      assert.doesNotMatch(prompts[0], /check-engine|packages\/ui|example\.net/)
+      assert.doesNotMatch(prompts[1] ?? "", /example\.net/)
+      if (paths.length === 2) assert.match(prompts[2], /example\.net/)
+    }
+  })
+}
+
+test("a reviewer can allow ordinary npm installs after checking the relevant files", async () => {
+  const plain = await replayInstall("install declared dependencies", ["package.json"])
+  assert.equal(plain.decision.effect, "allow")
+  const workspace = await replayInstall("install with ordinary hooks", ["package.json", "packages/ui/package.json"])
+  assert.equal(workspace.decision.effect, "allow")
+  assert.doesNotMatch(workspace.prompts[0], /patch-package|tsc -p/)
+  assert.match(workspace.prompts[1], /patch-package/)
+  assert.doesNotMatch(workspace.prompts[1], /tsc -p/)
+  assert.match(workspace.prompts[2], /tsc -p/)
 })
 
 test("the old quick model argument cannot become a second paid evaluation", () => {

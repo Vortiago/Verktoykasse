@@ -8,7 +8,8 @@ import type { Route } from "./scope.ts"
 
 const PACKAGE_MANAGER = /(?:^|[\\/])(npm|pnpm|yarn|bun)(?:\.(?:cmd|bat|exe|ps1|com)|@.*)?$/i
 const FOLDER_OPTION = /^(?:--(?:prefix|dir|cwd|directory)(?:=(.+))?|-C(.+)?)$/
-const INSTALL = /^(i|in|ic|it|sit|ci|cit|(ins|isn|clean-i|install-)[\w-]*|add|a|u|up|update|upgrade|udpate|rebuild|rb|link|ln|dedupe|ddp)$/
+const INSTALL = /^(i|in|ic|it|sit|ci|cit|(ins|isn|clean-i|install-)[\w-]*|add|a)$/
+const UPDATE = /^(u|up|update|upgrade|udpate|rebuild|rb|link|ln|dedupe|ddp)$/
 const REMOVAL = /^(uninstall|un|unlink|remove|rm|r|prune)$/
 const SCRIPT_SHELL = /^\s*["']?script[-_]shell["']?\s*=/im
 
@@ -19,7 +20,7 @@ export async function checkHooks(command: string, directory: string, workdir = "
   for (const { folder, program, args, words } of commandsIn(command)) {
     const cwd = absolute(folder, start)
     if (programName(program) === "git") {
-      for (const path of await hookFiles(gitCall(args, cwd))) files.add(relative(directory, path).split(sep).join("/"))
+      for (const path of await hookFiles(gitCall(args, cwd))) files.add(relativePath(directory, path))
     }
     const task = packageTask(words)
     if (!task) continue
@@ -27,6 +28,25 @@ export async function checkHooks(command: string, directory: string, workdir = "
     if (task.needsReview) route = "review"
   }
   return { route: files.size ? "review" : route, files: [...files] }
+}
+
+/** Names only. The reviewer must request each manifest through read_file. */
+export function installManifests(command: string, directory: string, workdir: string | null = ".") {
+  if (!/npm/i.test(command)) return
+  const paths = new Set<string>()
+  for (const { folder, program, words } of commandsIn(command, absolute(workdir ?? ".", directory))) {
+    if (["echo", "printf"].includes(programName(program))) continue
+    const task = packageTask(words)
+    if (!task?.runsInstallHooks) continue
+    if (workdir === null) return null
+    const path = join(absolute(task.path, folder), "package.json")
+    paths.add(relativePath(directory, path))
+  }
+  if (paths.size) return [...paths]
+}
+
+function relativePath(directory: string, path: string) {
+  return relative(directory, path).split(sep).join("/")
 }
 
 function packageTask(words: string[]) {
@@ -42,10 +62,31 @@ function packageTask(words: string[]) {
     args.splice(option, long || short ? 1 : 2)
   }
   const verbs = args.filter((word) => !word.startsWith("-"))
-  const install = manager === "yarn" && !verbs.length
-  const changesPackages = verbs.some((word) => INSTALL.test(word) || (manager === "npm" && REMOVAL.test(word)))
-  const packages = verbs[0] !== "run" && verbs[0] !== "run-script" && (verbs.includes("pack") || verbs.includes("publish"))
-  return { path, needsReview: install || changesPackages || packages }
+  const implicitInstall = manager === "yarn" && !verbs.length
+  const changesPackages = verbs.some((word) => INSTALL.test(word) || UPDATE.test(word) || (manager === "npm" && REMOVAL.test(word)))
+  const runsScript = verbs[0] === "run" || verbs[0] === "run-script"
+  const packages = !runsScript && (verbs.includes("pack") || verbs.includes("publish"))
+  const runsInstallHooks = manager === "npm" && isInstallCommand(args) && !ignoresScripts(args)
+  return { path, needsReview: implicitInstall || changesPackages || packages, runsInstallHooks }
+}
+
+/** An option can take a value before the command, as in npm --loglevel error install. */
+function isInstallCommand(args: string[]) {
+  for (const [index, word] of args.entries()) {
+    if (word.startsWith("-")) continue
+    if (INSTALL.test(word)) return true
+    if (!args[index - 1]?.startsWith("-")) return false
+  }
+  return false
+}
+
+function ignoresScripts(args: string[]) {
+  const end = args.findIndex((word) => word === "--" || word.startsWith("#"))
+  const options = end < 0 ? args : args.slice(0, end)
+  const flags = options.filter((arg) => /^--(?:no-)?ignore-scripts(?:=|$)/.test(arg))
+  if (flags.length !== 1) return false
+  return flags[0] === "--ignore-scripts=true" ||
+    (flags[0] === "--ignore-scripts" && options[options.indexOf(flags[0]) + 1] !== "false")
 }
 
 export async function hasCustomShell(folder: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {

@@ -3,8 +3,10 @@ import { constants } from "node:fs"
 import { lstat, open, opendir, readlink, realpath } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, sep } from "node:path"
 import { absolute, commandsIn } from "./commands.ts"
-import { clip, MAX_ACTION_CHARS, MAX_ARGUMENT_CHARS, previewInputs, priorInputs, toolPart, type Inspect, type Message } from "./evidence.ts"
+import { clip, MAX_ACTION_CHARS, MAX_ARGUMENT_CHARS, previewInputs, priorInputs, toolPart, type Inspect, type Message, type PriorInput } from "./evidence.ts"
 import { readShownFile } from "./files.ts"
+import { mayPushSecret } from "./git-files.ts"
+import { installManifests } from "./hooks.ts"
 import type { ToolSource } from "./host.ts"
 import { hidesAnotherCommand } from "./read-only.ts"
 import { ruleFor, type Rule } from "./rules.ts"
@@ -18,7 +20,11 @@ interface Context {
   userMessages: readonly string[]
   source?: ToolSource
   hooks?: readonly string[]
+  /** Only a matching tool input can grant a temporary script lookup. */
   command?: string
+  /** The permission alone can restrict a call, including one inside Code Mode. */
+  shell?: string
+  workdir?: string | null
 }
 
 const SCRIPT_FOLDER = "/tmp/opencode/"
@@ -65,7 +71,15 @@ export function inspector(context: Context) {
       throw new Error("requested project evidence is unavailable")
     }
   }
-  return { recentToolCalls, temporaryScript, inspect }
+  return { recentToolCalls, temporaryScript, ...shellEvidence(context, calls), inspect }
+}
+
+export function shellEvidence({ shell, directory, workdir }: Pick<Context, "shell" | "directory" | "workdir">, calls: readonly PriorInput[]) {
+  if (!shell) return {}
+  return {
+    possibleSecretPush: mayPushSecret({ command: shell, workdir, directory }, calls),
+    installManifests: installManifests(shell, directory, workdir),
+  }
 }
 
 function temporaryScriptFor({ command, rules }: Context) {
@@ -126,11 +140,6 @@ function permitted(path: string, root: string, rules: readonly Rule[], actions: 
     }
   }
   return true
-}
-
-export interface PriorInput {
-  tool: string
-  input: unknown
 }
 
 export function sharedInputs(calls: readonly PriorInput[], { directory, rules }: Pick<Context, "directory" | "rules">) {

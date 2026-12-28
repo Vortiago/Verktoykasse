@@ -1,6 +1,11 @@
 // What the reviewer sees at first. Only the main reviewer can request more evidence.
 import type { ToolSource } from "./host.ts"
 
+export interface PriorInput {
+  tool: string
+  input: unknown
+}
+
 export interface ToolCall {
   tool: string
   /** JSON, or a marked preview when the input does not fit. */
@@ -23,8 +28,12 @@ export interface Evidence {
   delegatedTask?: string
   recentToolCalls: ToolCall[]
   hooks?: string[]
+  /** Project manifests for npm installs that can run scripts. Null if the working folder is unknown. */
+  installManifests?: string[] | null
   /** The only absolute path read_file accepts for this review. */
   temporaryScript?: string
+  /** A recent commit followed a git add that named a secret in the same folder. */
+  possibleSecretPush?: boolean
   /** The secret files the call reaches, and the real files an edit changes, if the call does not name them. */
   reaches?: string[]
   action: { action: string; resources: readonly string[]; tool?: string; input?: string }
@@ -153,7 +162,7 @@ export function findToolInput(messages: readonly Message[], source?: ToolSource 
   return part?.name ? { tool: part.name, input: part.state?.input } : undefined
 }
 
-export function priorInputs(messages: readonly Message[], source?: ToolSource) {
+export function priorInputs(messages: readonly Message[], source?: ToolSource): PriorInput[] {
   const current = toolPart(messages, source)
   if (!current) return []
   const calls = messages.flatMap(toolParts)
@@ -185,6 +194,10 @@ export function clip(text: string, limit: number): string {
   if (text.length <= limit) return text
   const half = Math.floor(limit / 2)
   return `${text.slice(0, half)}[${text.length - 2 * half} characters omitted]${text.slice(-half)}`
+}
+
+export function isClipped(text: string): boolean {
+  return /\[\d+ characters omitted\]/.test(text)
 }
 
 export function withoutCredentials(remote: string): string {

@@ -7,6 +7,7 @@ import { exists } from "./files.ts"
 
 export interface GitCall {
   folder: string
+  verb: string
   hookNames: string[]
   /** The `-c core.hooksPath=...` option. No other one, because this module runs git with it. */
   config: string[]
@@ -48,7 +49,7 @@ export function gitCall(args: readonly string[], folder: string): GitCall {
   }
   // Even a status check can refresh the index.
   const hookNames = [...(Object.hasOwn(HOOKS, verb) ? HOOKS[verb] ?? [] : []), "post-index-change", "reference-transaction"]
-  return { folder, hookNames, config }
+  return { folder, verb, hookNames, config }
 }
 
 export async function hookFiles({ folder, hookNames, config }: GitCall): Promise<string[]> {

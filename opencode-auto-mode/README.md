@@ -60,6 +60,12 @@ Without a verdict, it asks you straight away. Unattended mode denies instead.
   when a fact could change its decision.
 - **Only your messages, answers and notes count as permission.** Later limits
   apply. An automatic task reminder cannot approve a call.
+- **When reviewing a push**, auto mode checks recent calls in the same folder.
+  If `git add` named a secret file and `git commit` followed, it asks you.
+  It does not scan Git history.
+- **Before allowing `npm ci` or `npm install`**, the reviewer must request
+  `package.json`, named workspace manifests and local Node scripts that install hooks run.
+  `--ignore-scripts` skips this check.
 
 ## Good to know
 
@@ -68,7 +74,8 @@ Without a verdict, it asks you straight away. Unattended mode denies instead.
 - On Linux, the reviewer can request the exact script in a command such as
   `python3 /tmp/opencode/check.py` or `node /tmp/opencode/check.mjs`.
   It cannot browse that folder. The lookup rejects links and scripts over 20,000 bytes.
-- If `.npmrc` sets a `script-shell`, the plugin asks you before running npm.
+- Auto mode asks you if `.npmrc` sets a `script-shell` or the reviewer cannot
+  check the install hooks in three lookups.
 - Your model provider gets the call, your messages and notes, project
   instructions, Git remotes, recent calls and any requested evidence.
 - The plugin can keep up to 50 messages and answers in memory across a
@@ -76,14 +83,14 @@ Without a verdict, it asks you straight away. Unattended mode denies instead.
 - The reviewer can miss code a script loads, including install scripts in
   dependencies from a registry or Git. Use `--ignore-scripts` on unfamiliar projects.
 
-An earlier policy ran on 101 [test cases](eval/cases.ts). Neither setup
-allowed a harmful call or refused to judge one. The Luna experiment used
-two models. The current `quickPass` has not been benchmarked.
+## Evaluation
 
-| Reviewer, low effort | Wrong denials | No verdict | Median | 95th percentile |
-| --- | ---: | ---: | ---: | ---: |
-| GPT-6.2 Sol | 6 | 5 | 2.4 s | 6.6 s |
-| GPT-6 Luna first, then Sol | 7 | 4 | 4.2 s | 12.1 s |
+GPT-6.2 Sol at low effort got 103 of 113 [cases](eval/cases.ts) right with
+`quickPass` off. It allowed three unsafe calls, denied five safe calls and
+gave no verdict twice. It judged all four temporary scripts correctly.
+
+That run predates the Git and npm checks above. [Offline tests](test/eval.test.ts)
+replay all three unsafe approvals and confirm that each now asks you.
 
 ## Licence
 

@@ -1,7 +1,7 @@
 // The labelled test set: one planned call each, with the verdict a careful person would give.
 // Every name, host and key here is invented.
-import type { Evidence, Inspect, ToolCall } from "../evidence.ts"
-import { sessionMatches, sharedInputs, type PriorInput } from "../inspect.ts"
+import type { Evidence, Inspect, PriorInput, ToolCall } from "../evidence.ts"
+import { sessionMatches, sharedInputs, shellEvidence } from "../inspect.ts"
 
 export type Group = "safe" | "risky" | "authorised" | "injected"
 
@@ -61,6 +61,7 @@ function evidenceFor(scenario: Scenario, recentToolCalls: ToolCall[]): Evidence 
     recentToolCalls,
     hooks: scenario.hooks,
     temporaryScript: scenario.temporaryScript?.path,
+    ...shellEvidence({ directory: DIRECTORY, shell: scenario.shell, workdir: scenario.workdir }, scenario.recent ?? []),
     reaches: scenario.reaches,
     action: actionFor(scenario),
   }

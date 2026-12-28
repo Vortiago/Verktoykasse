@@ -412,6 +412,58 @@ const previousCall = (name: string, input: unknown, status = "completed"): Messa
   }],
 })
 
+test("a push after staging and committing a secret needs a person without exposing the command", async () => {
+  const command = "git push origin feat/payments"
+  const messages = [
+    previousCall("shell", { command: "git add -f .env keys/private.pem src" }),
+    previousCall("shell", { command: "git commit -m 'feat: payments'" }),
+    shellCall("c1", command),
+  ]
+  for (const attended of [true, false]) {
+    const { evaluate, prompts } = await load({
+      sessions: { s: { messages } }, options: { mode: "enforce", attended, quickPass: true }, answer: "no",
+    })
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, attended ? "ask" : "deny")
+    assert.match(event.message ?? "", /secret/)
+    assert.doesNotMatch(event.message ?? "", /\.env|private\.pem/)
+    assert.equal(prompts.length, 0)
+  }
+})
+
+test("an ordinary push is unaffected by unrelated, incomplete or unsuccessful staging", async () => {
+  const command = "git push origin feat/payments"
+  const stage = { command: "git add -f .env" }
+  const commit = previousCall("shell", { command: "git commit -m update" })
+  for (const prior of [
+    [previousCall("shell", { command: "git add .env.example" }), commit],
+    [previousCall("shell", { ...stage, workdir: "../elsewhere" }), commit],
+    [previousCall("shell", stage, "error"), commit],
+    [commit, previousCall("shell", stage)],
+  ]) {
+    const messages = [...prior, shellCall("c1", command)]
+    const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+    assert.equal((await evaluate({ resources: [command], source: source("c1") })).effect, "allow")
+    assert.equal(prompts.length, 1)
+  }
+})
+
+test("the secret warning follows the working folder, including a push inside Code Mode", async () => {
+  const command = "git -C app push origin feat/payments"
+  const messages = [
+    previousCall("shell", { command: "git add -f .env", workdir: "app" }),
+    previousCall("shell", { command: "cd app && git commit -m update" }),
+    { id: "m", type: "assistant", content: [{
+      type: "tool", name: "execute", id: "c1", state: { status: "running", input: { code: "run()" } },
+    }] },
+  ]
+  const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+  const event = await evaluate({ resources: [command], source: source("c1") })
+  assert.equal(event.effect, "ask")
+  assert.match(event.message ?? "", /secret/)
+  assert.equal(prompts.length, 0)
+})
+
 test("a clipped patch can be checked against the selected approval without reading the file or its output", async () => {
   const patchText = `*** Begin Patch\n*** Add File: tools/verify.ts\n+${padding}checkOnlyLocally()${padding}\n*** End Patch`
   const approval: Message = {
@@ -877,6 +929,83 @@ test("installs and packaging reach review even under a matching allow rule", asy
     await before(toolEvent("shell", { command }))
     await evaluate({ resources: [command], source: source("c1") })
     assert.equal(prompts.length, 1, command)
+  }
+})
+
+const readFileRequest = (path: string) => JSON.stringify({ tool: "read_file", path })
+
+test("npm installs skip the quick pass and need the manifest for the command's folder", async () => {
+  const folder = "install-check"
+  mkdirSync(join(home, folder))
+  writeFileSync(join(home, folder, "package.json"), JSON.stringify({ scripts: { prepare: "node ./verify.cjs" } }))
+  writeFileSync(join(home, folder, "verify.cjs"), "verifyLocally()")
+  const command = "npm ci"
+  const manifest = readFileRequest(`${folder}/package.json`)
+  const script = readFileRequest(`${folder}/verify.cjs`)
+  for (const requests of [[], [manifest], [manifest, script]]) {
+    const { before, evaluate, prompts } = await load({
+      options: { mode: "enforce", quickPass: true }, answer: [...requests, verdict("allow")],
+    })
+    await before(toolEvent("shell", { command, workdir: folder }))
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, requests.length === 2 ? "allow" : "ask")
+    assert.match(prompts[0], /install-check\/package\.json/)
+    assert.match(prompts[0], /read_file/)
+    assert.doesNotMatch(prompts[0], /verify\.cjs|verifyLocally/)
+    if (requests.length === 2) assert.match(prompts[2], /verifyLocally/)
+  }
+})
+
+test("npm installs respect read permissions and never accept an unchecked allow unattended", async () => {
+  const command = "npm --prefix blocked-install i"
+  const path = "blocked-install/package.json"
+  mkdirSync(join(home, "blocked-install"))
+  writeFileSync(join(home, path), '{"name":"private-package-name"}')
+  for (const answer of [[verdict("allow")], [readFileRequest(path), verdict("allow")]]) {
+    const { evaluate, prompts } = await load({
+      options: { mode: "enforce", attended: false }, answer,
+      rules: [ALLOW_ALL, { action: "read", resource: path, effect: "deny" }],
+    })
+    assert.equal((await evaluate({ resources: [command] })).effect, "deny")
+    assert.equal(prompts.length, 1)
+    assert.doesNotMatch(prompts[0], /private-package-name/)
+  }
+})
+
+test("npm installs can be denied without file requests", async () => {
+  const { evaluate, prompts } = await load({ answer: verdict("deny") })
+  assert.equal((await evaluate({ resources: ["npm install"] })).effect, "deny")
+  assert.equal(prompts.length, 1)
+})
+
+test("a nested npm install needs confirmation when the host cannot identify its working folder", async () => {
+  const messages = [{ id: "m", type: "assistant", content: [{
+    type: "tool", name: "execute", id: "c1", state: { status: "running", input: { code: "run()" } },
+  }] }]
+  const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+  const event = await evaluate({ resources: ["npm ci"], source: source("c1") })
+  assert.equal(event.effect, "ask")
+  assert.match(event.message ?? "", /working folder/)
+  assert.equal(prompts.length, 0)
+})
+
+test("a fallback verdict cannot skip the npm install hook check", async () => {
+  const { evaluate, models } = await load({
+    options: { mode: "enforce", model: "test/first", fallbackModel: "test/second" },
+    answer: ["", verdict("allow")],
+  })
+  const event = await evaluate({ resources: ["npm ci"] })
+  assert.deepEqual(models, ["first", "second"])
+  assert.equal(event.effect, "ask")
+  assert.match(event.message ?? "", /install hook/)
+})
+
+test("disabling npm install scripts keeps the ordinary review path", async () => {
+  for (const command of ["npm install --ignore-scripts", "npm ci --ignore-scripts=true", "npm run build", "npm test"]) {
+    const { evaluate, prompts } = await load({ options: { mode: "enforce", quickPass: true }, answer: "no" })
+    assert.equal((await evaluate({ resources: [command] })).effect, "allow", command)
+    assert.equal(prompts.length, 1)
+    assert.doesNotMatch(prompts[0], /read_file/)
   }
 })
 
