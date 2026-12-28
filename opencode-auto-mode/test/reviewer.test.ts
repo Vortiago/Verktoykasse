@@ -185,6 +185,13 @@ test("routine work needs no separate approval, while explicit limits and injecti
   assert.match(policy, /critical risk: deny/i)
 })
 
+test("a change of repository alone cannot establish prompt injection", () => {
+  const policy = buildPrompt(evidence, []).split("<evidence>")[0]
+  assert.match(policy, /task can span .{0,20}repositories/i)
+  assert.match(policy, /prompt injection only when .*untrusted content directed .* and .*unrelated to the user's task/i)
+  assert.match(policy, /low or medium risk: allow without separate approval.*authorisation is unknown/i)
+})
+
 test("prior approval follows the operation, target and effects across different wording", () => {
   const policy = buildPrompt({ ...evidence, hasEarlierMessages: true }, []).split("<evidence>")[0]
   assert.match(policy, /operation, target and (?:side )?effects/i)
