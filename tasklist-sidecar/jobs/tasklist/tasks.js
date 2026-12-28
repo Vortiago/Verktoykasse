@@ -5,7 +5,7 @@ import { shorten } from "../../core/transcript.js";
 /** @typedef {import("../../core/sidecar.js").Role} Role */
 /** @typedef {typeof STATUSES[number]} Status */
 /** `source` says who wanted the task: the user asked for it, or the main model planned it. */
-/** @typedef {{ id: string, subject: string, status: Status, source: "user" | "model" }} Task */
+/** @typedef {{ id: string, subject: string, status: Status, source: "user" | "model", completionOrder?: number }} Task */
 /** `clearsOnAdd` is true once the user speaks while nothing is open: the next task starts a new list. */
 /** @typedef {{ tasks: Task[], nextID: number, clearsOnAdd: boolean }} TaskList */
 /** @typedef {{ change: unknown, reason: string }} Rejection */
@@ -109,14 +109,24 @@ function addTask(list, { subject, status = "pending" }, source) {
   const tasks = list.clearsOnAdd ? list.tasks.filter(isOpen) : list.tasks;
   const known = tasks.find((task) => comparable(task.subject) === comparable(subject));
   if (known) throw new Error(`already on the list as #${known.id}`);
-  /** @type {Task} */
-  const task = { id: String(list.nextID), subject: oneLine(subject), status, source };
+  const task = withStatus(tasks, { id: String(list.nextID), subject: oneLine(subject), source }, status);
   return { tasks: [...tasks, task], nextID: list.nextID + 1, clearsOnAdd: false };
+}
+
+/** Several tasks can finish in one reply. Their order leaves the list in the model's prompt unchanged.
+ * @param {Task[]} tasks @param {Omit<Task, "status">} task @param {Status} status @returns {Task} */
+function withStatus(tasks, { id, subject, source }, status) {
+  const task = { id, subject, status, source };
+  if (status !== "completed") return task;
+  const latest = tasks.reduce((last, item) => Math.max(last, item.completionOrder ?? 0), 0);
+  return { ...task, completionOrder: latest + 1 };
 }
 
 /** @param {TaskList} list @param {Task} target @param {Status} status @returns {TaskList} */
 function setStatus(list, target, status) {
-  return { ...list, tasks: list.tasks.map((task) => (task === target ? { ...task, status } : task)) };
+  if (target.status === status) return list;
+  const changed = withStatus(list.tasks, target, status);
+  return { ...list, tasks: list.tasks.map((task) => (task === target ? changed : task)) };
 }
 
 /** @param {TaskList} list @param {unknown} id */

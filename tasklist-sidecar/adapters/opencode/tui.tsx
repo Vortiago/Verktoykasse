@@ -1,8 +1,9 @@
 // The sidebar half. One component in the `sidebar.content` slot shows the session's task list. It
 // asks the server for the list, so it works against a remote server.
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import { ErrorBoundary, For, Show, createSignal, onCleanup, onMount } from "solid-js"
+import { ErrorBoundary, For, Show, createMemo, createSignal, on, onCleanup, onMount } from "solid-js"
 import { TasklistSidecar, type WireList, type WireTask } from "./rpc.ts"
+import { sidebarTasks, taskListKey } from "./sidebar.ts"
 
 const MARK: Record<WireTask["status"], string> = {
   pending: "⬜",
@@ -10,6 +11,61 @@ const MARK: Record<WireTask["status"], string> = {
   blocked: "🚫",
   waiting: "⏳",
   completed: "✅",
+}
+
+function TaskRows(props: { tasks: WireTask[] }) {
+  const context = usePlugin()
+  return (
+    <For each={props.tasks}>
+      {(task) => (
+        <text fg={task.status === "completed" ? context.theme.text.muted : context.theme.text.base} wrapMode="none">
+          {MARK[task.status] ?? "·"} {task.subject}
+        </text>
+      )}
+    </For>
+  )
+}
+
+function OlderTasks(props: { tasks: WireTask[] }) {
+  const context = usePlugin()
+  const [expanded, setExpanded] = createSignal(false)
+  const [hovered, setHovered] = createSignal(false)
+  let pressed = false
+  const toggle = () => { setExpanded(value => !value) }
+  context.keymap.layer(() => ({
+    mode: "global",
+    commands: [{
+      id: "tasklist-sidecar.toggle-older",
+      title: "Toggle older completed tasks",
+      group: "Tasks",
+      palette: true,
+      run: toggle,
+    }],
+  }))
+
+  return (
+    <box flexDirection="column" flexShrink={0}>
+      <text
+        selectable={false}
+        fg={hovered() ? context.theme.text.base : context.theme.text.muted}
+        onMouseOver={() => setHovered(true)}
+        onMouseOut={() => setHovered(false)}
+        onMouseDown={event => { pressed = event.button === 0 }}
+        onMouseDrag={() => { pressed = false }}
+        onMouseUp={event => {
+          if (!pressed || event.button !== 0 || event.isDragging) return
+          pressed = false
+          event.stopPropagation()
+          toggle()
+        }}
+      >
+        {expanded() ? "▾" : "▸"} {props.tasks.length} older completed {props.tasks.length === 1 ? "task" : "tasks"}
+      </text>
+      <Show when={expanded()}>
+        <TaskRows tasks={props.tasks} />
+      </Show>
+    </box>
+  )
 }
 
 function Tasks(props: { readonly sessionID: string }) {
@@ -45,20 +101,18 @@ function Tasks(props: { readonly sessionID: string }) {
   })
 
   const muted = () => context.theme.text.muted
-  const color = (task: WireTask) => (task.status === "completed" ? muted() : context.theme.text.base)
+  const groups = createMemo(() => sidebarTasks(list()?.tasks ?? []))
+  const listKey = createMemo(on(list, taskListKey))
 
   return (
-    <box flexDirection="column">
+    <box flexDirection="column" flexShrink={0}>
       <text fg={muted()}>Tasks</text>
       <ErrorBoundary fallback={() => <text fg={muted()}>Task list failed to render.</text>}>
         <Show when={list()?.tasks.length} fallback={<text fg={muted()}>No tasks</text>}>
-          <For each={list()?.tasks}>
-            {(task) => (
-              <text fg={color(task)} wrapMode="none">
-                {MARK[task.status] ?? "·"} {task.subject}
-              </text>
-            )}
-          </For>
+          <TaskRows tasks={groups().visible} />
+          <Show when={groups().older.length > 0 && listKey()} keyed>
+            <OlderTasks tasks={groups().older} />
+          </Show>
         </Show>
         <Show when={list()?.problem}>
           <text fg={muted()}>Sidecar failed: {list()?.problem}</text>
@@ -78,7 +132,11 @@ export default Plugin.define({
   setup(context) {
     return context.ui.slot({
       append: "sidebar.content",
-      render: ({ sessionID }) => <Tasks sessionID={sessionID} />,
+      render: slot => (
+        <Show when={slot.sessionID} keyed>
+          {(sessionID: string) => <Tasks sessionID={sessionID} />}
+        </Show>
+      ),
     })
   },
 })

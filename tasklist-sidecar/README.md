@@ -77,6 +77,16 @@ To resume one with `start`, the model must quote a later new message that shows 
 It can also complete or drop the task directly.
 The sidecar learns about results from the conversation. It does not poll CI.
 
+### OpenCode sidebar
+
+The sidebar shows all open tasks first, followed by the five most recent
+completions, newest first. For saved tasks without a recorded completion
+order, it uses reverse creation order.
+
+Click the count of older completed tasks to show or hide them.
+You can also press `Ctrl+P` and choose **Toggle older completed tasks**.
+Neither action calls a model.
+
 ### Reminders
 
 The sidecar stays silent by default. When a turn ends successfully, the sidecar
