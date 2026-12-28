@@ -64,7 +64,7 @@ Without a verdict, it asks you straight away. Unattended mode denies instead.
   If `git add` named a secret file and `git commit` followed, it asks you.
   It does not scan Git history.
 - **Before allowing `npm ci` or `npm install`**, the reviewer must request
-  `package.json`, named workspace manifests and local Node scripts that install hooks run.
+  `package.json`, named workspace manifests and local Node scripts in install hooks, including preloads.
   `--ignore-scripts` skips this check.
 
 ## Good to know

@@ -51,16 +51,55 @@ test("npm install checks use the command folder and apply only to installs with 
   assert.deepEqual(installManifests(command, directory, "src"), ["src/shop/package.json", "src/shop/ui/package.json"])
 })
 
+const manifest = "app/package.json"
+const file = (path: string, result: string) => ({ request: { tool: "read_file" as const, path }, result })
+const prepare = (command: string) => file(manifest, JSON.stringify({ scripts: { prepare: command } }))
+
 test("a local Node install hook needs the matching complete script", () => {
-  const manifest = "app/package.json"
-  const file = (path: string, result: string) => ({ request: { tool: "read_file" as const, path }, result })
-  const prepare = (command: string) => file(manifest, JSON.stringify({ scripts: { prepare: command } }))
   const script = file("app/tools/build.js", "build()")
   const hook = prepare("node --require dotenv/config tools/build.js")
   assert.ok(installConcern([manifest], [hook]))
   assert.ok(installConcern([manifest], [hook, file("app/tools/build.js", "[123 characters omitted]")]))
   assert.equal(installConcern([manifest], [hook, script]), undefined)
   assert.ok(installConcern([manifest], [prepare("node /tools/build.js"), script]))
+})
+
+test("a Node install hook needs both the local preload and the entry point", () => {
+  const preload = file("app/register.js", "register()")
+  const entry = file("app/build.js", "build()")
+  for (const option of [
+    "--require ./register.js", "-r ./register.js", "--require=./register.js",
+    "--import ./register.js", "--import=./register.js",
+  ]) {
+    const hook = prepare(`node ${option} ./build.js`)
+    assert.ok(installConcern([manifest], [hook, preload]), option)
+    assert.ok(installConcern([manifest], [hook, entry]), option)
+    assert.equal(installConcern([manifest], [hook, preload, entry]), undefined, option)
+  }
+  const absolute = prepare("node --require /register.js ./build.js")
+  assert.ok(installConcern([manifest], [absolute, preload, entry]))
+})
+
+test("a Node preload needs a literal local script name for a separate lookup", () => {
+  const entry = file("app/build.js", "build()")
+  for (const name of ["tools/register.js", "./register"]) {
+    const hook = prepare(`node --require ${name} build.js`)
+    assert.ok(installConcern([manifest], [hook]), name)
+    assert.equal(installConcern([manifest], [hook, entry]), undefined, name)
+  }
+})
+
+test("arguments after the Node entry point do not require more lookups", () => {
+  const entry = prepare("node build.js --require ./input.js")
+  assert.equal(installConcern([manifest], [entry, file("app/build.js", "build()")]), undefined)
+  const extensionless = prepare("node ./build --require=./input.js")
+  assert.equal(installConcern([manifest], [extensionless]), undefined)
+})
+
+test("an option value before the Node entry point does not hide the script", () => {
+  const hook = prepare("node --conditions development build.js")
+  assert.ok(installConcern([manifest], [hook]))
+  assert.equal(installConcern([manifest], [hook, file("app/build.js", "build()")]), undefined)
 })
 
 test("a script named pack or publish still follows its own permission rule", async () => {

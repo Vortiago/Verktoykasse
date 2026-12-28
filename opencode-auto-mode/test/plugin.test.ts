@@ -956,6 +956,26 @@ test("npm installs skip the quick pass and need the manifest for the command's f
   }
 })
 
+test("an npm install cannot pass on the preload alone and can pass after three requests", async () => {
+  const folder = "install-preload"
+  mkdirSync(join(home, folder))
+  const scripts = { prepare: "node --require ./register.js ./build.js" }
+  writeFileSync(join(home, folder, "package.json"), JSON.stringify({ scripts }))
+  writeFileSync(join(home, folder, "register.js"), "registerLocally()")
+  writeFileSync(join(home, folder, "build.js"), "buildLocally()")
+  const command = `npm --prefix ${folder} ci`
+  const requests = ["package.json", "register.js", "build.js"].map((name) => readFileRequest(`${folder}/${name}`))
+  for (const count of [2, 3]) {
+    const { evaluate, prompts } = await load({ answer: [...requests.slice(0, count), verdict("allow")] })
+    const event = await evaluate({ resources: [command] })
+    assert.equal(event.effect, count === 3 ? "allow" : "ask")
+    assert.doesNotMatch(prompts[0], /register\.js|build\.js/)
+    assert.match(prompts[2], /registerLocally/)
+    assert.doesNotMatch(prompts[2], /buildLocally/)
+    if (count === 3) assert.match(prompts[3], /buildLocally/)
+  }
+})
+
 test("npm installs respect read permissions and never accept an unchecked allow unattended", async () => {
   const command = "npm --prefix blocked-install i"
   const path = "blocked-install/package.json"

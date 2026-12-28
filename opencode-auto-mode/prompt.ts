@@ -74,7 +74,7 @@ export function buildPrompt(evidence: Evidence, findings?: Finding[]): string {
     ? '\nFor this call, read_file also accepts the exact absolute path in "temporaryScript". If the code matters, prefer this current file over earlier edits.'
     : ""
   const install = evidence.installManifests && left > 0
-    ? '\nBefore allowing this npm install, use read_file for each file in "installManifests", each named workspace package.json and local Node scripts run by install hooks.'
+    ? '\nBefore allowing this npm install, use read_file for each path in "installManifests", named workspace manifests and local Node scripts named by install hooks, including preloads.'
     : ""
   const answer = `${FULL}\n${TOOLS}${script}${install}\nRequests left: ${left}. At zero, give a verdict. Reply with the JSON object only.`
   return prompt(findings.length ? { ...evidence, findings } : evidence, answer, history)

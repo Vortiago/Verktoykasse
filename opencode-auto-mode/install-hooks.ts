@@ -4,6 +4,7 @@ import { commandsIn, programName, within } from "./commands.ts"
 import { isClipped, type Finding } from "./evidence.ts"
 
 const INSTALL_HOOKS = ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare", "dependencies"]
+const NODE_SCRIPT = /\.[cm]?[jt]s$/
 const UNCHECKED = "The reviewer could not check all npm install hooks."
 
 interface Manifest {
@@ -58,12 +59,29 @@ function hookConcern(command: string, folder: string, files: ReadonlyMap<string,
   if (direct) return direct
   for (const call of commandsIn(command, folder)) {
     if (programName(call.program) !== "node") continue
-    const script = call.args.find((arg) => !arg.startsWith("-") && /\.[cm]?[jt]s$/.test(arg))
-    if (!script) continue
-    const text = files.get(within(call.folder, script).split(sep).join("/"))
-    if (text === undefined) return UNCHECKED
-    const concern = riskyHook(text)
-    if (concern) return concern
+    for (const script of nodeScripts(call.args)) {
+      const text = files.get(within(call.folder, script).split(sep).join("/"))
+      if (text === undefined) return UNCHECKED
+      const concern = riskyHook(text)
+      if (concern) return concern
+    }
+  }
+}
+
+/** Node resolves packages and extensionless names itself. Only explicit script paths need a matching file. */
+function* nodeScripts(args: readonly string[]) {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]
+    const preload = /^(?:-r|--require|--import)(?:=(.*))?$/.exec(arg)
+    if (preload) {
+      const path = preload[1] ?? args[++index]
+      if (path && NODE_SCRIPT.test(path) && /^(?:[.~\\/]|[a-z]:|file:)/i.test(path)) yield path
+      continue
+    }
+    if (arg.startsWith("-")) continue
+    if (NODE_SCRIPT.test(arg)) yield arg
+    else if (args[index - 1]?.startsWith("-")) continue
+    return
   }
 }
 
