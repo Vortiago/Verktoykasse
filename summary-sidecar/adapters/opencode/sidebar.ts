@@ -58,7 +58,7 @@ export function watchSummary(
       if (disposed || !current || isOpen) return
       context.ui.dialog.show(render, () => { isOpen = false })
       isOpen = true
-      context.ui.dialog.set({ size: "medium", centered: true })
+      context.ui.dialog.set({ size: "large", centered: true })
     },
     async refresh() {
       if (disposed || !current || current.busy) return
