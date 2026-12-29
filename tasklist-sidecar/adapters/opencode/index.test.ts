@@ -1,10 +1,13 @@
 import assert from "node:assert/strict"
+import { once } from "node:events"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { REMINDER_METADATA } from "./messages.ts"
+import { sidebarTasks } from "./sidebar.ts"
+import type { WireList } from "./rpc.ts"
 import { createFileStore } from "../../core/file-store.js"
 
 // The plugin finds its state under the home directory when it loads, so the home moves first.
@@ -20,7 +23,7 @@ type Hook = (event: object) => unknown
 /** Loads the plugin into a fake OpenCode that knows one session with one open task. */
 async function loadPlugin(sessionID: string, options: object = {}) {
   const task = { id: "1", subject: "Fix the login bug", status: "pending", source: "user" }
-  store.save(sessionID, { seen: [], data: { list: { tasks: [task], nextID: 2, clearsOnAdd: false }, isWaitingOnUser: false } })
+  store.save(sessionID, { seen: [], data: { list: { tasks: [task], nextID: 2 }, isWaitingOnUser: false } })
 
   const hooks = new Map<string, Hook>()
   const stream = new TransformStream<object, object>()
@@ -38,7 +41,7 @@ async function loadPlugin(sessionID: string, options: object = {}) {
     options,
     experimental: {
       generate: {
-        text: async ({ prompt }: { prompt: string }) => {
+        text: async ({ prompt }: { prompt: string }, _options: { signal: AbortSignal }) => {
           looks.push(prompt)
           return { text: await reply() }
         },
@@ -71,6 +74,7 @@ async function loadPlugin(sessionID: string, options: object = {}) {
     looks,
     reminders,
     messages,
+    generate: context.experimental.generate,
     api: context.session,
     session,
     respondWith(answer: object) {
@@ -98,7 +102,7 @@ async function loadPlugin(sessionID: string, options: object = {}) {
       }
     },
     idle: (background: object[] = []) => hooks.get("experimental.idle")?.({ sessionID, background }),
-    list: () => methods.list({ sessionID }),
+    list: () => methods.list({ sessionID }) as Promise<WireList>,
     runHook: async (name: string) => hooks.get(name)?.({ sessionID, system: [], messages: [] }),
     async emit(type: string, data: object = {}, event: object = {}) {
       const created = Date.now()
@@ -134,8 +138,109 @@ test("a finished compaction injects the list exactly once, as the last user mess
   assert.equal((await opencode.callModel()).messages.length, 1)
 })
 
+test("six separate requests keep the first completion under the heading across compaction", async () => {
+  const opencode = await loadPlugin("history")
+  opencode.respondWith({ changes: [{ op: "complete", id: "1", evidence: "Fix the login bug" }], waiting: "nobody" })
+  await opencode.emit("session.inbox.delivered")
+  for (let i = 2; i <= 6; i++) {
+    const text = `Check milestone ${i}`
+    opencode.messages.push({ id: `m${i}`, type: "user", text })
+    opencode.respondWith({ changes: [{ op: "add", subject: text, status: "completed", evidence: text }], waiting: "nobody" })
+    await opencode.emit("session.inbox.delivered")
+    if (i === 3) {
+      await opencode.emit("session.compaction.ended")
+      opencode.messages.length = 0
+      assert.match(JSON.stringify((await opencode.callModel()).messages), /#1 \[completed\].*#3 \[completed\]/)
+    }
+  }
+  const { tasks } = await opencode.list()
+  assert.deepEqual(tasks.map(task => task.id), ["1", "2", "3", "4", "5", "6"])
+  const { visible, older } = sidebarTasks(tasks)
+  assert.deepEqual(visible.map(task => task.id), ["6", "5", "4", "3", "2"])
+  assert.deepEqual(older.map(task => task.id), ["1"])
+  assert.match(opencode.looks.at(-1)!, /#1 \[completed\] Fix the login bug/)
+  assert.deepEqual(opencode.reminders, [])
+})
+
+test("long sessions keep the full sidebar history and bound completed work in both model prompts", async () => {
+  const opencode = await loadPlugin("long-history")
+  const tasks = Array.from({ length: 103 }, (_, index) => {
+    const task = { id: String(index + 1), subject: `Result ${index + 1}`, source: "user" }
+    if (index === 2) return { ...task, status: "blocked" }
+    if (index === 4) return { ...task, status: "waiting" }
+    return { ...task, status: "completed", completionOrder: index === 0 ? 104 : index + 1 }
+  })
+  store.save(opencode.session.id, { seen: [], data: { list: { tasks, nextID: 104 } } })
+  opencode.respondWith({ changes: [], waiting: "nobody" })
+  await opencode.emit("session.inbox.delivered")
+  await opencode.emit("session.compaction.ended")
+  const request = await opencode.callModel()
+  for (const prompt of [opencode.looks[0], JSON.stringify(request.messages)]) {
+    assert.equal(prompt.match(/\[completed\]/g)?.length, 100)
+    assert.doesNotMatch(prompt, /#2 \[completed\]/)
+    assert.match(prompt, /#1 \[completed\].*#3 \[blocked\].*#5 \[waiting\].*#103 \[completed\]/s)
+  }
+  assert.deepEqual((await opencode.list()).tasks, tasks)
+})
+
 test("a list without a problem has no problem field, because the contract allows only text there", async () => {
   const opencode = await loadPlugin("no-problem")
+  assert.ok(!("problem" in (await opencode.list())))
+})
+
+test("a slow model can use nine minutes without losing its place in the queue", async t => {
+  const deadline = new AbortController()
+  const timeout = t.mock.method(AbortSignal, "timeout", () => deadline.signal)
+  const opencode = await loadPlugin("slow-model")
+  const wait = Promise.withResolvers<void>()
+  opencode.delayReply(wait.promise)
+  await opencode.emit("session.inbox.delivered")
+  assert.deepEqual(timeout.mock.calls[0].arguments, [9 * 60_000])
+  wait.resolve()
+  await new Promise(setImmediate)
+  assert.equal(opencode.looks.length, 1)
+  assert.ok(!("problem" in (await opencode.list())))
+})
+
+async function interruptedGeneration(_input: unknown, { signal }: { signal: AbortSignal }) {
+  await once(signal, "abort")
+  throw new Error("All fibers interrupted without error")
+}
+
+test("a timeout reports the delay, keeps saved tasks and clears only after recovery", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const deadline = new AbortController()
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal, { times: 1 })
+  const opencode = await loadPlugin("timeout")
+  const saved = await opencode.list()
+  const generate = t.mock.method(opencode.generate, "text", interruptedGeneration)
+  await opencode.emit("session.inbox.delivered")
+  deadline.abort()
+  await new Promise(setImmediate)
+  const failed = await opencode.list()
+  assert.match(failed.problem ?? "", /timed out after 9 minutes/i)
+  assert.deepEqual(failed.tasks, saved.tasks)
+  assert.deepEqual(store.load(opencode.session.id)?.seen, [])
+  assert.equal(generate.mock.callCount(), 1)
+
+  generate.mock.mockImplementation(async () => { throw new Error("connection lost") })
+  await opencode.emit("session.inbox.delivered")
+  assert.equal(generate.mock.callCount(), 2)
+  assert.deepEqual(await opencode.list(), failed)
+  generate.mock.restore()
+  t.mock.timers.tick(2_000)
+  await new Promise(setImmediate)
+  assert.deepEqual(await opencode.list(), saved)
+  assert.deepEqual(store.load(opencode.session.id)?.seen, ["m1"])
+  assert.deepEqual(opencode.reminders, [])
+})
+
+test("deleting a session cancels its pending model call without a sidebar error", async t => {
+  const opencode = await loadPlugin("deleted-while-waiting")
+  const generate = t.mock.method(opencode.generate, "text", interruptedGeneration)
+  await opencode.emit("session.inbox.delivered")
+  await opencode.emit("session.deleted")
+  assert.equal(generate.mock.calls[0].arguments[1].signal.aborted, true)
   assert.ok(!("problem" in (await opencode.list())))
 })
 

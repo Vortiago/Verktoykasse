@@ -1,6 +1,6 @@
 // The loop every sidecar shares: when to look at a conversation, what is new in it, and when to
 // speak up. A job says what to do with the text. A host connects the loop to one tool.
-import { setTimeout } from "node:timers/promises";
+import timers from "node:timers/promises";
 import { parseJsonReply } from "./json-reply.js";
 import { splitUnread, takeBatch } from "./transcript.js";
 
@@ -28,7 +28,7 @@ import { splitUnread, takeBatch } from "./transcript.js";
  * What a tool provides.
  * @typedef {object} Host
  * @property {(sessionID: string) => Promise<Message[]>} readMessages
- * @property {(prompt: string, forgotten: AbortSignal) => Promise<string>} generate
+ * @property {(prompt: string, signal: AbortSignal) => Promise<string>} generate
  * @property {(sessionID: string) => SavedState | undefined} load
  * @property {(sessionID: string, state: SavedState) => void} save
  * @property {(sessionID: string, entry: Record<string, unknown>) => void} log
@@ -66,9 +66,10 @@ const RETRY_DELAYS_MS = [2_000, 10_000];
 /**
  * Every trigger resolves when the session has nothing left to look at. An aborted `signal` stops the
  * sidecar for good: it drops a look in progress, because another copy may own the session by then.
- * @param {{ job: Job<any>, host: Host, signal?: AbortSignal, retryDelaysMs?: readonly number[] }} parts
+ * @param {{ job: Job<any>, host: Host, signal?: AbortSignal, retryDelaysMs?: readonly number[],
+ *   timeout?: { ms: number, problem: string } }} parts
  */
-export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_MS }) {
+export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_MS, timeout }) {
   /** @type {Map<string, Run>} */
   const runs = new Map();
 
@@ -112,27 +113,36 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
     run.looking = null;
   }
 
-  /** Logs a `problem` only when every try failed. @param {string} sessionID @param {Run} run */
+  /** A new trigger gets a fresh deadline. Retries share the original deadline.
+   * @param {string} sessionID @param {Run} run */
   async function lookWithRetries(sessionID, run) {
+    run.isLookWanted = false;
+    const startedAt = Date.now();
+    const signals = [run.controller.signal];
+    if (signal) signals.push(signal);
+    if (timeout) signals.push(AbortSignal.timeout(timeout.ms));
+    const stop = AbortSignal.any(signals);
     for (let attempt = 0; isCurrentRun(sessionID, run); attempt++) {
-      // A retry serves any new trigger too. That trigger gets its own retry budget.
-      if (run.isLookWanted) attempt = 0;
-      run.isLookWanted = false;
-      const startedAt = Date.now();
+      const attemptedAt = Date.now();
       try {
-        return await lookOnce(sessionID, run);
+        stop.throwIfAborted();
+        return await lookOnce(sessionID, run, stop);
       } catch (error) {
         if (!isCurrentRun(sessionID, run)) return;
-        const ms = Date.now() - startedAt;
+        if (stop.aborted && timeout) {
+          return host.log(sessionID, { problem: timeout.problem, ms: Date.now() - startedAt });
+        }
+        const ms = Date.now() - attemptedAt;
         if (attempt === retryDelaysMs.length) return host.log(sessionID, { problem: errorText(error), ms });
         host.log(sessionID, { retry: errorText(error), ms });
-        await sleep(retryDelaysMs[attempt], signal);
+        await sleep(retryDelaysMs[attempt], stop);
+        if (run.isLookWanted) return;
       }
     }
   }
 
-  /** @param {string} sessionID @param {Run} run */
-  async function lookOnce(sessionID, run) {
+  /** @param {string} sessionID @param {Run} run @param {AbortSignal} stop */
+  async function lookOnce(sessionID, run, stop) {
     const turn = run.turn;
     const isTurnFinished = turn.isFinished;
     const state = host.load(sessionID) ?? { seen: [], data: job.emptyData() };
@@ -159,8 +169,9 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
 
     const look = { unread: batch, earlier, hasTurnEnded };
     const startedAt = Date.now();
-    const text = await host.generate(job.buildPrompt(state.data, look), run.controller.signal);
-    if (!isCurrentRun(sessionID, run)) return;
+    stop.throwIfAborted();
+    const text = await host.generate(job.buildPrompt(state.data, look), stop);
+    stop.throwIfAborted();
     const { data, report, reminder } = job.applyReply(state.data, parseJsonReply(text), look);
     host.save(sessionID, { seen: [...earlier, ...batch].map((message) => message.id), data });
     host.log(sessionID, { report, read: batch.length, hasTurnEnded, ms: Date.now() - startedAt });
@@ -241,7 +252,7 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
 const newTurn = () => ({ stepCount: 0, isFinished: false, hasRead: false, hasReminder: false, hasUsedTools: false });
 
 /** An abort ends the wait early. @param {number} ms @param {AbortSignal} [signal] */
-const sleep = (ms, signal) => setTimeout(ms, undefined, { signal }).catch(() => {});
+const sleep = (ms, signal) => timers.setTimeout(ms, undefined, { signal }).catch(() => {});
 
 /** @param {unknown} error */
 function errorText(error) {

@@ -8,15 +8,15 @@ import { createFileStore } from "../../core/file-store.js"
 import { readSettings, type Settings } from "../../core/settings.js"
 import { createSidecar, type Host } from "../../core/sidecar.js"
 import { tasklistJob } from "../../jobs/tasklist/index.js"
-import { formatTasks } from "../../jobs/tasklist/tasks.js"
+import { formatTaskContext } from "../../jobs/tasklist/prompt.js"
 import { toMessages } from "./messages.ts"
 import { TasklistSidecar } from "./rpc.ts"
 import { createSessionTree } from "./session-tree.ts"
 import { followTurns, TURN_EVENTS } from "./turns.ts"
 
 const STATE_DIRECTORY = join(homedir(), ".opencode", "tasklist-sidecar")
-// Long enough for a local model that first finishes a request of the main model.
-const GENERATE_TIMEOUT_MS = 180_000
+// A retry sends a queued request to the back. Give a slow model the full wait in one request.
+const LOOK_TIMEOUT_MINUTES = 9
 /** Sessions per request: subagents of one parent, or recent sessions of one directory. */
 const MAX_LISTED = 50
 const PRUNE_INTERVAL_MS = 60_000
@@ -67,11 +67,15 @@ export default Plugin.define({
       ...store,
       ...turns.host,
       readMessages: async (sessionID) => toMessages(await ctx.session.context({ sessionID })),
-      generate: (prompt) => generate(ctx, settings, prompt, controller.signal),
+      async generate(prompt, signal) {
+        const model = { ...settings.model, variant: settings.effort }
+        return (await ctx.experimental.generate.text({ model, prompt }, { signal })).text
+      },
       log(sessionID, entry) {
         store.log(sessionID, { ...settings, ...entry })
         if (typeof entry.problem === "string") problems.set(sessionID, entry.problem)
-        else problems.delete(sessionID)
+        else if ("report" in entry) problems.delete(sessionID)
+        else return
         void rpc.events.emit("updated", { sessionID })
       },
     }
@@ -79,7 +83,10 @@ export default Plugin.define({
     const compacted = new Set<string>()
     await injectAfterCompaction(ctx, compacted, tasksOf)
 
-    const sidecar = createSidecar({ job: tasklistJob, host, signal: controller.signal })
+    const sidecar = createSidecar({
+      job: tasklistJob, host, signal: controller.signal,
+      timeout: { ms: LOOK_TIMEOUT_MINUTES * 60_000, problem: `Update timed out after ${LOOK_TIMEOUT_MINUTES} minutes.` },
+    })
     const tree = createSessionTree({
       directory: join(STATE_DIRECTORY, "sessions"),
       location: ctx.location.directory,
@@ -113,26 +120,18 @@ function describe({ model, effort }: Settings) {
   return { model: `${model.providerID}/${model.id}`, ...(effort === undefined ? {} : { effort }) }
 }
 
-async function generate(ctx: Context, { model, effort }: Settings, prompt: string, stopped: AbortSignal): Promise<string> {
-  const result = await ctx.experimental.generate.text(
-    { model: { ...model, variant: effort }, prompt },
-    { signal: AbortSignal.any([stopped, AbortSignal.timeout(GENERATE_TIMEOUT_MS)]) },
-  )
-  return result.text
-}
-
 // A summary can lose the list, so the first model call after a compaction gets it once. It goes in as
 // the last message, because a system prompt that differs for one call breaks the prompt cache.
 async function injectAfterCompaction(
   ctx: Context,
   compacted: Set<string>,
-  tasksOf: (sessionID: string) => Parameters<typeof formatTasks>[0],
+  tasksOf: (sessionID: string) => Parameters<typeof formatTaskContext>[0],
 ) {
   await ctx.session.hook("context", (event) => {
     if (!compacted.delete(event.sessionID)) return
     const tasks = tasksOf(event.sessionID)
     if (tasks.length === 0) return
-    const text = `Current task list, a summary added automatically after a compaction, with no new instructions:\n${formatTasks(tasks)}`
+    const text = `Current task list, a summary added automatically after a compaction, with no new instructions:\n${formatTaskContext(tasks)}`
     event.messages.push({ role: "user", content: [{ type: "text", text }] })
   })
 }

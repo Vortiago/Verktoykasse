@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { test } from "node:test";
 import * as core from "./sidecar.js";
 
@@ -561,6 +562,46 @@ test("a stopped sidecar does not wait for the next try", async () => {
   await new Promise(setImmediate);
   controller.abort();
   await look;
+});
+
+test("a transport retry has only the time left from the first attempt", async (t) => {
+  const deadline = new AbortController();
+  const timer = t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  const { host, records } = flakyHost(1);
+  const timeout = { ms: 540_000, problem: "Update timed out after 9 minutes." };
+  const sidecar = createSidecar({ job: echoJob(), host, timeout, retryDelaysMs: [0, 0] });
+  records.messages = [message("1", "user", "one")];
+  const retry = Promise.withResolvers();
+  const generate = t.mock.method(host, "generate");
+  generate.mock.mockImplementationOnce(async (_prompt, signal) => {
+    retry.resolve(undefined);
+    await once(signal, "abort");
+    throw new Error("interrupted");
+  }, 1);
+  const look = sidecar.promptDelivered(SESSION);
+  await retry.promise;
+  assert.equal(generate.mock.callCount(), 2);
+  deadline.abort();
+  await look;
+  assert.equal(timer.mock.callCount(), 1);
+  assert.equal(records.logs[1].problem, timeout.problem);
+  assert.equal(records.states.size, 0);
+});
+
+test("forgetting a session ends its retry delay immediately", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { host, records } = flakyHost(1);
+  const sidecar = createSidecar({ job: echoJob(), host, retryDelaysMs: [10_000] });
+  records.messages = [message("1", "user", "one")];
+  let finished = false;
+  const look = sidecar.promptDelivered(SESSION).then(() => { finished = true; });
+  await new Promise(setImmediate);
+  sidecar.forget(SESSION);
+  await new Promise(setImmediate);
+  assert.equal(finished, true);
+  await look;
+  assert.equal(records.logs.length, 1);
+  assert.equal(records.states.size, 0);
 });
 
 test("a reminder that could not be sent is tried again", async () => {

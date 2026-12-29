@@ -44,6 +44,13 @@ test("the prompt tells the model to reopen work that turns out to be incomplete"
   assert.match(tasklistJob.buildPrompt(data, look), /reopen a completed task/i);
 });
 
+test("the prompt keeps completed tasks and limits drops to open work", () => {
+  const prompt = tasklistJob.buildPrompt(open, look);
+  assert.match(prompt, /drop only an open task/i);
+  assert.match(prompt, /keep completed tasks/i);
+  assert.match(prompt, /repeat finished work/i);
+});
+
 test("only actionable tasks can prompt a reminder, even when the model selects every task", () => {
   const data = dataAfter({ changes: [add, { ...add, subject: "Check CI" }, { ...add, subject: "Write the guide" }], waiting: "nobody" });
   const update = { ...look, unread: [{ ...messages[0], role: /** @type {const} */ ("assistant"), text: "Access was denied. CI is running." }] };
