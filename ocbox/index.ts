@@ -14,9 +14,9 @@ export default Plugin.define({
       editor.add({
         id: Skill.ID.make("ocfleet"),
         name: Skill.Name.make("ocfleet"),
-        description: "Start, monitor or message sandboxed OpenCode threads in Podman. Use for ocfleet or ocbox workers and their replies.",
+        description: "Use first when asked to use threads, coordinate work with ocfleet or manage ocbox workers. Delegate the whole task to Podman before exploring code.",
         path: Skill.Info.fields.path.make(path),
-        content: `From the target Git project, run \`bash '${launcher}'\` with these arguments:\n\n${instructions}`,
+        content: `${instructions}\nRun the commands above from the target Git project with \`bash '${launcher}'\`.`,
       })
     })
   },

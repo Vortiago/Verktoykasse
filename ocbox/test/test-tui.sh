@@ -38,9 +38,11 @@ body=$(jq -cn --arg directory "$tmp" '{title:"Sidebar test",location:{$directory
 session=$(isolated opencode api --standalone post /api/session --data "$body" | jq -er .data.id)
 # Activation waits for plugin setup. A cold skill listing can still be empty.
 isolated opencode api --standalone post "/api/experimental/session/$session/skill" --data '{"id":"ocfleet","resume":false}'
-isolated opencode api --standalone get "/api/session/$session/message" | jq -e --arg launcher "$plugin/ocbox.sh" '
+isolated opencode api --standalone get "/api/session/$session/message" | jq -e \
+  --arg launcher "$plugin/ocbox.sh" --rawfile instructions "$plugin/skills/ocfleet/SKILL.md" '
   .data | length == 1 and (.[0] | .type == "skill" and .skill == "ocfleet"
-    and (.text | contains("bash \($launcher | @sh)") and contains("monitor \"$OPENCODE_SESSION_ID\"")
+    and (.text | contains($instructions | rtrimstr("\n")) and ((index("coordinator") // length) < index("spawn "))
+      and contains("bash \($launcher | @sh)") and contains("monitor \"$OPENCODE_SESSION_ID\"")
       and contains("spawn ") and contains("send ") and contains("result ") and contains("messages ")))' >/dev/null
 [[ ! -e .config/opencode/skills/ocfleet ]]
 echo 'ok: the plugin supplies the ocfleet skill and the local launcher without a separate install'
