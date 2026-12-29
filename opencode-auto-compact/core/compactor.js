@@ -1,6 +1,6 @@
 // Follows the sessions of one server, and compacts one when its turn ends too large, or when it
 // sits idle until just before its prompt cache expires.
-import { cacheLifetime, IDLE_SHARE, turnEndLimit } from "./limits.js";
+import { cacheLifetime, IDLE_SHARE, idleMinimum, turnEndLimit } from "./limits.js";
 
 /** @typedef {import("./settings.js").ModelRef} ModelRef */
 /** @typedef {import("./settings.js").Settings} Settings */
@@ -24,6 +24,7 @@ import { cacheLifetime, IDLE_SHARE, turnEndLimit } from "./limits.js";
  * @property {number} size tokens in the context, as the latest response measured it
  * @property {boolean} hasResponse whether the running or latest turn got a response. OpenCode runs a
  *   compaction of an idle session as a turn too, and that one has none.
+ * @property {boolean} [fromPreviousAccount] A reply can arrive after the account that sent the request changed.
  * @property {number} turn counts the turns, so a check of an earlier turn can tell that it is stale
  * @property {"turn-end" | "idle"} [requested] the compaction this plugin asked for and that has not ended
  * @property {boolean} [compacted] true until the first response after a compaction is logged
@@ -45,6 +46,9 @@ export function createCompactor({ host, settingsFor, changed }) {
    * @type {Map<string, { messageID: string, size: number }>}
    */
   const orphaned = new Map();
+  // Recovered requests predate this plugin instance, so any later switch invalidates their cache.
+  /** @type {Set<string>} */
+  const switched = new Set();
 
   /** @param {string} sessionID */
   function cancelIdle(sessionID) {
@@ -79,14 +83,21 @@ export function createCompactor({ host, settingsFor, changed }) {
    */
   async function compactIdle(sessionID, session, lifetime) {
     const ownTimer = session.idleTimer;
-    const { followed, model, busy } = await host.readSession(sessionID);
+    const { idle } = settingsFor(session.model);
+    const [{ followed, model, busy }, info] = await Promise.all([
+      host.readSession(sessionID),
+      idle && idle.share ? host.readModel(session.model).catch(error => {
+        host.log({ event: "error", sessionID, during: "idle model lookup", error: String(error) });
+      }) : undefined,
+    ]);
     // The next request goes to another model, which has no cache of this session to save.
     const sameModel = model?.providerID === session.model.providerID && model.id === session.model.id;
     // A new turn cancelled this timer during the read, and may have started its own.
     if (!ownTimer || session.idleTimer !== ownTimer) return;
     session.idleAt = undefined;
     changed?.(sessionID);
-    if (!followed || !sameModel || busy) return;
+    if (!followed || !sameModel || busy || !idle) return;
+    if (idle.share && (!info || session.size < idleMinimum(info.window, idle))) return;
     // The machine may have slept. Without a cache, the compaction costs what it should save.
     if (Date.now() >= session.sentAt + lifetime) return;
     await compact(sessionID, session, "idle");
@@ -107,13 +118,26 @@ export function createCompactor({ host, settingsFor, changed }) {
   }
 
   return {
+    /** The previous account's cache cannot be assumed warm on the new account. @param {string} providerID */
+    accountChanged(providerID) {
+      switched.add(providerID);
+      for (const [id, session] of sessions) {
+        if (session.model.providerID !== providerID) continue;
+        session.turn++;
+        session.hasResponse = false;
+        session.fromPreviousAccount = true;
+        cancelIdle(id);
+        changed?.(id);
+      }
+    },
+
     /**
      * Restore only an idle deadline. A reload must never replay a turn-end request.
      * @param {string} sessionID
      * @param {{ model: ModelRef, sentAt: number, size: number, lifetime: number }} snapshot
      */
     restoreIdle(sessionID, { model, sentAt, size, lifetime }) {
-      if (sessions.has(sessionID) || awaitingResponse.has(sessionID)) return;
+      if (switched.has(model.providerID) || sessions.has(sessionID) || awaitingResponse.has(sessionID)) return;
       const session = { model, sentAt, size, hasResponse: false, turn: 0 };
       sessions.set(sessionID, session);
       scheduleIdle(sessionID, session, lifetime);
@@ -160,7 +184,7 @@ export function createCompactor({ host, settingsFor, changed }) {
       orphaned.delete(sessionID);
       cancelIdle(sessionID);
       const session = sessions.get(sessionID);
-      if (session) Object.assign(session, { model, sentAt });
+      if (session) Object.assign(session, { model, sentAt, fromPreviousAccount: false });
       else sessions.set(sessionID, { model, sentAt, size: 0, hasResponse: false, turn: 0, compacted: awaitingResponse.delete(sessionID) });
     },
 
@@ -177,7 +201,7 @@ export function createCompactor({ host, settingsFor, changed }) {
         return;
       }
       session.size = size;
-      session.hasResponse = true;
+      session.hasResponse = !session.fromPreviousAccount;
       if (!session.compacted) return;
       session.compacted = false;
       if ((await host.readSession(sessionID)).followed) host.log({ event: "resumed", sessionID, size: session.size });
@@ -190,19 +214,19 @@ export function createCompactor({ host, settingsFor, changed }) {
         const request = await host.readRequest?.(sessionID, reply.messageID);
         if (orphaned.get(sessionID) !== reply) return;
         orphaned.delete(sessionID);
-        if (!request) return;
+        if (!request || switched.has(request.model.providerID)) return;
         sessions.set(sessionID, { ...request, size: reply.size, hasResponse: true, turn: 0 });
         if (awaitingResponse.delete(sessionID)) host.log({ event: "resumed", sessionID, size: reply.size });
       }
       const session = sessions.get(sessionID);
       if (!session?.hasResponse) return;
       const { size, turn } = session;
-      const settings = settingsFor(session.model);
       const model = await host.readModel(session.model);
-      if (!model) return;
+      if (!model || session.turn !== turn) return;
+      const settings = settingsFor(session.model);
       const isTooLarge = size >= turnEndLimit(model.window, settings);
       const lifetime = cacheLifetime(session.model.providerID, model.ttl);
-      const canIdle = settings.idle !== false && size >= settings.idle.min && lifetime !== undefined;
+      const canIdle = settings.idle && lifetime !== undefined && size >= idleMinimum(model.window, settings.idle);
       if (!isTooLarge && !canIdle) return;
 
       if (!(await host.readSession(sessionID)).followed) return;
@@ -266,6 +290,7 @@ export function createCompactor({ host, settingsFor, changed }) {
       sessions.clear();
       awaitingResponse.clear();
       orphaned.clear();
+      switched.clear();
     },
   };
 }

@@ -1,4 +1,4 @@
-// Only the server knows whether an idle timer is actually armed.
+// The server owns the idle timer and resolves model limits for the active account.
 import { Rpc } from "@opencode/plugin/rpc"
 import type { Status } from "./core/sidebar.js"
 
@@ -18,6 +18,13 @@ const session = {
   additionalProperties: false,
 } as const
 
+const limits = {
+  window: { type: "number" },
+  limit: { type: "number" },
+  lifetime: { type: "number" },
+  min: { type: "number" },
+} as const
+
 export const Compaction = Rpc.define({
   id: "auto-compact",
   methods: {
@@ -26,15 +33,31 @@ export const Compaction = Rpc.define({
       output: {
         type: "object",
         properties: {
-          window: { type: "number" },
+          ...limits,
           size: { type: "number" },
-          limit: { type: "number" },
-          lifetime: { type: "number" },
-          min: { type: "number" },
           idleAt: { type: "number" },
           compacting: { type: "boolean" },
         },
         additionalProperties: false,
+      },
+    },
+    models: {
+      input: session,
+      output: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            ...limits,
+            providerID: { type: "string" },
+            id: { type: "string" },
+            name: { type: "string" },
+            account: { type: "string" },
+            waitForSubagents: { type: "boolean" },
+          },
+          required: ["providerID", "id", "limit", "waitForSubagents"],
+          additionalProperties: false,
+        },
       },
     },
   },

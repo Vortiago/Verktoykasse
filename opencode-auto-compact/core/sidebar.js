@@ -1,9 +1,11 @@
-// Format the latest measured context and the server's idle deadline for the terminal.
+// Format the current session and the compaction limits for each model in the terminal.
 import { IDLE_SHARE } from "./limits.js";
 
 /** @typedef {{ label: string, value: string, progress?: number }} Row */
 /** @typedef {{ auto?: boolean, buffer?: number | string }} Native */
 /** @typedef {{ window?: number, limit?: number, size?: number, min?: number, lifetime?: number, idleAt?: number, compacting?: boolean }} Status */
+/** @typedef {import("./settings.js").ModelRef} ModelRef */
+/** @typedef {ModelRef & { name?: string, account?: string, window?: number, limit: number, min?: number, lifetime?: number, waitForSubagents: boolean }} ModelLimits */
 
 /** OpenCode's calculateCeiling reserves at least 16k when the window can hold twice that.
  * @param {number} window
@@ -44,6 +46,84 @@ function duration(ms) {
   if (seconds % 60 === 0) return `${seconds / 60}m`;
   if (seconds < 60) return `${seconds}s`;
   return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
+}
+
+/** The dialog must distinguish limits less than 1k apart. @param {number | undefined} count */
+function exactTokens(count) {
+  return count && count >= 1000 && count % 1000 ? `${count / 1000}k` : tokens(count);
+}
+
+/** @type {Record<string, (model: ModelLimits, native: Native) => string>} */
+const MODEL_FIELDS = {
+  Input: ({ window }) => exactTokens(window),
+  Automatic: ({ limit }) => exactTokens(limit),
+  "Safety net": ({ window }, native) => native.auto === false ? "Off" : exactTokens(midTurn(window ?? 0, native)),
+  "Idle min": ({ min }) => min === undefined ? "Off" : exactTokens(min),
+  Check: ({ min, lifetime }) => min === undefined ? "Off" : lifetime ? duration(lifetime * IDLE_SHARE) : "—",
+  "Cache TTL": ({ lifetime }) => lifetime ? duration(lifetime) : "Unknown",
+};
+
+/** @param {ModelLimits} model */
+function displayKey(model) {
+  return `${model.providerID}/${model.name || model.id}`;
+}
+
+/**
+ * Keep variants together only when every limit and the subagent rule agree.
+ * @param {ModelLimits[]} models
+ * @param {ModelRef | undefined} selected
+ * @param {Native} native
+ */
+export function modelGroups(models, selected, native) {
+  /** @param {ModelRef} model */
+  function order(model) {
+    if (model.providerID !== selected?.providerID) return 2;
+    return model.id === selected.id ? 0 : 1;
+  }
+  const sorted = models.toSorted((a, b) => order(a) - order(b) || a.providerID.localeCompare(b.providerID));
+  const byName = Map.groupBy(models, displayKey);
+  const groups = Map.groupBy(sorted, model => JSON.stringify([
+    model.providerID, model.account, model.window, model.limit, model.min, model.lifetime, model.waitForSubagents,
+  ]));
+  return Array.from(groups.values(), group => {
+    const first = group[0];
+    const names = group.map(model => {
+      if (!model.name || model.name === model.id) return model.id;
+      return byName.get(displayKey(model))?.length === 1 ? model.name : `${model.name} (${model.id})`;
+    });
+    return {
+      provider: first.account ? `${first.providerID} · ${first.account}` : first.providerID,
+      current: order(first) === 0 ? names.shift() : undefined,
+      names,
+      waitForSubagents: first.waitForSubagents,
+      values: Object.values(MODEL_FIELDS).map(format => format(first, native)),
+    };
+  });
+}
+
+/**
+ * @param {ReturnType<typeof modelGroups>} groups
+ * @param {number} width
+ */
+export function modelColumns(groups, width) {
+  const headings = Object.keys(MODEL_FIELDS);
+  const widths = headings.map((heading, i) =>
+    groups.reduce((size, group) => Math.max(size, group.values[i].length), heading.length));
+  /** @param {string[]} values */
+  function columns(values) {
+    return values.map((value, i) => ` ${value.padStart(widths[i])}`).join("");
+  }
+  const labels = columns(headings);
+  const providerWidth = width - labels.length;
+  const minimumProviderWidth = 24; // Enough for “anthropic · Subscription”.
+  if (providerWidth >= minimumProviderWidth) {
+    return { providerWidth, header: "Provider".padEnd(providerWidth) + labels, format: columns };
+  }
+  /** @param {string[]} values */
+  function stacked(values) {
+    return values.map((value, i) => `${headings[i]} ${value}`).join(" · ");
+  }
+  return { providerWidth: 0, header: "", format: stacked };
 }
 
 /**

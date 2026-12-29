@@ -8,8 +8,9 @@ import type { Context } from "@opencode/plugin/promise/plugin"
 import { createCompactor, type Host } from "./core/compactor.js"
 import { createLog } from "./core/log.js"
 import { replacePrompt } from "./core/prompt.js"
-import { cacheLifetime, turnEndLimit } from "./core/limits.js"
-import { readLog, readSettings, readSidebar } from "./core/settings.js"
+import { cacheLifetime, effectiveWindow, idleMinimum, turnEndLimit, type Window } from "./core/limits.js"
+import { readLog, readSidebar, type Settings } from "./core/settings.js"
+import { createWindows } from "./windows.ts"
 import { Compaction } from "./rpc.ts"
 import { recoverTimers } from "./recovery.ts"
 
@@ -29,6 +30,17 @@ type Log = Host["log"]
 type Compactor = ReturnType<typeof createCompactor>
 type SessionEvent = ReturnType<typeof subscribe> extends AsyncIterable<infer Event> ? Event : never
 
+function limits(providerID: string, settings: Settings, input: Window, ttl?: string) {
+  const window = effectiveWindow(input)
+  const lifetime = cacheLifetime(providerID, ttl)
+  return {
+    ...(Number.isFinite(window) ? { window } : {}),
+    limit: Math.ceil(turnEndLimit(input, settings)),
+    ...(settings.idle ? { min: idleMinimum(input, settings.idle) } : {}),
+    ...(lifetime ? { lifetime } : {}),
+  }
+}
+
 export default Plugin.define({
   id: "auto-compact",
   async setup(ctx) {
@@ -36,8 +48,9 @@ export default Plugin.define({
       file: join(homedir(), ".opencode", "auto-compact", "log.jsonl"),
       everything: readLog(ctx.options),
     })
-    const host = createHost(ctx, log)
-    const settingsFor = readSettings(ctx.options)
+    const windows = createWindows(ctx, log)
+    const host = createHost(ctx, log, windows)
+    const { settingsFor } = windows
     const changed = readSidebar(ctx.options) ? notify : undefined
     const compactor = createCompactor({ host, settingsFor, changed })
     const rpc = await ctx.rpc.register(Compaction, {
@@ -48,17 +61,28 @@ export default Plugin.define({
         if (!followed || !model) return {}
         const info = await host.readModel(model)
         if (!info) return {}
-        const settings = settingsFor(model)
-        const { context, input: maxInput } = info.window
-        const window = Math.min(context || Infinity, maxInput || Infinity)
-        const lifetime = cacheLifetime(model.providerID, info.ttl)
         return {
           ...compactor.status(sessionID, model),
-          ...(Number.isFinite(window) ? { window } : {}),
-          limit: Math.ceil(turnEndLimit(info.window, settings)),
-          ...(settings.idle ? { min: settings.idle.min } : {}),
-          ...(lifetime ? { lifetime } : {}),
+          ...limits(model.providerID, settingsFor(model), info.window, info.ttl),
         }
+      },
+      models: async (input) => {
+        if (!changed) return []
+        const { sessionID } = input as { sessionID: string }
+        if (!(await host.readSession(sessionID)).followed) return []
+        const { data } = await ctx.model.list()
+        return data.filter(model => model.enabled !== false && (!model.type || model.type === "chat"))
+          .map(({ providerID, id, name, limit, settings }) => {
+            const options = settingsFor({ providerID, id })
+            const account = windows.accountFor(providerID)
+            return {
+              providerID, id,
+              ...(name ? { name } : {}),
+              ...(account ? { account } : {}),
+              waitForSubagents: options.waitForSubagents,
+              ...limits(providerID, options, limit, settings?.cache?.ttl),
+            }
+          })
       },
     })
     function notify(sessionID: string) {
@@ -71,10 +95,16 @@ export default Plugin.define({
     const controller = new AbortController()
     const touched = new Set<string>()
     let recovering = true
+    try {
+      await windows.start(controller.signal, compactor.accountChanged)
+    } catch (error) {
+      controller.abort()
+      throw error
+    }
     void followSessions(ctx, compactor, log, controller.signal, changed, id => {
       if (recovering) touched.add(id)
     })
-    void recoverTimers({ ctx, host, compactor, settingsFor, signal: controller.signal, touched }).catch(error => {
+    void recoverTimers({ ctx, host, compactor, windows, signal: controller.signal, touched }).catch(error => {
       if (!controller.signal.aborted) log({ event: "error", during: "idle recovery", error: String(error) })
     }).finally(() => {
       recovering = false
@@ -87,7 +117,7 @@ export default Plugin.define({
   },
 })
 
-function createHost(ctx: Context, log: Log): Host {
+function createHost(ctx: Context, log: Log, windows: ReturnType<typeof createWindows>): Host {
   return {
     async readSession(sessionID) {
       try {
@@ -110,6 +140,7 @@ function createHost(ctx: Context, log: Log): Host {
       const messages = await ctx.session.context({ sessionID })
       const last = messages.findLast(message => message.type === "assistant" || message.type === "compaction")
       if (last?.type !== "assistant" || last.id !== messageID || last.error) return
+      if (!windows.matchesAccount(last.model.providerID, last.credentialID)) return
       return { model: last.model, sentAt: last.time.created }
     },
     async hasRunningSubagent(sessionID) {
