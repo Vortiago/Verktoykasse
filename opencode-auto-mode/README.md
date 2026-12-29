@@ -73,8 +73,9 @@ Without a verdict, it asks you straight away. Unattended mode denies instead.
 
 ## Good to know
 
-- A full review allows three requests. One request can read up to three named
-  files. The plugin checks each path and filters known secrets.
+- A full review allows five requests. Each can read up to five named files,
+  list a folder or check the session history. Five file requests can cover
+  25 files. The plugin checks each path and filters known secrets.
   The reviewer has no shell, network or write access.
 - On Linux, the reviewer can request the exact script in a command such as
   `python3 /tmp/opencode/check.py` or `node /tmp/opencode/check.mjs`.

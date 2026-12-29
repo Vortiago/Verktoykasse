@@ -51,9 +51,9 @@ export interface Finding {
 
 export type Inspect = (request: EvidenceRequest) => Promise<Finding["result"]>
 
-export const MAX_REQUESTS = 3
+export const MAX_REQUESTS = 5
 // Related files share a round trip. Each still needs its own permission check.
-export const MAX_FILES_PER_REQUEST = 3
+export const MAX_FILES_PER_REQUEST = 5
 export const MAX_ARGUMENT_CHARS = 512
 export const MAX_ACTION_CHARS = 20_000
 

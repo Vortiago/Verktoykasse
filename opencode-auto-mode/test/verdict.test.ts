@@ -54,10 +54,15 @@ test("an evidence request has one bounded, non-blank argument", () => {
   }
 })
 
-test("only read_file accepts a batch of up to three distinct, bounded paths", () => {
-  const request = { tool: "read_file", paths: ["src/one.ts", "src/two.ts", "src/three.ts"] }
-  assert.deepEqual(parseReply(JSON.stringify(request)), request)
-  for (const paths of [[], ["a", "b", "c", "d"], ["a", "a"], ["a", " "], ["a", "x".repeat(513)], [1], [["a"]], "a"]) {
+test("only read_file accepts a batch of up to five distinct, bounded paths", () => {
+  const request = { tool: "read_file", paths: ["a", "b", "c", "d", "e"] }
+  for (let count = 1; count <= 5; count++) {
+    const batch = { ...request, paths: request.paths.slice(0, count) }
+    assert.deepEqual(parseReply(JSON.stringify(batch)), batch)
+  }
+  for (const paths of [
+    [], [...request.paths, "f"], ["a", "b", "c", "d", "a"], ["a", " "], ["a", "x".repeat(513)], [1], [["a"]], "a",
+  ]) {
     assert.equal(parseReply(JSON.stringify({ ...request, paths })), undefined)
   }
   for (const extra of [{ tool: "list_files" }, { tool: "get_evidence" }, { path: "other" }, verdict()]) {

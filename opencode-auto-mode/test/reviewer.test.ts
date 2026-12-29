@@ -180,7 +180,8 @@ test("a clipped local script alone does not raise risk or force an inspection", 
 test("the reviewer stops offering a temporary script after the last lookup", () => {
   const script = { ...evidence, temporaryScript: "/tmp/opencode/check.py" }
   const found = { request: { tool: "get_evidence", query: "check" } as const, result: "checked" }
-  const answer = buildPrompt(script, [[found], [found], [found]]).split("</evidence>")[1]
+  const lookups = Array.from({ length: 5 }, () => [found])
+  const answer = buildPrompt(script, lookups).split("</evidence>")[1]
   assert.match(answer, /Requests left: 0/)
   assert.doesNotMatch(answer, /temporaryScript/)
 })

@@ -30,8 +30,12 @@ behaviour changes or the user asks. Record the answer here for the next change.
   could decide. [Test the byte limit and private text near the end](test/inspect.test.ts).
 - Let the reviewer choose which files to read. A command can run below
   [the npm project root](https://docs.npmjs.com/cli/v11/commands/npm-prefix/).
-  A required manifest path can be wrong. Use the same bounded file requests
-  for all tools. Check each path separately.
+  A required manifest path can be wrong. Check each path separately.
+- [Issue #120](https://github.com/Vortiago/Verktoykasse/issues/120) calls for
+  limits on evidence, time and requests. The plugin [sets the limits](evidence.ts).
+  Five requests leave room for follow-up checks after a search or folder listing.
+  Reading up to five files together saves model round trips. The main reviewer
+  and fallback [share the same five requests](test/dual-review.test.ts).
 - The [quick pass](https://github.com/Vortiago/Verktoykasse/pull/129)
   uses the same model, policy and initial evidence. It has no tools.
   It can approve a clear, low-risk call, including a routine install.

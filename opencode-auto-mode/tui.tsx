@@ -100,7 +100,7 @@ function Details(props: { context: Context; status: Status; sessionID?: string }
                   <text fg={text().base}><strong>{"Reviewer   "}</strong>{plain(model())}</text>
                   <text fg={text().base}><strong>{"Fallback   "}</strong>{props.status.fallbackModel && props.status.fallbackModel !== model() ? `${plain(props.status.fallbackModel)} · on refusal` : "Off"}</text>
                   <text fg={text().muted}>{props.status.quickPass ? "The quick pass uses no tools. Unclear calls get a full review." : "Every reviewed call gets a full review."}</text>
-                  <text fg={text().muted}>Full review: {MAX_REQUESTS} read-only requests, up to {MAX_FILES_PER_REQUEST} files each.</text>
+                  <text fg={text().muted}>Full review: up to {MAX_REQUESTS} read-only requests. Each can read up to {MAX_FILES_PER_REQUEST} files.</text>
                   <text fg={text().muted}>
                     {props.status.mode === "log" ? "Log only. OpenCode keeps its own decisions." :
                       props.status.attended ? "Without a verdict, auto mode asks you." : "Unattended. Without a verdict, auto mode denies the call."}

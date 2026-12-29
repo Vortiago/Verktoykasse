@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
 import { setImmediate } from "node:timers/promises"
-import type { Evidence, Message } from "../evidence.ts"
+import type { Evidence, Finding, Message } from "../evidence.ts"
 import type { Command, Host, PermissionEvent, SessionEvent, ToolEvent } from "../host.ts"
 import type { Status } from "../rpc.ts"
 import type { Rule } from "../rules.ts"
@@ -128,7 +128,7 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
   }
 }
 
-function evidenceIn(prompt: string | undefined): Evidence {
+function evidenceIn(prompt: string | undefined): Evidence & { findings?: Finding[] } {
   const json = /<evidence>\n([\s\S]*)\n<\/evidence>/.exec(prompt ?? "")?.[1]
   return JSON.parse(json ?? "{}")
 }
@@ -1104,12 +1104,29 @@ test("a listing, a parent manifest and three scripts fit in three requests from 
   assert.match(prompts[0], /yes or no/)
   assert.doesNotMatch(prompts[0], /read_file|list_files|get_evidence/)
   assert.doesNotMatch(prompts[1], /package\.json|one\.js|firstCheck/)
-  assert.match(prompts[1], /Requests left: 3/)
+  assert.match(prompts[1], /Requests left: 5/)
   assert.match(prompts[2], /package\.json/)
   assert.match(prompts[3], /postinstall/)
   assert.doesNotMatch(prompts[3], /firstCheck|secondCheck|lastCheck/)
   assert.match(prompts[4], /firstCheck.*secondCheck.*lastCheck/)
-  assert.match(prompts[4], /Requests left: 0/)
+  assert.match(prompts[4], /Requests left: 2/)
+})
+
+test("a full review can read five batches of five files before giving a verdict", async () => {
+  const batches = Array.from({ length: 5 }, (_, batch) =>
+    Array.from({ length: 5 }, (_, file) => `checks/${batch}-${file}.js`))
+  const expected = batches.flat().map((path) => ({ request: { tool: "read_file", path }, result: `check("${path}")` }))
+  mkdirSync(join(home, "checks"))
+  for (const { request, result } of expected) writeFileSync(join(home, request.path), result)
+  const { evaluate, prompts, status } = await load({ answer: [...batches.map(readFilesRequest), verdict("allow")] })
+  assert.equal((await evaluate({ resources: ["node checks/0-0.js"] })).effect, "allow")
+  assert.equal(prompts.length, 6)
+  assert.match(prompts[4], /Requests left: 1/)
+  assert.match(prompts[5], /Requests left: 0/)
+  assert.deepEqual(evidenceIn(prompts[5]).findings, expected)
+  const { reviews } = await status("s")
+  assert.ok(reviews)
+  assert.match(reviews[0].detail, /25 files requested/)
 })
 
 test("a restricted path stops the whole request without sending partial results", async () => {
@@ -1117,8 +1134,9 @@ test("a restricted path stops the whole request without sending partial results"
   const path = "blocked-install/package.json"
   mkdirSync(join(home, "blocked-install"))
   writeFileSync(join(home, path), '{"name":"private-package-name"}')
-  writeFileSync(join(home, "blocked-install/check.js"), "neverShared()")
-  for (const request of [readFileRequest(path), readFilesRequest(["blocked-install/check.js", path])]) {
+  const allowed = ["one", "two", "three", "four"].map((name) => `blocked-install/${name}.js`)
+  for (const file of allowed) writeFileSync(join(home, file), "neverShared()")
+  for (const request of [readFileRequest(path), readFilesRequest([...allowed, path])]) {
     const { evaluate, prompts } = await load({
       options: { mode: "enforce", attended: false }, answer: [request, verdict("allow")],
       rules: [ALLOW_ALL, { action: "read", resource: path, effect: "deny" }],
