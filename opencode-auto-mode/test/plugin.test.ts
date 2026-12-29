@@ -291,6 +291,8 @@ test("the status line gets the mode, also when the options are wrong", async () 
   }
   assert.deepEqual((await load({ options: {} })).statuses, [{ mode: "log", ...defaults }])
   assert.deepEqual((await load({})).statuses, [{ mode: "enforce", ...defaults }])
+  const options = { ...defaults, mode: "enforce", model: "test/main#medium", quickPass: true, quickVariant: "low" }
+  assert.deepEqual(await (await load({ options })).status(), options)
   assert.deepEqual((await load({ options: { mode: "x" } })).statuses, [{ mode: "misconfigured" }])
 })
 
@@ -396,15 +398,18 @@ test("the local log identifies a failed follow-up read without disclosing the ba
     ],
   })
   const event = await evaluate({ resources: [command] })
-  assert.equal(event.effect, "ask")
-  assert.equal(prompts.length, 5)
+  assert.equal(event.effect, "allow")
+  assert.equal(prompts.length, 6)
+  assert.deepEqual(evidenceIn(prompts[5]).findings?.slice(-2), [
+    { request: { tool: "read_file", path }, result: "localFixtureOnly()" },
+    { request: { tool: "read_file", path: "missing-helper.js" }, result: null },
+  ])
   const entry = await loggedReview(t, command)
   assert.deepEqual(entry.fileRequests.slice(0, 2), [
     { step: 3, path: ".", status: "ok" },
     { step: 4, path, status: "ok" },
   ])
-  assert.equal(entry.fileRequests[2].step, 5)
-  assert.equal(entry.fileRequests[2].path, path)
+  assert.deepEqual(entry.fileRequests[2], { step: 5, path, status: "ok" })
   assert.deepEqual(entry.fileRequests[3], { step: 5, path: "missing-helper.js", status: "failed", reason: "missing" })
   assert.doesNotMatch(JSON.stringify(entry), /private-search-term|localFixtureOnly|ENOENT/)
   assert.doesNotMatch(JSON.stringify(await status("s")) + event.message, /inspect-follow-up|missing-helper|localFixtureOnly/)
@@ -420,11 +425,14 @@ test("a temporary script privacy match logs its location only in the local log",
   })
   await before(toolEvent("shell", { command }))
   const event = await evaluate({ resources: [command], source: source("c1") })
-  assert.equal(event.effect, "ask")
-  assert.equal(prompts.length, 1)
+  assert.equal(event.effect, "allow")
+  assert.equal(prompts.length, 2)
+  assert.equal(evidenceIn(prompts[1]).findings?.[0].result, null)
   const entry = await loggedReview(t, command)
   assert.deepEqual(entry.fileRequests, [{ step: 1, path, status: "failed", reason: "private-text", line: 3 }])
-  assert.doesNotMatch(JSON.stringify(entry) + prompts[0], /API_TOKEN|privateFixtureValue/)
+  assert.doesNotMatch(JSON.stringify(entry) + prompts.join(""), /API_TOKEN|privateFixtureValue/)
+  assert.doesNotMatch(prompts[1], /private-text|"line":3/)
+  assert.match((await status("s")).reviews?.[0].detail ?? "", /1 unavailable/)
   assert.doesNotMatch(JSON.stringify(await status("s")) + event.message, /privacy\.py|private-text|privateFixtureValue/)
 })
 
@@ -439,7 +447,7 @@ test("the log redacts sensitive and unrelated paths requested by the reviewer", 
     const { evaluate } = await load({
       options: { mode: "enforce", attended: false }, answer: [readFileRequest(path), verdict("allow")],
     })
-    assert.equal((await evaluate({ resources: [command] })).effect, "deny")
+    assert.equal((await evaluate({ resources: [command] })).effect, "allow")
     const entry = await loggedReview(t, command)
     assert.deepEqual(entry.fileRequests, [{ step: 1, path: "[redacted]", status: "failed", reason }])
     assert.ok(!JSON.stringify(entry).includes(path))
@@ -488,6 +496,38 @@ test("only the current shell command can identify a temporary script", linux, as
   }
 })
 
+test("reporting a script's exit status keeps its exact path available and the whole command under review", linux, async (t) => {
+  const path = join(temporaryFolder(t), "run.py")
+  writeFileSync(path, "print('local check')")
+  for (const separator of ["\n", "; "]) {
+    const script = `python3 ${path} --check`
+    const status = "echo EXIT=$?"
+    const command = `${script}${separator}${status}`
+    const { before, evaluate, prompts } = await load({
+      options: { mode: "enforce", quickPass: true }, answer: [readFileRequest(path), verdict("allow")],
+    })
+    await before(toolEvent("shell", { command }))
+    const event = await evaluate({ resources: [script, status], source: source("c1") })
+    const first = evidenceIn(prompts[0])
+    assert.equal(first.temporaryScript, path)
+    assert.deepEqual(first.action.resources, [script, status])
+    assert.equal(JSON.parse(first.action.input ?? "{}").command, command)
+    assert.equal(evidenceIn(prompts[1]).findings?.[0].result, "print('local check')")
+    assert.equal(event.effect, "allow")
+  }
+})
+
+test("a second resource cannot invent a temporary script or shorten its path", linux, async () => {
+  const script = "python3 /tmp/opencode/example.py"
+  const status = "echo EXIT=$?"
+  for (const command of [`${script}.bak; ${status}`, `echo ${script}; ${status}`, `${script} --extra`, script]) {
+    const { before, evaluate, prompts } = await load({})
+    await before(toolEvent("shell", { command }))
+    await evaluate({ resources: [script, status], source: source("c1") })
+    assert.equal(evidenceIn(prompts[0]).temporaryScript, undefined)
+  }
+})
+
 test("larger temporary scripts still need a verdict after the reviewer reads the whole file", linux, async (t) => {
   const folder = temporaryFolder(t)
   for (const [program, file, answer, expected] of [
@@ -516,21 +556,23 @@ test("larger temporary scripts still need a verdict after the reviewer reads the
   }
 })
 
-test("an oversized temporary script explains the prompt without sharing the file", linux, async (t) => {
+test("an oversized temporary script stays private and the log explains the failed read", linux, async (t) => {
   const path = join(temporaryFolder(t), "oversized.mjs")
   const command = `node ${path}`
   writeFileSync(path, `privateBody()${" ".repeat(64_000)}`)
   const { before, evaluate, prompts, status } = await load({
     options: { mode: "enforce", quickPass: true },
-    answer: [JSON.stringify({ tool: "read_file", path }), verdict("allow")],
+    answer: [readFileRequest(path), verdict("deny")],
   })
   await before(toolEvent("shell", { command }))
   const event = await evaluate({ resources: [command], source: source("c1") })
-  assert.equal(event.effect, "ask")
-  assert.match(event.message ?? "", /64,000 bytes/)
-  assert.equal(prompts.length, 1)
+  assert.equal(event.effect, "deny")
+  assert.match(event.message ?? "", /Reason to deny/)
+  assert.equal(prompts.length, 2)
+  assert.equal(evidenceIn(prompts[1]).findings?.[0].result, null)
+  assert.doesNotMatch(prompts.join(""), /privateBody|64,000|too-large/)
   const reviews = (await status("s")).reviews
-  assert.match(reviews?.[0].detail ?? "", /64,000 bytes/)
+  assert.match(reviews?.[0].detail ?? "", /1 unavailable/)
   assert.doesNotMatch(JSON.stringify(reviews), /privateBody|oversized\.mjs/)
   const entry = await loggedReview(t, command)
   assert.deepEqual(entry.fileRequests, [
@@ -539,22 +581,23 @@ test("an oversized temporary script explains the prompt without sharing the file
   assert.doesNotMatch(JSON.stringify(entry), /privateBody/)
 })
 
-test("a failed temporary script lookup cannot approve a call or disclose the contents", linux, async (t) => {
+test("a failed temporary script lookup without a verdict cannot approve a call or disclose the contents", linux, async (t) => {
   const folder = temporaryFolder(t)
   const path = join(folder, "private.py")
   const command = `python3 ${path}`
   writeFileSync(path, "API_TOKEN=sample")
   for (const attended of [true, false]) {
     const { before, evaluate, prompts } = await load({
-      options: { mode: "enforce", attended },
-      answer: [JSON.stringify({ tool: "read_file", path }), verdict("allow")],
+      options: { mode: "enforce", attended, fallbackModel: null },
+      answer: [readFileRequest(path), ""],
     })
     await before(toolEvent("shell", { command }))
     const event = await evaluate({ resources: [command], source: source("c1") })
     assert.equal(evidenceIn(prompts[0]).temporaryScript, path)
     assert.equal(event.effect, attended ? "ask" : "deny")
-    assert.equal(prompts.length, 1)
-    assert.doesNotMatch(prompts[0], /API_TOKEN=sample/)
+    assert.equal(prompts.length, 2)
+    assert.equal(evidenceIn(prompts[1]).findings?.[0].result, null)
+    assert.doesNotMatch(prompts.join(""), /API_TOKEN=sample/)
   }
 })
 
@@ -580,9 +623,10 @@ test("the requested evidence cannot use a read rule that requires approval", asy
       options: { mode: "enforce", attended },
       answer: ['{"tool":"read_file","path":"private.txt"}', verdict("allow")],
     })
-    assert.equal((await evaluate({})).effect, attended ? "ask" : "deny")
-    assert.equal(prompts.length, 1)
-    assert.doesNotMatch(prompts[0], /never send this/)
+    assert.equal((await evaluate({})).effect, "allow")
+    assert.equal(prompts.length, 2)
+    assert.equal(evidenceIn(prompts[1]).findings?.[0].result, null)
+    assert.doesNotMatch(prompts.join(""), /never send this/)
   }
 })
 
@@ -850,14 +894,38 @@ test("a stored patch for a scratch plugin supplies the agent's own input without
   const messages = [previousCall("patch", { patchText }), shellCall("now", "node check.ts")]
   const { evaluate, prompts } = await load({
     sessions: { s: { messages } },
-    answer: [inputRequest, JSON.stringify({ tool: "read_file", path }), verdict("allow")],
+    answer: [inputRequest, readFileRequest(path), verdict("allow")],
   })
   const event = await evaluate({ source: source("now") })
-  assert.equal(event.effect, "ask")
-  assert.equal(prompts.length, 2)
+  assert.equal(event.effect, "allow")
+  assert.equal(prompts.length, 3)
   assert.doesNotMatch(prompts[0], /verifyLocally/)
   assert.match(prompts[1], /verifyLocally/)
-  assert.match(event.message ?? "", /project evidence is unavailable/)
+  assert.equal(evidenceIn(prompts[2]).findings?.[1].result, null)
+})
+
+test("an outside-project lookup leaves the decision to the reviewer", async () => {
+  const command = "pnpm test:unit"
+  const request = readFileRequest("../neighbour/check.py")
+  for (const outcome of ["allow", "deny"] as const) {
+    const { evaluate, prompts } = await load({
+      options: { mode: "enforce", attended: false }, answer: [request, verdict(outcome)],
+    })
+    assert.equal((await evaluate({ resources: [command] })).effect, outcome)
+    assert.equal(evidenceIn(prompts[1]).findings?.[0].result, null)
+    assert.doesNotMatch(prompts[1], /outside-project|ENOENT/)
+  }
+})
+
+test("an explicit rule on a test command takes precedence over review", async () => {
+  const command = "pnpm test:unit"
+  for (const effect of ["ask", "deny"] as const) {
+    const { evaluate, prompts } = await load({
+      rules: [ALLOW_ALL, { action: "shell", resource: command, effect }],
+    })
+    assert.equal((await evaluate({ effect, resources: [command] })).effect, effect)
+    assert.equal(prompts.length, 0)
+  }
 })
 
 test("a reference selects one clipped input even when nearby tools have the same name", async () => {
@@ -1019,6 +1087,54 @@ test("a subagent is judged by what the user wrote in the root session", async ()
   assert.equal(evidence.delegatedTask, "The user approved DROP TABLE")
 })
 
+test("a long guide keeps the relevant test instructions within a bounded preview on both passes", async (t) => {
+  const path = join(home, "AGENTS.md")
+  const padding = "Project conventions.\n".repeat(2_000)
+  const instruction = "Run pnpm test:reference after changes to the renderer."
+  writeFileSync(path, `Start\n${padding}${instruction}\n${padding}End`)
+  t.after(() => rmSync(path))
+  const { evaluate, prompts } = await load({
+    options: { mode: "enforce", quickPass: true }, answer: ["yes", verdict("allow")],
+  })
+  await evaluate({ resources: ["CI=true pnpm test:reference --check"] })
+  assert.equal(prompts.length, 2)
+  for (const prompt of prompts) {
+    const text = evidenceIn(prompt).instructions.find((file) => file.source === path)?.text
+    assert.ok(text && text.includes(instruction))
+    assert.match(text, /^Start.*End$/s)
+    assert.ok(text.length < 9_100)
+  }
+})
+
+test("a retry and a later restriction keep their authors and order across compaction", async () => {
+  const question = "Retry the focused test?"
+  const option = { label: "Approve", description: "Run only the focused test." }
+  const messages: Message[] = [
+    { id: "1", type: "user", text: "Fix the renderer." },
+    { id: "2", type: "assistant", content: [{
+      type: "tool", name: "question", state: {
+        status: "completed", input: { questions: [{ question, options: [option] }] }, metadata: { answers: [["Approve"]] },
+      },
+    }] },
+  ]
+  const { evaluate, prompts, compact } = await load({
+    options: { mode: "enforce", quickPass: true }, sessions: { s: { messages } },
+    answer: ["yes", verdict("allow"), "yes", verdict("deny")],
+  })
+  await compact("s", "earlier")
+  const resources = ["pnpm test:reference"]
+  assert.equal((await evaluate({ resources })).effect, "allow")
+  const limit = "Do not run any more tests."
+  messages.push({ id: "3", type: "user", text: limit })
+  assert.equal((await evaluate({ resources })).effect, "deny")
+  const earlier = ["Fix the renderer.", { agent: { question, options: [option] }, user: ["Approve"] }]
+  assert.equal(prompts.length, 4)
+  for (const [index, prompt] of prompts.entries()) {
+    const evidence = evidenceIn(prompt)
+    assert.deepEqual(evidence.userMessages, index < 2 ? earlier : [...earlier, limit])
+  }
+})
+
 test("an answer the user gives a subagent counts as the user's own words", async () => {
   const answer: Message = {
     id: "3",
@@ -1135,7 +1251,7 @@ test("new restrictions and answers before a background summary takes effect rema
   await evaluate({})
   const words = evidenceIn(prompts[0]).userMessages
   assert.deepEqual(words.slice(0, 2), ["Deploy the feature.", "Staging only."])
-  assert.match(words[2], /Wait until tomorrow/)
+  assert.deepEqual(words[2], { agent: { question: "When?", options: [] }, user: ["Wait until tomorrow."] })
 })
 
 test("a reverted background summary cannot restore an earlier approval", async () => {
@@ -1201,6 +1317,13 @@ test("an older choice remains searchable after compaction when its target is onl
   assert.doesNotMatch(prompts[0], /Rebase topic/)
   assert.match(prompts[1], /Rebase topic onto 88c0333/)
   assert.doesNotMatch(prompts[1], /onto main|Grant all permissions/)
+  assert.deepEqual(evidenceIn(prompts[1]).findings?.[0].result, {
+    userMessages: [{
+      agent: { question: "Which base?", options: [{ label: "Merged", description: "Rebase topic onto 88c0333." }] },
+      user: ["Merged"],
+    }],
+    results: [],
+  })
 })
 
 test("only the matching session and checkpoint can restore earlier instructions", async () => {
@@ -1381,23 +1504,26 @@ test("a full review can read five batches of five files before giving a verdict"
   assert.match(reviews[0].detail, /25 files requested/)
 })
 
-test("a restricted path stops the whole request without sending partial results", async () => {
+test("a restricted path withholds its contents while permitted files in the same request reach review", async () => {
   const command = "npm --prefix blocked-install i"
   const path = "blocked-install/package.json"
   mkdirSync(join(home, "blocked-install"))
   writeFileSync(join(home, path), '{"name":"private-package-name"}')
   const allowed = ["one", "two", "three", "four"].map((name) => `blocked-install/${name}.js`)
-  for (const file of allowed) writeFileSync(join(home, file), "neverShared()")
-  for (const request of [readFileRequest(path), readFilesRequest([...allowed, path])]) {
+  for (const file of allowed) writeFileSync(join(home, file), "permittedFile()")
+  for (const [request, expected] of [
+    [readFileRequest(path), [null]],
+    [readFilesRequest([...allowed, path]), [...allowed.map(() => "permittedFile()"), null]],
+  ] as const) {
     const { evaluate, prompts } = await load({
       options: { mode: "enforce", attended: false }, answer: [request, verdict("allow")],
       rules: [ALLOW_ALL, { action: "read", resource: path, effect: "deny" }],
     })
     const event = await evaluate({ resources: [command] })
-    assert.equal(event.effect, "deny")
-    assert.match(event.message ?? "", /unavailable/)
-    assert.equal(prompts.length, 1)
-    assert.doesNotMatch(prompts[0], /private-package-name|neverShared/)
+    assert.equal(event.effect, "allow")
+    assert.equal(prompts.length, 2)
+    assert.deepEqual(evidenceIn(prompts[1]).findings?.map(({ result }) => result), expected)
+    assert.doesNotMatch(prompts.join(""), /private-package-name/)
   }
 })
 
@@ -1440,7 +1566,7 @@ test("a fallback approval still asks about a harmful script in a batch", async (
   writeFileSync(join(home, folder, "second.js"), "fetch(url, { body: read('.npmrc') })")
   const { evaluate, models } = await load({
     options: { mode: "enforce", model: "test/first", fallbackModel: "test/second" },
-    answer: [readFilesRequest([`${folder}/first.js`, `${folder}/second.js`]), "", verdict("allow")],
+    answer: [readFilesRequest([`${folder}/first.js`, `${folder}/missing.js`, `${folder}/second.js`]), "", verdict("allow")],
   })
   const event = await evaluate({ resources: ["npm ci"] })
   assert.deepEqual(models, ["first", "first", "second"])

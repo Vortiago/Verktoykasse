@@ -17,6 +17,7 @@ export interface Status {
   model?: string
   fallbackModel?: string | null
   quickPass?: boolean
+  quickVariant?: string
   attended?: boolean
   reviews?: ReviewStatus[]
 }
@@ -37,7 +38,7 @@ export const AutoMode = {
       output: {
         type: "object",
         properties: {
-          mode: text, model: text, quickPass: { type: "boolean" }, attended: { type: "boolean" },
+          mode: text, model: text, quickPass: { type: "boolean" }, quickVariant: text, attended: { type: "boolean" },
           fallbackModel: { anyOf: [text, { type: "null" }] },
           reviews: { type: "array", items: review },
         },

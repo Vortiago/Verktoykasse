@@ -97,8 +97,11 @@ function Details(props: { context: Context; status: Status; sessionID?: string }
                   </Index>
                 </box>
                 <box>
-                  <text fg={text().base}><strong>{"Reviewer   "}</strong>{plain(model())}</text>
-                  <text fg={text().base}><strong>{"Fallback   "}</strong>{props.status.fallbackModel && props.status.fallbackModel !== model() ? `${plain(props.status.fallbackModel)} · on refusal` : "Off"}</text>
+                  <text fg={text().base}><strong>{"Full review "}</strong>{plain(model())}</text>
+                  <Show when={props.status.quickPass ? props.status.quickVariant : undefined}>
+                    {(variant) => <text fg={text().base}><strong>{"Quick pass  "}</strong>Same model, #{plain(variant())}</text>}
+                  </Show>
+                  <text fg={text().base}><strong>{"Fallback    "}</strong>{props.status.fallbackModel && props.status.fallbackModel !== model() ? `${plain(props.status.fallbackModel)} · on refusal` : "Off"}</text>
                   <text fg={text().muted}>{props.status.quickPass ? "The quick pass uses no tools. Unclear calls get a full review." : "Every reviewed call gets a full review."}</text>
                   <text fg={text().muted}>Full review: up to {MAX_REQUESTS} read-only requests. Each can read up to {MAX_FILES_PER_REQUEST} files.</text>
                   <text fg={text().muted}>

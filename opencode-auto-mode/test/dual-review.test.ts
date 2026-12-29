@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Evidence, Inspect } from "../evidence.ts"
+import { FileUnavailable } from "../files.ts"
 import { review, type Generate } from "../reviewer.ts"
 
 const evidence: Evidence = {
@@ -47,7 +48,7 @@ test("only the single word no clears the quick check for a possible block", asyn
   assert.ok(result.steps[0].ms >= 0)
 })
 
-test("a flag changes only the final instruction, with the same policy, model, variant and transcript", async () => {
+test("by default a flag changes only the final instruction, with the same policy, model, variant and transcript", async () => {
   const { generate, calls } = answer("yes", deny)
   const result = await review({ ...evidence, delegatedTask: "Check this project." }, {
     ...settings, inspect: async () => assert.fail("unexpected lookup"),
@@ -63,6 +64,24 @@ test("a flag changes only the final instruction, with the same policy, model, va
   assert.match(main[1], /"authorization"/)
   assert.match(main[1], /read_file/)
   assert.equal(result.steps[0].escalation, "flagged")
+})
+
+test("only the quick pass uses the lighter variant, even across evidence requests and a refusal", async () => {
+  const options = { ...settings, model: "a/main#medium", quickVariant: "low", fallbackModel: "a/backup#high" }
+  const { generate, calls } = answer("yes", read, "", allow)
+  const result = await review(evidence, { ...options, inspect: async () => "routine" }, generate)
+  assert.deepEqual(calls.map(({ model }) => [model.id, model.variant]), [
+    ["main", "low"], ["main", "medium"], ["main", "medium"], ["backup", "high"],
+  ])
+  assert.deepEqual(result.steps.map(({ model }) => model), ["a/main#low", options.model, options.model, options.fallbackModel])
+  assert.equal(calls[0].prompt.split("</evidence>")[0], calls[1].prompt.split("</evidence>")[0])
+  assert.deepEqual(result.refusedBy, [options.model])
+  assert.ok("verdict" in result && result.judge === options.fallbackModel)
+
+  const quick = await review(evidence, options, answer("no").generate)
+  assert.ok("verdict" in quick && quick.judge === "a/main#low")
+  const direct = await review({ ...evidence, temporaryScript: "/tmp/opencode/check.py" }, options, answer(allow).generate)
+  assert.ok("verdict" in direct && direct.judge === options.model)
 })
 
 test("the main reviewer decides uncertain cases independently, including quick refusals and errors", async () => {
@@ -176,6 +195,44 @@ test("a request without an inspector reports that evidence is unavailable", asyn
   const { generate } = answer(read)
   const result = await review(evidence, fullReview, generate)
   assert.ok("failure" in result && /unavailable/.test(result.failure))
+})
+
+test("an unavailable folder costs one request and the reviewer can still decide a test run", async () => {
+  const list = { tool: "list_files", path: "test" }
+  const { generate, calls } = answer("yes", list, allow)
+  const inspect = async () => { throw new FileUnavailable("permission") }
+  const result = await review({
+    ...evidence, action: { action: "shell", resources: ["pnpm exec vitest run"] },
+  }, { ...settings, inspect }, generate)
+  assert.ok("verdict" in result && result.verdict.outcome === "allow")
+  assert.equal(calls.length, 3)
+  assert.deepEqual(JSON.parse(calls[2].prompt.split("<evidence>")[1].split("</evidence>")[0]).findings, [
+    { request: list, result: null },
+  ])
+  assert.match(calls[2].prompt, /Requests left: 4/)
+  assert.doesNotMatch(calls[2].prompt, /"permission"|requested project evidence is unavailable/)
+})
+
+test("unavailable files share the five requests across a refusal and never supply a verdict", async () => {
+  const inspect = async () => { throw new FileUnavailable("missing") }
+  const { generate, calls } = answer(read, read, "", read, read, read, read, allow)
+  const result = await review(evidence, { ...fullReview, inspect }, generate)
+  assert.ok("failure" in result && /limit/.test(result.failure))
+  assert.equal(calls.length, 7)
+  assert.match(calls[3].prompt, /Requests left: 3/)
+  assert.match(calls[6].prompt, /Requests left: 0/)
+  for (const last of ["", "no", "unreadable"]) {
+    const failed = await review(evidence, { ...fullReview, inspect }, answer(read, last, last).generate)
+    assert.ok("failure" in failed)
+  }
+})
+
+test("an unexpected inspector error stops review before the next answer", async () => {
+  const { generate, calls } = answer(read, allow)
+  const inspect = async () => { throw new Error("inspector failed") }
+  const result = await review(evidence, { ...fullReview, inspect }, generate)
+  assert.ok("failure" in result && result.detail === "Evidence unavailable")
+  assert.equal(calls.length, 1)
 })
 
 test("unknown tools and mixed requests and verdicts neither run nor approve", async () => {

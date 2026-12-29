@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
 import type { Message } from "../evidence.ts"
-import { inspector } from "../inspect.ts"
+import { inspector, sessionMatches } from "../inspect.ts"
 import type { Rule } from "../rules.ts"
 import { linux, temporaryFolder } from "./temporary-script.ts"
 
@@ -57,8 +57,8 @@ test("a file request cannot expand access, cross a link or read a credential", a
     ["binary", ["binary", "binary-token"]],
     ["too-large", ["large"]],
     ["secret-path", [".env", ".yarnrc.yml", "credentials.toml"]],
-    ["protected-path", ["opencode.jsonc", "./ask.txt", ".internal"]],
-    ["permission", ["ask.txt", "blocked.txt", "private/internal.txt"]],
+    ["protected-path", ["opencode.jsonc", ".internal"]],
+    ["permission", ["ask.txt", "./ask.txt", "blocked.txt", "private/internal.txt"]],
     ["private-text", ["accidental.txt"]],
     ["not-file", ["src"]],
     ["missing", ["unknown.txt"]],
@@ -73,6 +73,17 @@ test("a file request cannot expand access, cross a link or read a credential", a
   await assert.rejects(inspect({ tool: "list_files", path: "src/run.ts" }), { reason: "not-directory" })
   const { inspect: unknown } = inspector({ directory, rules: null, messages: [], userMessages: [] })
   await assert.rejects(unknown({ tool: "read_file", path: "src/run.ts" }), /unavailable/)
+})
+
+test("absolute project paths and leading dots get the same path checks as relative paths", async () => {
+  for (const prefix of ["./", `${directory}/`]) {
+    assert.match(String(await inspect({ tool: "list_files", path: prefix })), /src\//)
+    assert.equal(await read(`${prefix}src/run.ts`), "run()\n")
+    for (const name of ["ask.txt", "blocked.txt", "../outside", "link", "hardlink", "accidental.txt", ".env", "private/internal.txt"]) {
+      await assert.rejects(read(`${prefix}${name}`), /unavailable/, name)
+    }
+  }
+  await assert.rejects(read(`${directory}-other/src/run.ts`), { reason: "outside-project" })
 })
 
 test("bounds file contents and marks omitted text", async () => {
@@ -102,17 +113,20 @@ const forCommand = (command: string, permissions: Rule[] | null = rules) =>
 
 test("only a direct Python or Node script under /tmp/opencode is available by absolute path", linux, () => {
   const script = "/tmp/opencode/tools/report.py"
-  for (const command of [`python ${script}`, `.venv/bin/python3.12 '${script}' --check`]) {
+  for (const command of [`python ${script}`, `.venv/bin/python3.12 '${script}' --check`, `CI=true MODE=test python3 ${script}`]) {
     assert.equal(forCommand(command).temporaryScript, script)
   }
   for (const extension of ["js", "cjs", "mjs", "ts", "cts", "mts"]) {
     const path = `/tmp/opencode/check totals.${extension}`
     assert.equal(forCommand(`node "${path}"`).temporaryScript, path)
+    assert.equal(forCommand(`CI=1 node "${path}"`).temporaryScript, path)
   }
   for (const command of [
     `echo ${script}`, `python other.py ${script}`, `python -c 'print(42)' ${script}`, `node -e "0" ${script}`,
     `PYTHON ${script}`, `python.exe ${script}`, `node.cmd /tmp/opencode/check.js`, `NODE /tmp/opencode/check.js`,
     `# /usr/bin/python ${script}`, `#/bin/python ${script}`, `PROGRAM=/usr/bin/python ${script}`, `python\u00a0${script}`,
+    `echo CI=1 python ${script}`, `CI=1 sudo python ${script}`, `CI=$(echo 1) python ${script}`, `CI=1 python -c '0' ${script}`,
+    `'CI=1' python ${script}`, `CI=1 "RUN=1" python ${script}`, `1RUN=1 node /tmp/opencode/run.js`,
     `python ${script} && node other.js`, `python ${script} | head`, `echo ok\npython ${script}`,
     `node ${script}`, `python /tmp/opencode/report.txt`, `python /tmp/opencode-other/report.py`,
     `python /tmp/opencode/../report.py`, `python /tmp/opencode/.private/report.py`, `python /tmp/opencode/credentials.py`,
@@ -202,6 +216,14 @@ const completed = (id: string, command: string, text: string, workdir?: string) 
   id, type: "tool", name: "shell", state: { status: "completed", input: { command, workdir }, content: [{ type: "text", text }] },
 })
 const source = (id: string) => ({ type: "tool" as const, messageID: "m", id })
+
+test("a search matches the words in an exchange, never the field names", () => {
+  const question = { question: "Which checks?", options: [{ label: "Local", description: "Run the suite in this checkout." }] }
+  const answer = { agent: question, user: ["Local"] }
+  const messages = ["Leave user accounts alone.", answer, answer, answer]
+  assert.deepEqual(sessionMatches(messages, [], "user").userMessages, [messages[0]])
+  assert.deepEqual(sessionMatches([answer], [], "this checkout").userMessages, [answer])
+})
 
 test("a search separates prior user approvals from untrusted results and ignores the current call", async () => {
   const messages: Message[] = [

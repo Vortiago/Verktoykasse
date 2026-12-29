@@ -61,10 +61,37 @@ test("keeps the selected options with their targets and a free-form answer, one 
     },
   }
   const answers = userMessages([assistant("1", part)])
-  assert.equal(answers.length, 2)
-  assert.match(answers[0], /Which checks\?.*Local.*Run the gate on topic.*CI.*Run CI on topic/)
-  assert.match(answers[1], /Which branch\?.*Use the branch called topic/)
-  assert.doesNotMatch(answers.join(""), /Release|Publish|Also push|Rendered output/)
+  assert.deepEqual(answers, [
+    { agent: { question: "Which checks?", options: questions[0].options.slice(0, 2) }, user: ["Local", "CI"] },
+    { agent: { question: "Which branch?", options: [] }, user: ["Use the branch called topic."] },
+  ])
+})
+
+test("a question too large to keep as a whole cannot turn a partial answer into approval", () => {
+  const questions = [{ question: "What may I do?", options: [] }]
+  const state = {
+    status: "completed", input: { questions },
+    metadata: { answers: [[`Yes, publish ${" ".repeat(5_000)}only after my review.`]] },
+  }
+  const messages = userMessages([assistant("1", { type: "tool", name: "question", state })])
+  assert.doesNotMatch(JSON.stringify(messages), /Yes, publish/)
+  assert.match(JSON.stringify(messages), /omitted/)
+})
+
+test("a long question preserves a short typed restriction without implying approval", () => {
+  const questions = [{ question: `Deploy now? ${"x".repeat(4_000)}`, options: [] }]
+  const state = { status: "completed", input: { questions }, metadata: { answers: [["Do not deploy."]] } }
+  const answers = userMessages([assistant("1", { type: "tool", name: "question", state })])
+  assert.deepEqual(answers, [{
+    agent: { question: "[question omitted: too long]", options: [] }, user: ["Do not deploy."],
+  }])
+})
+
+test("an oversized legacy answer cannot keep only the approval", () => {
+  const answer = `Yes, publish ${" ".repeat(2_100)}only after my review.${" ".repeat(2_100)}`
+  const messages = userMessages([assistant("2", call("q", "question", {}, answer))])
+  assert.doesNotMatch(JSON.stringify(messages), /Yes, publish/)
+  assert.match(JSON.stringify(messages), /omitted/)
 })
 
 test("empty or malformed answers and synthetic tool output cannot supply approval", () => {

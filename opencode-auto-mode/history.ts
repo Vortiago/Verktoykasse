@@ -1,15 +1,14 @@
 // OpenCode starts the context at the latest completed compaction. Keep the user's words across that
 // boundary in memory. Neither the summary nor the transcript rendered as text proves who said what.
-import { answerEntries, clip, findToolInput, firstAndNewest, userEntries, type Message, type UserEntry } from "./evidence.ts"
+import { answerEntries, findToolInput, firstAndNewest, messagePreview, userEntries, type Message, type UserEntry, type UserMessage } from "./evidence.ts"
 import type { Host, PermissionEvent, SessionEvent } from "./host.ts"
 
 const MAX_CHECKPOINTS = 20
 const MAX_SAVED_MESSAGES = 50
-export const MAX_USER_MESSAGE_CHARS = 4_000
 
 export interface SessionEvidence {
   messages: readonly Message[]
-  fromUser: string[]
+  fromUser: UserMessage[]
   rootID: string
   call: ReturnType<typeof findToolInput>
 }
@@ -30,8 +29,8 @@ export function sessionHistory(session: Host["session"]) {
     const boundary = messages.findLastIndex((message) => message.type === "compaction" && message.status === "running")
     const extract = parentID ? answerEntries : userEntries
     const words = [...earlier(sessionID, messages), ...extract(boundary < 0 ? messages : messages.slice(0, boundary))]
-    const entries = firstAndNewest(words, MAX_SAVED_MESSAGES).map(({ time, text }) => ({
-      time, text: clip(text, MAX_USER_MESSAGE_CHARS),
+    const entries = firstAndNewest(words, MAX_SAVED_MESSAGES).map(({ time, message }) => ({
+      time, message: messagePreview(message),
     }))
     // A background summary has no message id until OpenCode applies it.
     checkpoints.set(`${sessionID}:${messages[boundary]?.id ?? ""}`, { firstID, entries })
@@ -72,7 +71,7 @@ export function sessionHistory(session: Host["session"]) {
       entries.push(...earlier(sessionID, messages), ...answerEntries(messages))
       entries.sort((a, b) => (a.time ?? 0) - (b.time ?? 0))
     }
-    const fromUser = entries.map(({ text }) => text)
+    const fromUser = entries.map(({ message }) => message)
     return { messages, fromUser, rootID, call: findToolInput(messages, source) }
   }
 
