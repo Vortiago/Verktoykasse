@@ -22,12 +22,20 @@ function outcome(result: ReviewResult, effect: Effect) {
 }
 
 function evidence(steps: Trace["steps"]) {
-  const files = steps.reduce((count, step) => count + (step.files ?? 0), 0)
-  const folders = steps.filter((step) => step.tool === "list_files").length
-  const lookups = steps.filter((step) => step.tool === "get_evidence").length
+  let files = 0
+  let folders = 0
+  let unavailable = 0
+  let lookups = 0
+  for (const step of steps) {
+    files += step.files ?? 0
+    unavailable += step.unavailable ?? 0
+    if (step.tool === "list_files") folders++
+    if (step.tool === "get_evidence") lookups++
+  }
   return [
     files && `${files} file${files === 1 ? "" : "s"} requested`,
     folders && `${folders} folder listing${folders === 1 ? "" : "s"}`,
+    unavailable && `${unavailable} unavailable`,
     lookups && `${lookups} session lookup${lookups === 1 ? "" : "s"}`,
   ]
 }

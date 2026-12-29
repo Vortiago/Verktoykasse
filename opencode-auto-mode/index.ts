@@ -4,18 +4,20 @@ import { startDeadline } from "./deadline.ts"
 import {
   clip,
   firstAndNewest,
+  MAX_USER_MESSAGE_CHARS,
+  messagePreview,
   typedText,
   type Evidence,
   type Inspect,
 } from "./evidence.ts"
-import { MAX_USER_MESSAGE_CHARS, sessionHistory, type SessionEvidence } from "./history.ts"
+import { sessionHistory, type SessionEvidence } from "./history.ts"
 import { checkHooks } from "./hooks.ts"
 import type { Host, PermissionEvent, SessionEvent, ToolEvent } from "./host.ts"
 import { inspector } from "./inspect.ts"
 import { appendLog, fileLog } from "./log.ts"
 import { namesNotes, readNotes, setupCommand } from "./notes.ts"
 import { resolveOptions, type Options } from "./options.ts"
-import { describeProject, type Project } from "./project.ts"
+import { describeProject, instructionPreview, type Project } from "./project.ts"
 import { createDenialCounter, decisionFor, review, type Decision } from "./reviewer.ts"
 import { AutoMode } from "./rpc.ts"
 import type { Rule } from "./rules.ts"
@@ -61,11 +63,11 @@ export default {
     const { decide, onEvent, activity } = await createDecider(host, options, project)
     await installHooks(host, options, decide)
     await host.command.transform((editor) => editor.add(setupCommand(host)))
-    const { mode, model, quickPass, fallbackModel, attended } = options
+    const { mode, model, quickPass, quickVariant, fallbackModel, attended } = options
     await host.rpc.register(AutoMode, {
       status: async (input) => {
         const { sessionID } = input as { sessionID?: string }
-        const settings = { mode, model, quickPass, fallbackModel, attended }
+        const settings = { mode, model, quickPass, ...(quickVariant && { quickVariant }), fallbackModel, attended }
         return sessionID ? { ...settings, reviews: activity.list(sessionID) } : settings
       },
     })
@@ -169,9 +171,13 @@ function inputOf(event: PermissionEvent, calls: ReadonlyMap<string, ToolEvent>):
 
 /** A nested tool can share its caller's id. Both the permission and the tool must name this command. */
 function currentCommand(event: PermissionEvent, input: unknown, call: SessionEvidence["call"]) {
-  if (event.action !== "shell" || event.resources.length !== 1 || (call && call.tool !== "shell")) return
+  if (event.action !== "shell" || (call && call.tool !== "shell")) return
   const command = textField(input ?? call?.input, "command")
-  if (command === event.resources[0]) return command
+  const [first] = event.resources
+  if (!first || !command?.startsWith(first)) return
+  if (event.resources.length === 1) return command === first ? first : undefined
+  // OpenCode can give an exit status report its own resource. Only the first command can name a script.
+  if (/^[ \t]*(?:\n|;|&&|\|\|)/.test(command.slice(first.length))) return first
 }
 
 /** The rules in the order OpenCode reads them. Null when the agent is unknown. */
@@ -264,10 +270,9 @@ async function evidenceFor(
   const toolInput = input ?? call?.input
   return {
     ...project,
+    instructions: project.instructions.map(({ source, text }) => ({ source, text: instructionPreview(text, event.resources[0]) })),
     userNotes: await readNotes(),
-    userMessages: firstAndNewest(fromUser, MAX_USER_MESSAGES).map((text) =>
-      clip(text, MAX_USER_MESSAGE_CHARS),
-    ),
+    userMessages: firstAndNewest(fromUser, MAX_USER_MESSAGES).map(messagePreview),
     hasEarlierMessages: fromUser.length > MAX_USER_MESSAGES || undefined,
     delegatedTask: isSubagent ? clip(messages.flatMap(typedText).at(-1) ?? "", MAX_USER_MESSAGE_CHARS) : undefined,
     recentToolCalls,

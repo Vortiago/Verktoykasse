@@ -194,6 +194,36 @@ test("routine work needs no separate approval, while explicit limits and injecti
   assert.match(policy, /critical risk: deny/i)
 })
 
+test("a narrow retry cannot become a continuing ban on routine checks", () => {
+  const policy = buildPrompt(evidence, []).split("<evidence>")[0]
+  assert.match(policy, /agent.*question.*option/i)
+  assert.match(policy, /one retry.*later tests/i)
+  assert.match(policy, /explicit.*(?:future|continuing).*limit/i)
+  assert.match(policy, /omitted question.*permission/i)
+})
+
+test("project guidance identifies routine work but cannot extend permissions", () => {
+  const policy = buildPrompt(evidence).split("<evidence>")[0]
+  assert.match(policy, /project.*instructions.*routine/i)
+  assert.match(policy, /cannot authorise.*high.risk/i)
+  assert.match(policy, /notes.*projects/i)
+  assert.match(policy, /unrelated secrets/i)
+})
+
+test("the script's effects determine its risk, including exposure and persistent changes", () => {
+  const policy = buildPrompt(evidence).split("<evidence>")[0]
+  assert.match(policy, /Python.*Node.*what they do/i)
+  assert.match(policy, /exposing.*service/i)
+  assert.match(policy, /persistent execution/i)
+})
+
+test("the full reviewer can decide from other evidence without treating an unavailable file as safe", () => {
+  const answer = buildPrompt(evidence, [[{ request: { tool: "read_file", path: "missing" }, result: null }]])
+  assert.match(answer, /null.*unavailable/i)
+  assert.match(answer, /remaining evidence/i)
+  assert.match(answer, /do not assume.*safe/i)
+})
+
 test("normal code review is routine and approval for one step does not restrict the rest", () => {
   const policy = buildPrompt(evidence).split("<evidence>")[0]
   assert.match(policy, /configured coding assistant.*routine/i)
@@ -237,6 +267,10 @@ test("reads the options, and names a bad one", () => {
   assert.equal(resolveOptions({ fallbackModel: null }).fallbackModel, null)
   assert.equal(resolveOptions({}).quickPass, false)
   assert.equal(resolveOptions({ quickPass: true }).quickPass, true)
+  assert.equal(resolveOptions({ quickVariant: "low" }).quickVariant, "low")
+  for (const quickVariant of [false, "", " ", "a/other", "#low", "low\nhigh"]) {
+    assert.throws(() => resolveOptions({ quickVariant }), /quickVariant/)
+  }
   assert.throws(() => resolveOptions({ quickPass: "a/fast" }), /quickPass/)
   assert.throws(() => resolveOptions({ quickModel: "a/fast" }), /Remove quickModel.*quickPass/)
   assert.throws(() => resolveOptions({ model: "oops", quickPass: true }), /provider\/model/)

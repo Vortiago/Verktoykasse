@@ -3,7 +3,10 @@ import { constants } from "node:fs"
 import { lstat, open, opendir, readlink, realpath } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, sep } from "node:path"
 import { absolute, commandsIn } from "./commands.ts"
-import { clip, MAX_ACTION_CHARS, MAX_ARGUMENT_CHARS, previewInputs, priorInputs, toolPart, type Inspect, type Message, type PriorInput } from "./evidence.ts"
+import {
+  clip, excerpt, MAX_ACTION_CHARS, MAX_ARGUMENT_CHARS, MAX_USER_MESSAGE_CHARS, previewInputs, priorInputs, toolPart,
+  type Inspect, type Message, type PriorInput, type UserMessage,
+} from "./evidence.ts"
 import { fileFailure, FileUnavailable, readShownFile } from "./files.ts"
 import { mayPushSecret } from "./git-files.ts"
 import type { ToolSource } from "./host.ts"
@@ -16,7 +19,7 @@ interface Context {
   directory: string
   rules: readonly Rule[] | null
   messages: readonly Message[]
-  userMessages: readonly string[]
+  userMessages: readonly UserMessage[]
   source?: ToolSource
   hooks?: readonly string[]
   /** Only a matching tool input can grant a temporary script lookup. */
@@ -35,12 +38,11 @@ const MAX_CHARS = 8_000
 const MAX_ENTRIES = 60
 const MAX_RECENT = 50
 const MAX_MATCHES = 3
-const MAX_EXCERPT = 1_000
 const MAX_RESULT_CHARS = 64_000
 const MAX_SEARCH_CHARS = 256_000
 const PRIVATE_TEXT = /\0|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|secret|token|api[_-]?key)["']?\s*[:=]\s*\S|bearer\s+\S|:\/\/[^/\s]+:[^/\s]+@/i
 
-export class ScriptTooLarge extends FileUnavailable {
+class ScriptTooLarge extends FileUnavailable {
   constructor(bytes: number) {
     super("too-large", { bytes, limit: MAX_SCRIPT_BYTES })
     this.message = `temporary script unavailable: exceeds ${MAX_SCRIPT_BYTES.toLocaleString("en-GB")} bytes`
@@ -79,7 +81,7 @@ export function inspector(context: Context) {
         return await readTemporaryScript(script.path)
       }
       const root = await realpath(context.directory)
-      const path = request.path
+      const path = projectPath(request.path, root)
       const hooks = request.tool === "read_file" ? context.hooks : undefined
       const blocked = pathProblem(path, root, context.rules, hooks)
       if (blocked) throw new FileUnavailable(blocked)
@@ -115,7 +117,9 @@ function literalScriptPath(command: string) {
   if (command.length > MAX_ACTION_CHARS || !command.includes(SCRIPT_FOLDER)) return
   // Only spaces and tabs separate shell words. The general command parser also splits on other whitespace.
   if (/[^\S \t]/.test(command) || hidesAnotherCommand(command)) return
-  const [call, next] = commandsIn(command)
+  // Only literal assignments may precede the interpreter. A quoted name can be a command.
+  const direct = command.trimStart().replace(/^(?:[A-Za-z_]\w*=[\w./:+,-]*[ \t]+)+/, "")
+  const [call, next] = commandsIn(direct)
   if (!call || next) return
   const [program, path] = call.words
   if (!path?.startsWith(SCRIPT_FOLDER) || path.length > MAX_ARGUMENT_CHARS) return
@@ -151,6 +155,14 @@ function decodeScript(bytes: Uint8Array): string {
   } catch {
     throw new FileUnavailable("invalid-utf8")
   }
+}
+
+/** Strip only a literal project prefix. Resolving first could hide a link or a parent component. */
+export function projectPath(path: string, root: string) {
+  if (path.startsWith("./")) return path.slice(2) || "."
+  if (path.startsWith(SCRIPT_FOLDER)) return path
+  if (path === root || path === root + sep) return "."
+  return path.startsWith(root + sep) ? path.slice(root.length + 1) : path
 }
 
 function pathProblem(path: string, root: string, rules: Context["rules"], hooks?: readonly string[]): FileUnavailable["reason"] | undefined {
@@ -296,7 +308,7 @@ function canShareResult(input: unknown, directory: string, rules: readonly Rule[
   )
 }
 
-export function sessionMatches(userMessages: readonly string[], results: readonly string[], query: string) {
+export function sessionMatches(userMessages: readonly UserMessage[], results: readonly string[], query: string) {
   const needle = query.toLowerCase()
   return {
     userMessages: matchesIn(userMessages, needle, "message"),
@@ -304,10 +316,17 @@ export function sessionMatches(userMessages: readonly string[], results: readonl
   }
 }
 
-function matchesIn(texts: readonly string[], needle: string, unit: "message" | "line"): string[] {
-  const found: string[] = []
+function searchableText(message: UserMessage) {
+  if (typeof message === "string") return message
+  const { agent, user } = message
+  return [agent.question, ...agent.options.map((option) => option.description), ...user].join("\n")
+}
+
+function matchesIn<T extends UserMessage>(messages: readonly T[], needle: string, unit: "message" | "line"): (T | string)[] {
+  const found: (T | string)[] = []
   let remaining = MAX_SEARCH_CHARS
-  for (const text of texts.slice(-MAX_RECENT).reverse()) {
+  for (const message of messages.slice(-MAX_RECENT).reverse()) {
+    const text = searchableText(message)
     if (text.length > MAX_RESULT_CHARS) continue
     remaining -= text.length
     if (remaining < 0) break
@@ -316,9 +335,8 @@ function matchesIn(texts: readonly string[], needle: string, unit: "message" | "
     for (const part of parts) {
       const index = part.toLowerCase().indexOf(needle)
       if (index < 0) continue
-      const start = Math.max(0, index - Math.floor((MAX_EXCERPT - needle.length) / 2))
-      const end = start + MAX_EXCERPT
-      found.unshift(`${start ? "[…]" : ""}${part.slice(start, end)}${end < part.length ? "[…]" : ""}`)
+      const whole = unit === "message" && text.length <= MAX_USER_MESSAGE_CHARS
+      found.unshift(whole ? message : excerpt(part, index, needle.length))
       if (found.length === MAX_MATCHES) return found
     }
   }

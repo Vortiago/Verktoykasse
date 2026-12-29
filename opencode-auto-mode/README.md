@@ -50,10 +50,10 @@ Click `auto mode: on` or choose **Show auto mode activity** in the command
 palette. The dialog shows this session's active reviews and last five decisions,
 including the review steps, time taken and evidence requests.
 
-With `quickPass` on, the reviewer can approve a clear, low-risk call without
-tools. If it needs more information, the same model reviews the call in full
-with read-only tools. If it refuses the full review, `fallbackModel` gets
-the call. Set `fallbackModel` to `null` to turn that off.
+With `quickPass` on, the same model can approve clear, low-risk calls without
+tools. For a lighter first pass, set `quickVariant` to `"low"` and choose a
+`#medium` model for full review. Only a refusal of full review triggers
+`fallbackModel`. Set it to `null` to disable the fallback.
 
 After **3 denials in a row or 20 in a session**, OpenCode asks you about
 the current call. Choose **Allow once** to approve only that call.
@@ -66,11 +66,10 @@ Without a verdict, it asks you straight away. Unattended mode denies instead.
   `git *` and `python *` cannot.
 - **Most reads and project edits go straight through**, as do read-only
   commands such as `ls` and `git status` without hooks.
-- **Routine builds, tests and code reviews need no separate approval.** The reviewer can
-  check project files, earlier answers, shell results and recent tool inputs
-  when a fact could change its decision.
-- **Only your messages, answers and notes count as permission.** Later limits
-  apply. An automatic task reminder cannot approve a call.
+- **Routine builds, tests and code reviews need no separate approval.**
+  Approving one test does not restrict later tests. Explicit limits still apply.
+- **Project instructions help identify routine work.** Only your messages,
+  answers and notes can authorise risky actions.
 - **When reviewing a push**, auto mode checks recent calls in the same folder
   without scanning Git history. Unstaging a secret file or its folder before
   committing clears its warning. Committing only other files leaves it staged
@@ -81,10 +80,12 @@ Without a verdict, it asks you straight away. Unattended mode denies instead.
 
 ## Good to know
 
-- A full review allows five requests. Each can read up to five named files,
-  list a folder or check the session history. Five file requests can cover
-  25 files. The plugin checks each path and filters known secrets.
-  The reviewer has no shell, network or write access.
+- Full review allows five requests. Each can read up to five named files,
+  list a folder or check the session history. The reviewer has no shell,
+  network or write access.
+- The plugin checks each path and filters known secrets. If a file is
+  unavailable or outside the project, the reviewer uses the remaining evidence.
+  It still has to give a verdict.
 - On Linux, the reviewer can request the exact script in a command such as
   `python3 /tmp/opencode/check.py` or `node /tmp/opencode/check.mjs`.
   It cannot browse that folder. The lookup rejects links and scripts over 64,000 bytes.

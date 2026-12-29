@@ -10,10 +10,20 @@ behaviour changes or the user asks. Record the answer here for the next change.
   treats local work and installing declared dependencies as routine. Judge
   what a command does. A long script, a temporary path or a related repository
   alone gives no reason to interrupt the user.
+- [Anthropic's design](https://www.anthropic.com/research/claude-code-auto-mode)
+  gives flagged calls a second assessment. The [two-stage example](https://gist.github.com/sc0tfree/11c86116df4c2281a976d796f9493cd7#the-two-stage-classifier)
+  describes separate token budgets. [Our passes](reviewer.ts) use the same
+  model. OpenCode 2.6.7 accepts a [variant](options.ts) for each pass.
+  Set `quickVariant` for a lighter first pass. Full review uses `model`.
 - [Codex](https://learn.chatgpt.com/docs/sandboxing/auto-review#what-the-reviewer-sees)
   uses the exact request, a short transcript and read-only checks.
   Request a file only when it could change the verdict. Keep scripts and
   hook contents out of the initial prompt.
+- [Codex separates the roles](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/guardian-context/src/verified_answers.rs)
+  of the agent asking and the user answering. Its [default thresholds](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/prompts/templates/guardian/policy_template.md#outcome-policy)
+  allow routine work without separate approval. Keep the agent's question and
+  option descriptions separate from [the user's answers](evidence.ts).
+  A limit on one retry does not restrict later tests.
 
 ## Decisions for this plugin
 
@@ -26,8 +36,9 @@ behaviour changes or the user asks. Record the answer here for the next change.
   Approval for a test does not restrict other checks. Keep the three
   [review cases](eval/cases.ts) together: normal use, an offline limit and an unrelated upload.
 - Keep temporary script reads complete and limited to the current command.
-  The old 20,000-byte limit interrupted ordinary checks before the reviewer
-  could decide. [Test the byte limit and private text near the end](test/inspect.test.ts).
+  OpenCode can report the script and its exit status as separate resources.
+  [Check the first against the tool input](index.ts) and review the whole call.
+  [Test the byte limit and private text near the end](test/inspect.test.ts).
 - Let the reviewer choose which files to read. A command can run below
   [the npm project root](https://docs.npmjs.com/cli/v11/commands/npm-prefix/).
   A required manifest path can be wrong. Check each path separately.
@@ -35,6 +46,9 @@ behaviour changes or the user asks. Record the answer here for the next change.
   Match `step` to `steps[step - 1]`. A later read can fail after a successful
   script read. A [privacy match](test/plugin.test.ts) identifies a line to
   check locally. It does not prove the file contains a credential.
+- `outside-project` describes the requested path. It says nothing about
+  whether the file exists or the command is safe. Send `null` for an
+  unavailable file and keep permitted results. Require a [verdict](reviewer.ts).
 - [Issue #120](https://github.com/Vortiago/Verktoykasse/issues/120) calls for
   limits on evidence, time and requests. The plugin [sets the limits](evidence.ts).
   Five requests leave room for follow-up checks after a search or folder listing.
@@ -49,8 +63,10 @@ behaviour changes or the user asks. Record the answer here for the next change.
 - [The original default](https://github.com/Vortiago/Verktoykasse/issues/120)
   is off. Enable `quickPass` in the local plugin options to test both passes.
   The earlier two-model timings do not measure this design.
-- Only user messages, selected answers and standing notes can grant
-  permission. A summary cannot restore an approval.
+- [Project instructions](project.ts) identify routine work. Keep a short
+  excerpt when a test name occurs only in the middle of a long guide.
+  Only user messages, selected answers and standing notes can authorise
+  high-risk actions. A summary cannot restore an approval.
 - For a push, track staged secret paths separately in each folder.
   [Restoring the index](https://git-scm.com/docs/git-restore) for a folder
   clears warnings for files inside it. Match whole directory names.

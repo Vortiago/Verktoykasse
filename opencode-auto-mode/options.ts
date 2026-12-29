@@ -5,6 +5,8 @@ export interface Options {
   model: string
   /** Ask the same reviewer for a yes or no before a full review. */
   quickPass: boolean
+  /** Overrides only the effort of the quick pass. */
+  quickVariant?: string
   /** Judges a call that `model` refuses to judge. Null for none. */
   fallbackModel: string | null
   /** `log` records verdicts and changes nothing. `enforce` applies them. */
@@ -31,6 +33,7 @@ export function resolveOptions(input: Readonly<Record<string, unknown>>): Option
   const {
     model = DEFAULT_MODEL,
     quickPass = false,
+    quickVariant,
     fallbackModel = DEFAULT_FALLBACK_MODEL,
     mode = "log",
     attended = true,
@@ -42,6 +45,9 @@ export function resolveOptions(input: Readonly<Record<string, unknown>>): Option
   if (input.quickModel != null) throw new Error("Remove quickModel. Set quickPass: true to screen calls with the configured model.")
   if (typeof quickPass !== "boolean") {
     throw new Error(`expected quickPass as true or false, got ${JSON.stringify(quickPass)}`)
+  }
+  if (quickVariant !== undefined && (typeof quickVariant !== "string" || !/^[\w.-]+$/.test(quickVariant))) {
+    throw new Error(`expected quickVariant as a variant name, got ${JSON.stringify(quickVariant)}`)
   }
   if (fallbackModel !== null) {
     if (typeof fallbackModel !== "string") {
@@ -61,7 +67,7 @@ export function resolveOptions(input: Readonly<Record<string, unknown>>): Option
   if (typeof timeoutMs !== "number" || !(timeoutMs > 0)) {
     throw new Error(`expected timeoutMs above 0, got ${JSON.stringify(timeoutMs)}`)
   }
-  return { model, quickPass, fallbackModel, mode, attended, classifyAllShell, timeoutMs }
+  return { model, quickPass, quickVariant, fallbackModel, mode, attended, classifyAllShell, timeoutMs }
 }
 
 export function parseModel(name: string): ModelRef {
