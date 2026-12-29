@@ -1,0 +1,215 @@
+// canonical source: sidecar-core/claude-code/follow-session.ts@8944c26 sha256:d1f6b8bad20676297eb31506c9ef1f5ea2bae67feacbbb609de6ef18997f9d02 - @generated vendored copy, do not edit here
+// Connects a job to one Claude Code session. A plugin says what to read and where its view is kept.
+// The hooks, the model calls, the retries and the reminders stay in here.
+import type { EngineInterface, On } from "claude-code"
+import { createSidecar, type Host, type Job, type Message } from "../sidecar.js"
+import { readTranscript, type Reading, type Row } from "./transcript.ts"
+
+/** What a plugin keeps in `$.state` and draws from. */
+export interface View<Data> {
+  data: Data
+  /** The last conversation row the job has read. */
+  cursor?: string
+  busy: boolean
+  problem?: string
+  updatedAt?: number
+  checkedAt?: number
+}
+
+/** The scan of a plugin reads `$.state` keys only as literals, so the plugin passes its own access. */
+export interface Saved<Data> {
+  load(): Promise<View<Data> | null>
+  update(change: (view: View<Data> | null) => View<Data>): Promise<unknown>
+}
+
+export interface Parts<Data> {
+  /** The name of the plugin, as in plugin.json. */
+  self: string
+  job: Job<Data>
+  model: string
+  effort: "low" | "medium" | "high"
+  timeout: { ms: number, problem: string }
+  retryDelaysMs?: readonly number[]
+  readTool: Reading["readTool"]
+}
+
+export interface Follower<Data> {
+  parts: Parts<Data>
+  /** Reads the conversation again, on the person's request. */
+  refresh(): void
+  /** Undefined until a session is attached, and in a run without a person. */
+  live?: Live
+}
+
+type Trigger = "promptDelivered" | "turnEnded" | "turnStopped" | "refresh"
+
+interface Live {
+  look(trigger: Trigger, messageID?: string): void
+  startTurn(): void
+  endTurn(): void
+  keepBeforeCompaction(): Promise<void>
+  /** A message typed during a turn reaches the model, but never becomes a row. */
+  deliver(message: Message): void
+  waitsForOthers: boolean
+  forget(): void
+}
+
+const SESSION = "session"
+const MAX_ROWS = 4_096
+const MAX_REPLY_TOKENS = 8_192
+
+export function createFollower<Data>(parts: Parts<Data>): Follower<Data> {
+  const follower: Follower<Data> = { parts, refresh: () => follower.live?.look("refresh") }
+  return follower
+}
+
+/** Call it once in `register`. Nothing runs until `attachSession`. */
+export function followSession<Data>(on: On, follower: Follower<Data>) {
+  /** Typed during the turn, and not yet delivered to the model. */
+  let typed: string[] = []
+
+  on("prompt.submit", (_, e, next) => {
+    if (e.turnId && e.origin.kind !== "plugin") typed.push(e.text)
+    return next(e)
+  })
+  on("session.append", { door: ["prompt", "delivery"] }, async (_, e, next) => {
+    const appended = await next(e)
+    if (e.agentId) return appended
+    const text = JSON.stringify(e.message.content)
+    const included = typed.filter(one => text.includes(JSON.stringify(one).slice(1, -1)))
+    typed = typed.filter(one => !included.includes(one))
+    if (e.door === "prompt") follower.live?.look("promptDelivered", e.uuid)
+    else if (included.length) {
+      follower.live?.deliver({ id: e.uuid, role: "user", text: included.join("\n\n"), isComplete: true })
+    }
+    return appended
+  })
+  on("turn.start", (_, e, next) => {
+    if (!e.agentId) follower.live?.startTurn()
+    return next(e)
+  })
+  on("classic.Stop", (_, e, next) => {
+    if (follower.live) {
+      follower.live.waitsForOthers = Boolean(e.background_tasks?.length || e.session_crons?.length) || e.permission_mode === "plan"
+    }
+    return next(e)
+  })
+  on("turn.complete", (_, e, next) => {
+    if (!e.agentId) {
+      follower.live?.endTurn()
+      follower.live?.look(e.reason === "answer" ? "turnEnded" : "turnStopped")
+    }
+    return next(e)
+  })
+  on("session.compact", async (_, e, next) => {
+    if (!e.agentId) await follower.live?.keepBeforeCompaction()
+    return next(e)
+  })
+  on("session.end", (_, e, next) => {
+    follower.live?.forget()
+    return next(e)
+  })
+}
+
+/** Call it in `session.start`, which also runs again after a reload. */
+export function attachSession<Data>($: EngineInterface, follower: Follower<Data>, start: { isInteractive: boolean }, saved: Saved<Data>) {
+  if (!start.isInteractive) return
+  const { self, job, model, effort, timeout, retryDelaysMs, readTool } = follower.parts
+  const seen = new Set<string>()
+  let delivered: { after: string | undefined, message: Message }[] = []
+  let messages: { row: string | undefined, message: Message }[] = []
+  let view: View<Data> | null = null
+  let written: Promise<unknown> = Promise.resolve()
+  let isRunning = false
+  let looks = 0
+
+  function write(change: Partial<View<Data>>) {
+    written = written.then(() => saved.update(old => ({ ...(old ?? { data: job.emptyData(), busy: false }), ...change })))
+      .catch(() => {})
+  }
+
+  async function readRows() {
+    const rows = await $.session.messages({ last: MAX_ROWS })
+    return Array.isArray(rows) ? rows as readonly Row[] : []
+  }
+
+  /** Rows up to the cursor were read before a reload. A cursor that is gone means nothing was. */
+  function markSeen(rows: readonly Row[], cursor: string | undefined) {
+    const last = rows.findIndex(row => row.uuid === cursor)
+    const read = new Set(rows.slice(0, last + 1).map(row => row.uuid))
+    for (const { row, message } of messages) if (row && read.has(row)) seen.add(message.id)
+  }
+
+  /** The last row before the first unread message. */
+  function cursorAfter(ids: ReadonlySet<string>) {
+    const firstUnread = messages.findIndex(({ message }) => !ids.has(message.id))
+    return messages.slice(0, firstUnread === -1 ? undefined : firstUnread).findLast(({ row }) => row)?.row
+  }
+
+  const host: Host = {
+    async readMessages() {
+      await written
+      const rows = await readRows()
+      view = await saved.load()
+      messages = rows.flatMap(row => [
+        ...readTranscript([row], { self, isRunning, readTool }).map(message => ({ row: row.uuid, message })),
+        ...delivered.filter(({ after }) => after === row.uuid).map(({ message }) => ({ row: undefined, message })),
+      ])
+      markSeen(rows, view?.cursor)
+      return messages.map(({ message }) => message)
+    },
+    load: () => ({ seen: [...seen], data: view ? view.data : job.emptyData() }),
+    save(_session, state) {
+      for (const id of state.seen) seen.add(id)
+      delivered = delivered.filter(({ message }) => !seen.has(message.id))
+      const checkedAt = Date.now()
+      const isSame = view !== null && JSON.stringify(view.data) === JSON.stringify(state.data)
+      write({
+        data: state.data, cursor: cursorAfter(seen) ?? view?.cursor, checkedAt,
+        updatedAt: isSame && view?.updatedAt ? view.updatedAt : checkedAt,
+      })
+    },
+    async generate(prompt, signal) {
+      const reply = await $.model.complete({ model, effort, prompt, maxTokens: MAX_REPLY_TOKENS, timeoutMs: timeout.ms }, { signal })
+      if (!reply.isAnswered) throw new Error(`The ${model} request failed: ${reply.reason}`)
+      return reply.text
+    },
+    log(_session, entry) {
+      if ("problem" in entry) write({ problem: String(entry.problem) })
+      else if ("report" in entry) write({ problem: undefined })
+    },
+    sleep: (ms, signal) => $.clock.sleep(ms, { signal }).catch(() => {}),
+    canRemind: async () => !isRunning && !follower.live?.waitsForOthers,
+    async remind(_session, text) {
+      await $.prompt.submit({ text })
+      return true
+    },
+  }
+  const sidecar = createSidecar({ job, host, retryDelaysMs, timeout })
+
+  follower.live = {
+    waitsForOthers: false,
+    startTurn() {
+      isRunning = true
+      sidecar.turnStarted(SESSION)
+    },
+    endTurn() { isRunning = false },
+    keepBeforeCompaction: () => sidecar.beforeCompaction(SESSION).catch(() => {}),
+    deliver(message) {
+      void readRows().then(rows => { delivered.push({ after: rows.at(-1)?.uuid, message }) })
+    },
+    look(trigger, messageID) {
+      if (!looks++) write({ busy: true })
+      const look = trigger === "promptDelivered" ? sidecar.promptDelivered(SESSION, messageID) : sidecar[trigger](SESSION)
+      void look.finally(() => { if (!--looks) write({ busy: false }) })
+    },
+    // `/clear` ends the conversation, but the same process goes on with the next one.
+    forget() {
+      sidecar.forget(SESSION)
+      seen.clear()
+      delivered = []
+    },
+  }
+  // A look that a reload cut off can leave the view busy.
+  void saved.load().then(old => { if (old?.busy) write({ busy: false }) })
+}
