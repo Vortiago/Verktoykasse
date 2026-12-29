@@ -208,26 +208,37 @@ test("existing plain text keeps its literal punctuation when the model keeps the
 test("empty, oversized and malformed replies cannot replace a good summary", () => {
   for (const invalid of [
     { pitch: " " }, { pitch: "word ".repeat(151) }, { headline: 42 }, { headline: "" },
-    { pitch: "x".repeat(1501) }, { results: { ...results, rows: [] } },
-    { results: { ...results, rows: [["Median", "2.4 s"]] } },
-    { results: { ...results, scope: false } },
-    { results: { ...results, rows: Array(5).fill(results.rows[0]) } },
-    { results: { ...results, columns: ["Sol", "Luna", "Third"] } },
+    { pitch: "x".repeat(1501) },
   ]) assert.throws(() => apply({ ...summary, ...invalid }, summary))
 })
 
-test("invented figures in prose, sample sizes or values are rejected", () => {
-  for (const reply of [
-    { ...summary, pitch: "Luna is 95% faster." },
-    { ...summary, results: { ...results, scope: "1101 cases" } },
-    { ...summary, results: { ...results, rows: [["Median", "2.4 s", "4.3 s"]] } },
-  ]) assert.throws(() => apply(reply, summary), /figure/)
+test("an unusable table is left out and does not cost the pitch", () => {
+  for (const invalid of [
+    { rows: [] }, { rows: [["Median", "2.4 s"]] }, { rows: Array(5).fill(results.rows[0]) },
+    { scope: false }, { scope: "x".repeat(65) }, { scope: "1101 cases" },
+    { columns: ["Sol", "Luna", "Third"] }, { columns: ["Sol", "Luna 9"] },
+  ]) assert.deepEqual(apply({ ...summary, results: { ...results, ...invalid } }).data, summary, JSON.stringify(invalid))
+})
+
+test("a row with an invented figure is left out, and the other rows stay", () => {
+  const [median, denials] = results.rows
+  for (const invented of [["Median", "2.4 s", "4.3 s"], ["Median of 99", "2.4 s", "4.2 s"]]) {
+    assert.deepEqual(apply({ ...summary, results: { ...results, rows: [invented, denials] } }).data,
+      { ...summary, results: { ...results, rows: [denials] } })
+  }
+  assert.deepEqual(apply({ ...summary, results: { ...results, rows: [median] } }).data?.results?.rows, [median])
+})
+
+test("an invented figure in the headline or pitch rejects the reply", () => {
+  for (const invalid of [{ pitch: "Luna is 95% faster." }, { headline: "Luna is 95% faster" }]) {
+    assert.throws(() => apply({ ...summary, ...invalid }, summary), /figure/)
+  }
 })
 
 test("changing the unit or sign does not turn a known number into a measurement", () => {
   for (const value of ["2.4 ms", "2.4 seconds", "-2.4 s", "6%", "faster", "unknown"]) {
     const table = { columns: ["Sol"], rows: [["Median", value]] }
-    assert.throws(() => apply({ ...summary, results: table }), /measurement/, value)
+    assert.deepEqual(apply({ ...summary, results: table }).data, summary, value)
   }
   assert.throws(() => apply({ ...summary, pitch: "Sol was 6% faster." }), /figure/)
 })
@@ -242,8 +253,9 @@ test("a value cannot drop the minus sign or abbreviate its unit", () => {
   for (const [reported, invented] of [["-2.4 s", "2.4 s"], ["2.4 ms", "2.4 m"], ["-2.4 s and 2.4 ms", "2.4 s"]]) {
     const input = { ...look, unread: [{ ...look.unread[0], text: `Change: ${reported}.` }] }
     const value = (cell: string) => ({ ...summary, results: { columns: ["Sol"], rows: [["Change", cell]] } })
-    assert.throws(() => summaryJob.applyReply(null, value(invented), input), /measurement/, reported)
-    assert.doesNotThrow(() => summaryJob.applyReply(null, value(reported.split(" and ")[0]), input))
+    const rows = (cell: string) => summaryJob.applyReply(null, value(cell), input).data?.results?.rows.length
+    assert.equal(rows(invented), undefined, reported)
+    assert.equal(rows(reported.split(" and ")[0]), 1)
   }
 })
 

@@ -23,7 +23,7 @@ The sidebar headline and the **Results** table use plain text.
 When the session has measurements, **Results** can show up to four metrics
 for one or two alternatives. The model includes the sample size when known
 and marks preliminary results. The sidecar checks figures against the text
-it sent to the model. Check the interpretation against the original results.
+it sent to the model. It leaves out a row that it cannot confirm. Check the interpretation against the original results.
 
 ## Install
 

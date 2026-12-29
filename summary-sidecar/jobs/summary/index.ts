@@ -55,18 +55,25 @@ function copiedMeasurement(text: string, value: string) {
   return new RegExp(`(?<![\\p{L}\\d.+−-])${literal}(?![\\p{L}\\d%/]|[.,]\\d)`, "u").test(text)
 }
 
-function checkFigures(summary: Summary, source: string) {
+const hasKnownFigures = (value: unknown, source: string) => {
   const known = new Set(figures(source))
-  for (const figure of figures(JSON.stringify(summary))) {
-    if (!known.has(figure)) throw new Error("Unsupported figure in the pitch or measurements")
+  return figures(JSON.stringify(value)).every(figure => known.has(figure))
+}
+
+/** The table is an extra. What the conversation does not confirm is left out, and the pitch stays. */
+function confirmedResults(value: unknown, source: string): Results | undefined {
+  let results
+  try {
+    results = readResults(value)
+  } catch {
+    return
   }
-  if (!summary.results) return
+  const { rows, ...heading } = results
+  if (!hasKnownFigures(heading, source)) return
   const text = source.replace(/\s+/g, " ")
-  for (const [, ...values] of summary.results.rows) {
-    for (const value of values) {
-      if (!copiedMeasurement(text, value)) throw new Error("Expected a measurement copied with its unit")
-    }
-  }
+  const confirmed = rows.filter(([label, ...values]) =>
+    hasKnownFigures(label, source) && values.every(cell => copiedMeasurement(text, cell)))
+  return confirmed.length ? { ...heading, rows: confirmed } : undefined
 }
 
 export const summaryJob: Job<Summary | null> = {
@@ -82,12 +89,11 @@ export const summaryJob: Job<Summary | null> = {
     }
     const parsed = readPitch(reply.pitch)
     const { text, ...pitch } = parsed
-    const data: Summary = {
-      headline: line(reply.headline, 72),
-      ...pitch,
-      ...(reply.results == null ? {} : { results: readResults(reply.results) }),
-    }
-    checkFigures({ ...data, pitch: text }, evidence(plainSummary(previous, parsed), look))
+    const headline = line(reply.headline, 72)
+    const source = evidence(plainSummary(previous, parsed), look)
+    if (!hasKnownFigures([headline, text], source)) throw new Error("Unsupported figure in the headline or pitch")
+    const results = confirmedResults(reply.results, source)
+    const data: Summary = { headline, ...pitch, ...(results ? { results } : {}) }
     return { data, report: "updated", reminder: null }
   },
 }
