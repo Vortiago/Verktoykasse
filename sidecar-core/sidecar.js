@@ -302,6 +302,11 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
   };
 }
 
+/** @param {number} minutes @param {string} what */
+export function timeoutAfter(minutes, what) {
+  return { ms: minutes * 60_000, problem: `${what} timed out after ${minutes} ${minutes === 1 ? "minute" : "minutes"}.` };
+}
+
 /** @returns {Turn} */
 const newTurn = () => ({ isFinished: false, hasRead: false, hasReminderWithoutWork: false });
 

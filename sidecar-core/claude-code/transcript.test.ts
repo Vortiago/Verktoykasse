@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { readTranscript, type Row } from "./transcript.ts"
+import { readRow, type Row } from "./transcript.ts"
 
 const reading = { self: "demo", isRunning: false, readTool: (use: { tool: string, text?: string }) => `${use.tool}: ${use.text}` }
 const row = (uuid: string, role: Row["role"], text: string, toolUses: Row["toolUses"] = []): Row => ({ uuid, role, text, toolUses })
-const roleOf = (text: string) => readTranscript([row("1", "user", text)], reading).map(({ role, text }) => [role, text])
+const roleOf = (text: string) => readRow(row("1", "user", text), reading).map(({ role, text }) => [role, text])
 
 test("only the person's own words are a request", () => {
   assert.deepEqual(roleOf("Fix the build"), [["user", "Fix the build"]])
@@ -26,31 +26,31 @@ test("a skill the person starts is a request, and a local command is left out", 
 })
 
 test("an answer and its tools are separate messages, and the row that repeats a result is left out", () => {
-  const messages = readTranscript([
+  const messages = [
     row("1", "assistant", "Running it", [{ tool: "Bash", text: "ok" }, { tool: "Read", text: "file" }]),
     row("2", "user", ""),
-  ], reading)
+  ].flatMap(one => readRow(one, reading))
   assert.deepEqual(messages.map(({ id, role, text }) => [id, role, text]), [
     ["1", "assistant", "Running it"], ["1:0", "tool", "Bash: ok"], ["1:1", "tool", "Read: file"],
   ])
 })
 
 test("a tool without a result is incomplete only while the turn runs", () => {
-  const rows = [row("1", "assistant", "", [{ tool: "Bash" }])]
-  assert.equal(readTranscript(rows, { ...reading, isRunning: true })[0].isComplete, false)
-  assert.equal(readTranscript(rows, reading)[0].isComplete, true)
+  const running = row("1", "assistant", "", [{ tool: "Bash" }])
+  assert.equal(readRow(running, { ...reading, isRunning: true })[0].isComplete, false)
+  assert.equal(readRow(running, reading)[0].isComplete, true)
 })
 
 test("a running tool counts as incomplete even when the job reads only results", () => {
   const readTool = ({ text }: { text?: string }) => text
-  const rows = [row("1", "assistant", "Running it", [{ tool: "Bash" }])]
-  assert.deepEqual(readTranscript(rows, { ...reading, isRunning: true, readTool }).map(({ isComplete }) => isComplete), [true, false])
-  assert.equal(readTranscript(rows, { ...reading, readTool }).length, 1)
+  const running = row("1", "assistant", "Running it", [{ tool: "Bash" }])
+  assert.deepEqual(readRow(running, { ...reading, isRunning: true, readTool }).map(({ isComplete }) => isComplete), [true, false])
+  assert.equal(readRow(running, { ...reading, readTool }).length, 1)
 })
 
 test("a tool the job does not read is left out, and a long message is shortened", () => {
-  const messages = readTranscript(
-    [row("1", "assistant", "x".repeat(7_000), [{ tool: "Bash", text: "ok" }])], { ...reading, readTool: () => undefined })
+  const messages = readRow(
+    row("1", "assistant", "x".repeat(7_000), [{ tool: "Bash", text: "ok" }]), { ...reading, readTool: () => undefined })
   assert.equal(messages.length, 1)
   assert.equal(messages[0].text.length, 6_000)
 })

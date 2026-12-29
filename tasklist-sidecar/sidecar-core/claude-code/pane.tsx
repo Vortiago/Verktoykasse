@@ -1,20 +1,26 @@
-// canonical source: sidecar-core/claude-code/pane.tsx@8944c26 sha256:f1bbc3e31a2475661277798cc724d4237484b3af02ad63c90a4ff78363a1d0bb - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/claude-code/pane.tsx@b2f0a0b sha256:b0ad4256bca99bd892690495f357742db2df8b4c791cbdc5cd6f3d7d74d01a47 - @generated vendored copy, do not edit here
 // One pane for all sidecars. Each plugin draws its own card, and the plugin that opened the pane
 // places the cards of all of them. A plugin that is not installed leaves its place empty.
 import type { EngineInterface, On } from "claude-code"
 
 const PANE = "sidecars"
 
-/** Call it once in `register`. The plugin answers `ui.render` for its own component `card`. */
-export function drawSidecarPane(on: On) {
+/**
+ * Call it once in `register`. The plugin answers `ui.render` for its own component `card`, and
+ * registers the command that opens the pane.
+ */
+export function drawSidecarPane(on: On, { command, title }: { command: string, title: string }) {
+  on("command.run", { command }, async $ => {
+    await openSidecarPane($)
+    return { text: title }
+  })
   on("ui.render", { component: "Pane", requestId: PANE }, async ($, e) => {
     const { Box } = $.ui.resolve(e)
-    return (
-      <Box flexDirection="column" paddingLeft={1}>
-        {await $.ui.render({ plugin: "summary-sidecar", component: "card", props: {} })}
-        {await $.ui.render({ plugin: "tasklist-sidecar", component: "card", props: {} })}
-      </Box>
-    )
+    const cards = await Promise.all([
+      $.ui.render({ plugin: "summary-sidecar", component: "card", props: {} }),
+      $.ui.render({ plugin: "tasklist-sidecar", component: "card", props: {} }),
+    ])
+    return <Box flexDirection="column" paddingLeft={1}>{cards}</Box>
   })
 }
 

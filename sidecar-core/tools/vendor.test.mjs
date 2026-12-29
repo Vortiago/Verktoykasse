@@ -87,7 +87,7 @@ test("a file in a folder of the core keeps its folder, and so do its imports fro
   writeFileSync(join(plugin, "index.ts"), 'import "./sidecar-core/loop.js"\n');
   assert.deepEqual(findDrift("plugin", core).unneeded, ["tool/rows.ts", "tool/session.ts"]);
   vendor("plugin", "123abcd", core);
-  assert.ok(!existsSync(join(plugin, "sidecar-core", "tool")));
+  assert.deepEqual(findDrift("plugin", core), NO_DRIFT);
 });
 
 test("a type import counts, and the gate does not", () => {

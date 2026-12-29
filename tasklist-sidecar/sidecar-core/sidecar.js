@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/sidecar.js@c1278a4 sha256:55c3af9839f97e716d976457e246fb20b569438f30e13a3465dee6c277c33208 - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/sidecar.js@b2f0a0b sha256:ba1019559dec020eda946047b4d1118f3f0e96a9fcea7357b999eaaf3cfe06a7 - @generated vendored copy, do not edit here
 // The loop every sidecar shares: when to look at a conversation, what is new in it, and when to
 // speak up. A job says what to do with the text. A host connects the loop to one tool.
 import { parseJsonReply } from "./json-reply.js";
@@ -301,6 +301,11 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
       run?.controller.abort();
     },
   };
+}
+
+/** @param {number} minutes @param {string} what */
+export function timeoutAfter(minutes, what) {
+  return { ms: minutes * 60_000, problem: `${what} timed out after ${minutes} ${minutes === 1 ? "minute" : "minutes"}.` };
 }
 
 /** @returns {Turn} */

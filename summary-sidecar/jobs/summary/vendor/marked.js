@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * marked v18.4.4 - a markdown parser
  * Copyright (c) 2018-2026, MarkedJS. (MIT License)

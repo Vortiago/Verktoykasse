@@ -4,16 +4,22 @@ import type { EngineInterface, On } from "claude-code"
 
 const PANE = "sidecars"
 
-/** Call it once in `register`. The plugin answers `ui.render` for its own component `card`. */
-export function drawSidecarPane(on: On) {
+/**
+ * Call it once in `register`. The plugin answers `ui.render` for its own component `card`, and
+ * registers the command that opens the pane.
+ */
+export function drawSidecarPane(on: On, { command, title }: { command: string, title: string }) {
+  on("command.run", { command }, async $ => {
+    await openSidecarPane($)
+    return { text: title }
+  })
   on("ui.render", { component: "Pane", requestId: PANE }, async ($, e) => {
     const { Box } = $.ui.resolve(e)
-    return (
-      <Box flexDirection="column" paddingLeft={1}>
-        {await $.ui.render({ plugin: "summary-sidecar", component: "card", props: {} })}
-        {await $.ui.render({ plugin: "tasklist-sidecar", component: "card", props: {} })}
-      </Box>
-    )
+    const cards = await Promise.all([
+      $.ui.render({ plugin: "summary-sidecar", component: "card", props: {} }),
+      $.ui.render({ plugin: "tasklist-sidecar", component: "card", props: {} }),
+    ])
+    return <Box flexDirection="column" paddingLeft={1}>{cards}</Box>
   })
 }
 

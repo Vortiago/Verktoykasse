@@ -6,6 +6,10 @@ const RECENT_COMPLETIONS = 5;
 /** @type {Readonly<Record<import("./tasks.js").Status, string>>} */
 export const MARKS = { pending: "⬜", in_progress: "🔄", blocked: "🚫", waiting: "⏳", completed: "✅" };
 
+/** @param {number} count @param {boolean} isExpanded */
+export const olderLabel = (count, isExpanded) =>
+  `${isExpanded ? "▾" : "▸"} ${count} older completed ${count === 1 ? "task" : "tasks"}`;
+
 /** @template {Pick<import("./tasks.js").Task, "status" | "completionOrder">} T @param {readonly T[]} tasks */
 export function groupTasks(tasks) {
   const completed = newestCompletions(tasks);

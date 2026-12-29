@@ -1,5 +1,6 @@
 // Turns OpenCode's messages into the plain ones the sidecar reads.
 import type { SessionMessageInfo } from "@opencode/client"
+import { formatToolCall } from "../../jobs/tasklist/prompt.js"
 import { isSidecarPrompt, reminderMetadata } from "../../sidecar-core/reminder.ts"
 import type { Message } from "../../sidecar-core/sidecar.js"
 import { shorten } from "../../sidecar-core/transcript.js"
@@ -7,8 +8,6 @@ import { shorten } from "../../sidecar-core/transcript.js"
 export const REMINDER_METADATA = reminderMetadata("tasklist-sidecar")
 
 const MAX_MESSAGE_CHARS = 6_000
-const MAX_TOOL_INPUT_CHARS = 200
-const MAX_TOOL_OUTPUT_CHARS = 300
 
 type AssistantMessage = Extract<SessionMessageInfo, { type: "assistant" }>
 type ToolPart = Extract<AssistantMessage["content"][number], { type: "tool" }>
@@ -52,15 +51,11 @@ function assistantMessages(info: AssistantMessage): Message[] {
 }
 
 function toolText({ name, state }: ToolPart): string {
-  const input = shorten(JSON.stringify(state.input), MAX_TOOL_INPUT_CHARS)
-  return `${name} ${input} -> ${state.status}${toolResult(state)}`
-}
-
-function toolResult(state: ToolPart["state"]): string {
-  if (state.status === "error") return `: ${shorten(state.error.message, MAX_TOOL_OUTPUT_CHARS)}`
-  if (state.status !== "completed") return ""
+  const { input, status } = state
+  if (status === "error") return formatToolCall({ name, input, status, output: state.error.message })
+  if (status !== "completed") return formatToolCall({ name, input, status })
   const output = state.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
   // A shell command that fails still completes as a tool, so its exit code is the result.
   const exit = typeof state.metadata?.exit === "number" ? ` (exit ${state.metadata.exit})` : ""
-  return `${exit}: ${shorten(output, MAX_TOOL_OUTPUT_CHARS)}`
+  return formatToolCall({ name, input, status: status + exit, output })
 }

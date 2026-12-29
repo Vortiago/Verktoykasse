@@ -109,7 +109,8 @@ unchanged. Older summaries show **Update time unknown** until the next
 successful check.
 
 Tool calls, timers, compaction, task reminders and opening a session do
-not trigger checks. Subagents have no summary. Each session runs one check
+not trigger checks. In Claude Code, opening a session with unread messages
+does trigger one. Subagents have no summary. Each session runs one check
 at a time and combines changes that arrive during a check.
 
 ## Slow or failed checks

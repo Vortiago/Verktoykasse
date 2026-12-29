@@ -94,14 +94,7 @@ export function vendor(plugin, revision, core = CORE) {
     mkdirSync(dirname(join(folder, name)), { recursive: true });
     writeFileSync(join(folder, name), stamped(name, revision, readLf(join(core, name))));
   }
-  for (const name of unneeded) removeCopy(folder, name);
-}
-
-/** @param {string} folder @param {string} name */
-function removeCopy(folder, name) {
-  rmSync(join(folder, name));
-  const parent = posix.dirname(name);
-  if (parent !== "." && !filesIn(join(folder, parent)).length) rmSync(join(folder, parent), { recursive: true });
+  for (const name of unneeded) rmSync(join(folder, name));
 }
 
 if (import.meta.main) {

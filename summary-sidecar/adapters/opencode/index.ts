@@ -9,7 +9,7 @@ import { textGenerator } from "../../sidecar-core/generate.ts"
 import { claimLocation } from "../../sidecar-core/ownership.ts"
 import { isOwnRootSession } from "../../sidecar-core/session.ts"
 import { describeSettings, readSettings } from "../../sidecar-core/settings.js"
-import { createSidecar, type Host, type Message } from "../../sidecar-core/sidecar.js"
+import { createSidecar, timeoutAfter, type Host, type Message } from "../../sidecar-core/sidecar.js"
 import { summaryJob, type Summary } from "../../jobs/summary/index.ts"
 import { atDelivery, atTurnEnd, toMessages } from "./messages.ts"
 import type { SummaryTimes } from "../../jobs/summary/timestamp.ts"
@@ -28,9 +28,8 @@ const EVENTS = [
 
 // Allow for long queues on a shared local model server. A retry loses the request's place.
 const DEFAULT_TIMEOUT_MINUTES = 15
-const MS_PER_MINUTE = 60_000
 // Node shortens timer delays above 2,147,483,647 milliseconds to one millisecond.
-const MAX_TIMEOUT_MINUTES = Math.floor(2_147_483_647 / MS_PER_MINUTE)
+const MAX_TIMEOUT_MINUTES = Math.floor(2_147_483_647 / 60_000)
 const PROBLEMS = {
   read: "Could not read the conversation.",
   model: "The summary model request failed.",
@@ -66,10 +65,7 @@ function readTimeout(minutes: unknown = DEFAULT_TIMEOUT_MINUTES) {
     const found = typeof minutes === "number" || minutes === null ? minutes : typeof minutes
     throw new Error(`expected timeoutMinutes as a whole number from 1 to ${MAX_TIMEOUT_MINUTES}, got ${found}`)
   }
-  return {
-    ms: minutes * MS_PER_MINUTE,
-    problem: `Summary update timed out after ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`,
-  }
+  return timeoutAfter(minutes, "Summary update")
 }
 
 // An operation can ignore cancellation. Release the Refresh button even if its promise never settles.

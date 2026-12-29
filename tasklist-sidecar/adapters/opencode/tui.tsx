@@ -6,7 +6,7 @@ import { click } from "../../sidecar-core/click.ts"
 import { modelLabel } from "../../sidecar-core/settings.js"
 import { useWatch } from "../../sidecar-core/use-watch.tsx"
 import { watchSession } from "../../sidecar-core/watch.ts"
-import { groupTasks, MARKS } from "../../jobs/tasklist/display.js"
+import { groupTasks, MARKS, olderLabel } from "../../jobs/tasklist/display.js"
 import { TasklistSidecar, type WireList, type WireTask } from "./rpc.ts"
 import { taskListKey } from "./sidebar.ts"
 
@@ -48,7 +48,7 @@ function OlderTasks(props: { tasks: WireTask[] }) {
         onMouseOut={() => setHovered(false)}
         onMouse={click(toggle)}
       >
-        {expanded() ? "▾" : "▸"} {props.tasks.length} older completed {props.tasks.length === 1 ? "task" : "tasks"}
+        {olderLabel(props.tasks.length, expanded())}
       </text>
       <Show when={expanded()}>
         <TaskRows tasks={props.tasks} />

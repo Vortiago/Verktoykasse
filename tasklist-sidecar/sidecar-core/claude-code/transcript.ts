@@ -1,5 +1,5 @@
-// canonical source: sidecar-core/claude-code/transcript.ts@dfb9f62 sha256:48962dc5268c8695808fdfd5c85fcb4279349aa6ee990764e582408eab7a776d - @generated vendored copy, do not edit here
-// Turns the rows of a Claude Code conversation into the messages a job reads.
+// canonical source: sidecar-core/claude-code/transcript.ts@b2f0a0b sha256:a894e777c1eaa6559cc7aee908a77769f476e0167c6bfa54f5ce86a262945cf5 - @generated vendored copy, do not edit here
+// Turns a row of a Claude Code conversation into the messages a job reads.
 import type { Message, Role } from "../sidecar.js"
 import { shorten } from "../transcript.js"
 
@@ -37,23 +37,18 @@ const SKIPPED = ["<command-name>", "<local-command-", "<system-reminder>", "[Req
 export const sinceCompaction = (rows: readonly Row[]) =>
   rows.slice(Math.max(0, rows.findLastIndex(({ role, text }) => role === "user" && text.startsWith(COMPACTION))))
 
-export function readTranscript(rows: readonly Row[], { self, isRunning, readTool }: Reading): Message[] {
+export function readRow({ uuid, role, text, toolUses = [] }: Row, { self, isRunning, readTool }: Reading): Message[] {
   const messages: Message[] = []
   function add(id: string, role: Role, text: string, isComplete = true) {
     if (text.trim()) messages.push({ id, role, text: shorten(text.trim(), MESSAGE_CHARS), isComplete })
   }
 
-  for (const { uuid, role, text, toolUses = [] } of rows) {
-    if (role === "assistant") add(uuid, "assistant", text)
-    else {
-      const said = readUserRow(text.trim(), self)
-      if (said) add(uuid, said.role, said.text)
-    }
-    for (const [index, use] of toolUses.entries()) {
-      const isPending = isRunning && use.text === undefined
-      // A pending tool holds its place, or its row would count as read before the result arrives.
-      add(`${uuid}:${index}`, "tool", readTool(use) ?? (isPending ? use.tool : ""), !isPending)
-    }
+  const said = role === "assistant" ? { role, text } : readUserRow(text.trim(), self)
+  if (said) add(uuid, said.role, said.text)
+  for (const [index, use] of toolUses.entries()) {
+    const isPending = isRunning && use.text === undefined
+    // A pending tool holds its place, or its result would count as read before it arrives.
+    add(`${uuid}:${index}`, "tool", readTool(use) ?? (isPending ? use.tool : ""), !isPending)
   }
   return messages
 }

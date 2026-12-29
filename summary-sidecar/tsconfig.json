@@ -17,5 +17,5 @@
     "noUnusedParameters": true
   },
   "include": ["sidecar-core", "jobs", "adapters"],
-  "exclude": ["node_modules", "sidecar-core/claude-code", "adapters/claude-code"]
+  "exclude": ["node_modules", "sidecar-core/claude-code", "adapters/claude-code", "jobs/**/vendor/*.js"]
 }

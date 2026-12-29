@@ -18,32 +18,16 @@ export interface Summary {
 
 const MAX_METRICS = 4
 
-function line(value: unknown, max: number): string {
-  if (typeof value !== "string") throw new Error("Expected plain text")
+function plainLine(value: unknown, max: number) {
+  if (typeof value !== "string") return
   const text = value.replace(/[\s\p{Cc}]+/gu, " ").trim()
-  if (!text || text.length > max) throw new Error(`Expected 1 to ${max} characters, got ${text.length}`)
-  return text
+  return text && text.length <= max ? text : undefined
 }
 
 function plainSummary(summary: Summary | null, latest: ReturnType<typeof readPitch>) {
   if (!summary?.markdown) return summary
   const pitch = summary.pitch === latest.pitch ? latest.text : visiblePitch(summary.pitch)
   return { ...summary, pitch }
-}
-
-function readResults(value: unknown): Results {
-  if (!value || typeof value !== "object") throw new Error("Expected a results table")
-  const { scope, columns, rows } = value as Record<string, unknown>
-  if (!Array.isArray(columns) || columns.length < 1 || columns.length > 2) throw new Error("Expected one or two columns")
-  if (!Array.isArray(rows) || rows.length < 1 || rows.length > MAX_METRICS) throw new Error("Expected one to four rows")
-  return {
-    ...(scope == null ? {} : { scope: line(scope, 64) }),
-    columns: columns.map(name => line(name, 32)),
-    rows: rows.map(row => {
-      if (!Array.isArray(row) || row.length !== columns.length + 1) throw new Error("Expected a label and one value per column")
-      return row.map(cell => line(cell, 40))
-    }),
-  }
 }
 
 const figures = (text: string) => text.match(/[+\-−]?\d+(?:[.,]\d+)*%?/g) ?? []
@@ -60,21 +44,26 @@ const hasKnownFigures = (value: unknown, source: string) => {
   return figures(JSON.stringify(value)).every(figure => known.has(figure))
 }
 
-/** The table is an extra. What the conversation does not confirm is left out, and the pitch stays. */
+/** The table is an extra. What is malformed or not confirmed by the conversation is left out, and the pitch stays. */
 function confirmedResults(value: unknown, source: string): Results | undefined {
-  let results
-  try {
-    results = readResults(value)
-  } catch {
-    return
-  }
-  const { rows, ...heading } = results
-  if (!hasKnownFigures(heading, source)) return
+  const { scope, columns, rows } = (value ?? {}) as Record<string, unknown>
+  if (!Array.isArray(columns) || columns.length < 1 || columns.length > 2) return
+  if (!Array.isArray(rows) || rows.length > MAX_METRICS) return
+  const heading = [...columns.map(name => plainLine(name, 32)), ...(scope == null ? [] : [plainLine(scope, 64)])]
+  if (!isComplete(heading) || !hasKnownFigures(heading, source)) return
+
   const text = source.replace(/\s+/g, " ")
-  const confirmed = rows.filter(([label, ...values]) =>
-    hasKnownFigures(label, source) && values.every(cell => copiedMeasurement(text, cell)))
-  return confirmed.length ? { ...heading, rows: confirmed } : undefined
+  const confirmed = rows.flatMap(row => {
+    const cells = Array.isArray(row) ? row.map(cell => plainLine(cell, 40)) : []
+    if (cells.length !== columns.length + 1 || !isComplete(cells)) return []
+    const [label, ...values] = cells
+    return hasKnownFigures(label, source) && values.every(cell => copiedMeasurement(text, cell)) ? [cells] : []
+  })
+  if (!confirmed.length) return
+  return { ...(scope == null ? {} : { scope: heading[columns.length] }), columns: heading.slice(0, columns.length), rows: confirmed }
 }
+
+const isComplete = (lines: (string | undefined)[]): lines is string[] => !lines.includes(undefined)
 
 export const summaryJob: Job<Summary | null> = {
   // The prompt selects the newest evidence. Replaying old batches would cost extra calls per turn.
@@ -89,7 +78,8 @@ export const summaryJob: Job<Summary | null> = {
     }
     const parsed = readPitch(reply.pitch)
     const { text, ...pitch } = parsed
-    const headline = line(reply.headline, 72)
+    const headline = plainLine(reply.headline, 72)
+    if (!headline) throw new Error("Expected a headline of 1 to 72 characters")
     const source = evidence(plainSummary(previous, parsed), look)
     if (!hasKnownFigures([headline, text], source)) throw new Error("Unsupported figure in the headline or pitch")
     const results = confirmedResults(reply.results, source)

@@ -5,25 +5,26 @@ import { summaryJob } from "../../jobs/summary/index.ts"
 import { summaryTimestamp } from "../../jobs/summary/timestamp.ts"
 import { attachSession, createFollower, followSession } from "../../sidecar-core/claude-code/follow-session.ts"
 import { drawSidecarPane, openSidecarPane } from "../../sidecar-core/claude-code/pane.tsx"
+import { timeoutAfter } from "../../sidecar-core/sidecar.js"
 import { readEvidence } from "./tools.ts"
 
-const LOOK_TIMEOUT_MINUTES = 5
 const MINUTE_MS = 60_000
 
 const saved = atom({ plugin: "summary-sidecar", key: "view" } as const, null, { shape: "view-1" })
 
 export const register: Register = (on, options) => {
-  const model = String(options.model ?? "haiku")
+  const model = String(options.model)
   const follower = createFollower({
     self: "summary-sidecar",
     job: summaryJob,
     model,
     effort: "low",
-    timeout: { ms: LOOK_TIMEOUT_MINUTES * MINUTE_MS, problem: `Summary update timed out after ${LOOK_TIMEOUT_MINUTES} minutes.` },
+    timeout: timeoutAfter(5, "Summary update"),
+    retryDelaysMs: [],
     readTool: readEvidence,
   })
   followSession(on, follower)
-  drawSidecarPane(on)
+  drawSidecarPane(on, { command: "summary", title: "Summary" })
 
   on("session.start", async ($, e, next) => {
     attachSession($, follower, e, {
@@ -37,11 +38,6 @@ export const register: Register = (on, options) => {
       $.clock.every(MINUTE_MS, () => $.ui.invalidate("ui.render"))
     }
     return next(e)
-  })
-
-  on("command.run", { command: "summary" }, async $ => {
-    await openSidecarPane($)
-    return { text: "Summary" }
   })
 
   on("ui.render", { plugin: "summary-sidecar", component: "card" }, async ($, e) => {

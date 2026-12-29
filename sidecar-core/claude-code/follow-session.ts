@@ -2,12 +2,12 @@
 // The hooks, the model calls, the retries and the reminders stay in here.
 import type { EngineInterface, On } from "claude-code"
 import { createSidecar, type Host, type Job, type Message } from "../sidecar.js"
-import { readTranscript, sinceCompaction, type Reading, type Row } from "./transcript.ts"
+import { readRow, sinceCompaction, type Reading, type Row } from "./transcript.ts"
 
 /** What a plugin keeps in `$.state` and draws from. */
 export interface View<Data> {
   data: Data
-  /** The last conversation row the job has read. */
+  /** The last message the job has read, with all messages before it. */
   cursor?: string
   busy: boolean
   problem?: string
@@ -40,12 +40,11 @@ export interface Follower<Data> {
   live?: Live
 }
 
-type Trigger = "promptDelivered" | "turnEnded" | "turnStopped" | "refresh"
-
 interface Live {
-  look(trigger: Trigger, messageID?: string): void
-  startTurn(): void
-  endTurn(): void
+  refresh(): void
+  /** `prompt` is the row that started the turn. */
+  turnStarted(prompt?: string): void
+  turnEnded(isAnswer: boolean): void
   keepBeforeCompaction(): Promise<void>
   /** A message typed during a turn reaches the model, but never becomes a row. */
   deliver(message: Message): void
@@ -58,7 +57,7 @@ const MAX_ROWS = 4_096
 const MAX_REPLY_TOKENS = 8_192
 
 export function createFollower<Data>(parts: Parts<Data>): Follower<Data> {
-  const follower: Follower<Data> = { parts, refresh: () => follower.live?.look("refresh") }
+  const follower: Follower<Data> = { parts, refresh: () => follower.live?.refresh() }
   return follower
 }
 
@@ -76,7 +75,7 @@ export function followSession<Data>(on: On, follower: Follower<Data>) {
   on("session.append", { door: ["prompt", "delivery"] }, async (_, e, next) => {
     const appended = await next(e)
     if (e.agentId) return appended
-    const text = JSON.stringify(e.message.content)
+    const text = typed.length ? JSON.stringify(e.message.content) : ""
     const included = typed.filter(one => text.includes(JSON.stringify(one).slice(1, -1)))
     typed = typed.filter(one => !included.includes(one))
     if (e.door === "prompt") prompt = e.uuid
@@ -87,9 +86,7 @@ export function followSession<Data>(on: On, follower: Follower<Data>) {
   })
   on("turn.start", (_, e, next) => {
     if (!e.agentId) {
-      follower.live?.startTurn()
-      // A turn that starts drops the looks before it, so the look at its prompt comes after.
-      if (prompt) follower.live?.look("promptDelivered", prompt)
+      follower.live?.turnStarted(prompt)
       prompt = undefined
     }
     return next(e)
@@ -101,10 +98,7 @@ export function followSession<Data>(on: On, follower: Follower<Data>) {
     return next(e)
   })
   on("turn.complete", (_, e, next) => {
-    if (!e.agentId) {
-      follower.live?.endTurn()
-      follower.live?.look(e.reason === "answer" ? "turnEnded" : "turnStopped")
-    }
+    if (!e.agentId) follower.live?.turnEnded(e.reason === "answer")
     return next(e)
   })
   on("session.compact", async (_, e, next) => {
@@ -123,37 +117,34 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
   const { self, job, model, effort, timeout, retryDelaysMs, readTool } = follower.parts
   const seen = new Set<string>()
   let delivered: { after: string | undefined, message: Message }[] = []
-  let messages: { row: string | undefined, message: Message }[] = []
+  /** Every message of the last read, in order. */
+  let messageIDs: string[] = []
   let view: View<Data> | null = null
   let written: Promise<unknown> = Promise.resolve()
   let isRunning = false
   let looks = 0
-  /** What the person can read. Another error can quote the reply. */
-  const problems = new Set([timeout.problem])
+  const requestFailed = `The ${model} request failed: `
 
   function write(change: Partial<View<Data>>) {
     written = written.then(() => saved.update(old => ({ ...(old ?? { data: job.emptyData(), busy: false }), ...change })))
       .catch(() => {})
   }
 
-  async function readRows() {
-    const rows = await $.session.messages({ last: MAX_ROWS })
+  async function readRows(last = MAX_ROWS) {
+    const rows = await $.session.messages({ last })
     return Array.isArray(rows) ? rows as readonly Row[] : []
   }
 
-  /** Rows up to the cursor were read before a reload. A cursor that is gone means nothing was. */
-  function markSeen(rows: readonly Row[], cursor: string | undefined) {
-    const last = rows.findIndex(row => row.uuid === cursor)
-    const read = new Set(rows.slice(0, last + 1).map(row => row.uuid))
-    for (const { row, message } of messages) if (row && read.has(row)) seen.add(message.id)
+  /** The last message before the first unread one. A message that was typed during a turn is gone after a reload. */
+  function cursor() {
+    const firstUnread = messageIDs.findIndex(id => !seen.has(id))
+    return messageIDs.slice(0, firstUnread === -1 ? undefined : firstUnread)
+      .findLast(id => !delivered.some(({ message }) => message.id === id))
   }
 
-  /** The last row that is read in full. One row can hold a read text and an unread tool result. */
-  function cursorAfter(ids: ReadonlySet<string>) {
-    const firstUnread = messages.findIndex(({ message }) => !ids.has(message.id))
-    if (firstUnread === -1) return messages.findLast(({ row }) => row)?.row
-    const partial = messages[firstUnread].row
-    return messages.slice(0, firstUnread).findLast(({ row }) => row && row !== partial)?.row
+  function look(start: () => Promise<void>) {
+    if (!looks++) write({ busy: true })
+    void start().finally(() => { if (!--looks) write({ busy: false }) })
   }
 
   const host: Host = {
@@ -161,42 +152,40 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
       await written
       const rows = await readRows()
       view = await saved.load()
-      messages = sinceCompaction(rows).flatMap(row => [
-        ...readTranscript([row], { self, isRunning, readTool }).map(message => ({ row: row.uuid, message })),
-        ...delivered.filter(({ after }) => after === row.uuid).map(({ message }) => ({ row: undefined, message })),
+      const messages = sinceCompaction(rows).flatMap(row => [
+        ...readRow(row, { self, isRunning, readTool }),
+        ...delivered.filter(({ after }) => after === row.uuid).map(({ message }) => message),
       ])
-      markSeen(rows, view?.cursor)
-      return messages.map(({ message }) => message)
+      messageIDs = messages.map(({ id }) => id)
+      // Read before a reload. A cursor that is gone means nothing was.
+      for (const id of messageIDs.slice(0, messageIDs.indexOf(view?.cursor ?? "") + 1)) seen.add(id)
+      return messages
     },
     load: () => ({ seen: [...seen], data: view ? view.data : job.emptyData() }),
     save(_session, state) {
       for (const id of state.seen) seen.add(id)
-      delivered = delivered.filter(({ message }) => !seen.has(message.id))
       const checkedAt = Date.now()
       const isSame = view !== null && JSON.stringify(view.data) === JSON.stringify(state.data)
       write({
-        data: state.data, cursor: cursorAfter(seen) ?? view?.cursor, checkedAt,
+        data: state.data, cursor: cursor() ?? view?.cursor, checkedAt, problem: undefined,
         updatedAt: isSame && view?.updatedAt ? view.updatedAt : checkedAt,
       })
+      delivered = delivered.filter(({ message }) => !seen.has(message.id))
     },
     async generate(prompt, signal) {
       const reply = await $.model.complete({ model, effort, prompt, maxTokens: MAX_REPLY_TOKENS, timeoutMs: timeout.ms }, { signal })
-      if (!reply.isAnswered) {
-        const problem = `The ${model} request failed: ${reply.reason}`
-        problems.add(problem)
-        throw new Error(problem)
-      }
+      if (!reply.isAnswered) throw new Error(requestFailed + reply.reason)
       return reply.text
     },
     log(_session, entry) {
-      if ("problem" in entry) {
-        const problem = String(entry.problem)
-        write({ problem: problems.has(problem) ? problem : `The ${model} reply was not usable.` })
-      }
-      else if ("report" in entry) write({ problem: undefined })
+      if (!("problem" in entry)) return
+      const problem = String(entry.problem)
+      // Another error can quote the reply.
+      const isReadable = problem === timeout.problem || problem.startsWith(requestFailed)
+      write({ problem: isReadable ? problem : `The ${model} reply was not usable.` })
     },
     sleep: (ms, signal) => $.clock.sleep(ms, { signal }).catch(() => {}),
-    canRemind: async () => !isRunning && !follower.live?.waitsForOthers,
+    canRemind: async () => !follower.live?.waitsForOthers,
     async remind(_session, text) {
       await $.prompt.submit({ text })
       return true
@@ -206,30 +195,33 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
 
   follower.live = {
     waitsForOthers: false,
-    startTurn() {
+    refresh: () => look(() => sidecar.refresh(SESSION)),
+    turnStarted(prompt) {
       isRunning = true
       sidecar.turnStarted(SESSION)
+      // A turn that starts drops the looks before it, so the look at its prompt comes after.
+      if (prompt) look(() => sidecar.promptDelivered(SESSION, prompt))
     },
-    endTurn() { isRunning = false },
+    turnEnded(isAnswer) {
+      isRunning = false
+      look(() => isAnswer ? sidecar.turnEnded(SESSION) : sidecar.turnStopped(SESSION))
+    },
     keepBeforeCompaction: () => sidecar.beforeCompaction(SESSION).catch(() => {}),
     deliver(message) {
-      void readRows().then(rows => {
+      void readRows(1).then(rows => {
         delivered.push({ after: rows.at(-1)?.uuid, message })
-        this.look("promptDelivered", message.id)
+        look(() => sidecar.promptDelivered(SESSION, message.id))
       })
-    },
-    look(trigger, messageID) {
-      if (!looks++) write({ busy: true })
-      const look = trigger === "promptDelivered" ? sidecar.promptDelivered(SESSION, messageID) : sidecar[trigger](SESSION)
-      void look.finally(() => { if (!--looks) write({ busy: false }) })
     },
     // `/clear` ends the conversation, but the same process goes on with the next one.
     forget() {
       sidecar.forget(SESSION)
       seen.clear()
       delivered = []
+      messageIDs = []
+      view = null
     },
   }
   // The conversation can be older than the plugin, and a reload can cut a look off.
-  follower.live.look("turnStopped")
+  look(() => sidecar.turnStopped(SESSION))
 }

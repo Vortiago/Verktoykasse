@@ -29,17 +29,3 @@ export function summaryTimestamp({ updatedAt, checkedAt }: SummaryTimes, now: nu
   const check = checkedAt > now ? localTime.format(checkedAt) : age(checkedAt, now)
   return `${stamp} · Checked ${check}`
 }
-
-export function watchTimestamp(times: SummaryTimes, show: (label: string) => void) {
-  const dates = [times.updatedAt, times.checkedAt].filter(at => at !== undefined)
-  let timer: ReturnType<typeof setTimeout>
-  function tick() {
-    const now = Date.now()
-    show(summaryTimestamp(times, now))
-    if (!dates.length) return
-    const delays = dates.map(at => at > now ? at - now : MINUTE_MS - (now - at) % MINUTE_MS)
-    timer = setTimeout(tick, Math.min(MINUTE_MS, ...delays))
-  }
-  tick()
-  return () => clearTimeout(timer)
-}

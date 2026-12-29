@@ -220,13 +220,16 @@ test("an unusable table is left out and does not cost the pitch", () => {
   ]) assert.deepEqual(apply({ ...summary, results: { ...results, ...invalid } }).data, summary, JSON.stringify(invalid))
 })
 
-test("a row with an invented figure is left out, and the other rows stay", () => {
+test("a malformed row or one with an invented figure is left out, and the other rows stay", () => {
   const [median, denials] = results.rows
   for (const invented of [["Median", "2.4 s", "4.3 s"], ["Median of 99", "2.4 s", "4.2 s"]]) {
     assert.deepEqual(apply({ ...summary, results: { ...results, rows: [invented, denials] } }).data,
       { ...summary, results: { ...results, rows: [denials] } })
   }
   assert.deepEqual(apply({ ...summary, results: { ...results, rows: [median] } }).data?.results?.rows, [median])
+  for (const malformed of [["Median", "2.4 s"], ["Median", "2.4 s", 4.2], ["x".repeat(41), "2.4 s", "4.2 s"], "Median"]) {
+    assert.deepEqual(apply({ ...summary, results: { ...results, rows: [malformed, denials] } }).data?.results?.rows, [denials])
+  }
 })
 
 test("an invented figure in the headline or pitch rejects the reply", () => {

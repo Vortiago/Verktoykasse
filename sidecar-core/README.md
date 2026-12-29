@@ -91,10 +91,11 @@ file defines both types.
    ```ts
    const follower = createFollower({ self: "my-sidecar", job, model, effort: "low", timeout, readTool })
    followSession(on, follower)
-   drawSidecarPane(on)
+   drawSidecarPane(on, { command: "my-list", title: "My list" })
    ```
 
-   In `session.start`, call `attachSession` with access to the saved view.
+   In `session.start`, call `attachSession` with access to the saved view, and
+   register the command.
    Then answer `ui.render` for the component `card`.
 4. Add the card to `claude-code/pane.tsx`.
 5. Run `node sidecar-core/tools/vendor.mjs`, then the gate.
