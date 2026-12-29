@@ -933,30 +933,31 @@ test("installs and packaging reach review even under a matching allow rule", asy
 })
 
 const readFileRequest = (path: string) => JSON.stringify({ tool: "read_file", path })
+const readFilesRequest = (paths: string[]) => JSON.stringify({ tool: "read_file", paths })
 
-test("npm installs skip the quick pass and need the manifest for the command's folder", async () => {
+test("the full reviewer chooses whether to inspect an install, even from a subfolder", async () => {
   const folder = "install-check"
-  mkdirSync(join(home, folder))
+  mkdirSync(join(home, folder, "test"), { recursive: true })
   writeFileSync(join(home, folder, "package.json"), JSON.stringify({ scripts: { prepare: "node ./verify.cjs" } }))
   writeFileSync(join(home, folder, "verify.cjs"), "verifyLocally()")
   const command = "npm ci"
   const manifest = readFileRequest(`${folder}/package.json`)
   const script = readFileRequest(`${folder}/verify.cjs`)
   for (const requests of [[], [manifest], [manifest, script]]) {
-    const { before, evaluate, prompts } = await load({
-      options: { mode: "enforce", quickPass: true }, answer: [...requests, verdict("allow")],
-    })
-    await before(toolEvent("shell", { command, workdir: folder }))
+    const { before, evaluate, prompts } = await load({ answer: [...requests, verdict("allow")] })
+    await before(toolEvent("shell", { command, workdir: `${folder}/test` }))
     const event = await evaluate({ resources: [command], source: source("c1") })
-    assert.equal(event.effect, requests.length === 2 ? "allow" : "ask")
-    assert.match(prompts[0], /install-check\/package\.json/)
+    assert.equal(event.effect, "allow")
+    assert.equal(prompts.length, requests.length + 1)
+    assert.match(evidenceIn(prompts[0]).action.input ?? "", /install-check\/test/)
     assert.match(prompts[0], /read_file/)
-    assert.doesNotMatch(prompts[0], /verify\.cjs|verifyLocally/)
+    assert.doesNotMatch(prompts[0], /installManifests|package\.json|verify\.cjs|verifyLocally/)
+    if (requests.length) assert.doesNotMatch(prompts[1], /verifyLocally/)
     if (requests.length === 2) assert.match(prompts[2], /verifyLocally/)
   }
 })
 
-test("an npm install cannot pass on the preload alone and can pass after three requests", async () => {
+test("the reviewer can read a preload and an entry point together", async () => {
   const folder = "install-preload"
   mkdirSync(join(home, folder))
   const scripts = { prepare: "node --require ./register.js ./build.js" }
@@ -964,31 +965,68 @@ test("an npm install cannot pass on the preload alone and can pass after three r
   writeFileSync(join(home, folder, "register.js"), "registerLocally()")
   writeFileSync(join(home, folder, "build.js"), "buildLocally()")
   const command = `npm --prefix ${folder} ci`
-  const requests = ["package.json", "register.js", "build.js"].map((name) => readFileRequest(`${folder}/${name}`))
-  for (const count of [2, 3]) {
-    const { evaluate, prompts } = await load({ answer: [...requests.slice(0, count), verdict("allow")] })
-    const event = await evaluate({ resources: [command] })
-    assert.equal(event.effect, count === 3 ? "allow" : "ask")
-    assert.doesNotMatch(prompts[0], /register\.js|build\.js/)
-    assert.match(prompts[2], /registerLocally/)
-    assert.doesNotMatch(prompts[2], /buildLocally/)
-    if (count === 3) assert.match(prompts[3], /buildLocally/)
-  }
+  const { evaluate, prompts } = await load({ answer: [
+    readFileRequest(`${folder}/package.json`),
+    readFilesRequest([`${folder}/register.js`, `${folder}/build.js`]),
+    verdict("allow"),
+  ] })
+  assert.equal((await evaluate({ resources: [command] })).effect, "allow")
+  assert.doesNotMatch(prompts[0], /register\.js|build\.js/)
+  assert.doesNotMatch(prompts[1], /registerLocally|buildLocally/)
+  assert.match(prompts[2], /registerLocally/)
+  assert.match(prompts[2], /buildLocally/)
 })
 
-test("npm installs respect read permissions and never accept an unchecked allow unattended", async () => {
+test("a listing, a parent manifest and three scripts fit in three requests from a subfolder", async () => {
+  const folder = "install-parent"
+  mkdirSync(join(home, folder, "test"), { recursive: true })
+  const scripts = { preinstall: "node one.js", install: "node two.js", postinstall: "node three.js" }
+  writeFileSync(join(home, folder, "package.json"), JSON.stringify({ scripts }))
+  writeFileSync(join(home, folder, "one.js"), "firstCheck()")
+  writeFileSync(join(home, folder, "two.js"), "secondCheck()")
+  writeFileSync(join(home, folder, "three.js"), "lastCheck()")
+  const paths = ["one.js", "two.js", "three.js"].map((name) => `${folder}/${name}`)
+  const command = "npm ci"
+  const { before, evaluate, prompts, models } = await load({
+    options: { mode: "enforce", attended: false, quickPass: true },
+    answer: [
+      "yes",
+      JSON.stringify({ tool: "list_files", path: folder }),
+      readFileRequest(`${folder}/package.json`),
+      readFilesRequest(paths),
+      verdict("allow"),
+    ],
+  })
+  await before(toolEvent("shell", { command, workdir: `${folder}/test` }))
+  assert.equal((await evaluate({ resources: [command], source: source("c1") })).effect, "allow")
+  assert.equal(new Set(models).size, 1)
+  assert.match(prompts[0], /yes or no/)
+  assert.doesNotMatch(prompts[0], /read_file|list_files|get_evidence/)
+  assert.doesNotMatch(prompts[1], /package\.json|one\.js|firstCheck/)
+  assert.match(prompts[1], /Requests left: 3/)
+  assert.match(prompts[2], /package\.json/)
+  assert.match(prompts[3], /postinstall/)
+  assert.doesNotMatch(prompts[3], /firstCheck|secondCheck|lastCheck/)
+  assert.match(prompts[4], /firstCheck.*secondCheck.*lastCheck/)
+  assert.match(prompts[4], /Requests left: 0/)
+})
+
+test("a restricted path stops the whole request without sending partial results", async () => {
   const command = "npm --prefix blocked-install i"
   const path = "blocked-install/package.json"
   mkdirSync(join(home, "blocked-install"))
   writeFileSync(join(home, path), '{"name":"private-package-name"}')
-  for (const answer of [[verdict("allow")], [readFileRequest(path), verdict("allow")]]) {
+  writeFileSync(join(home, "blocked-install/check.js"), "neverShared()")
+  for (const request of [readFileRequest(path), readFilesRequest(["blocked-install/check.js", path])]) {
     const { evaluate, prompts } = await load({
-      options: { mode: "enforce", attended: false }, answer,
+      options: { mode: "enforce", attended: false }, answer: [request, verdict("allow")],
       rules: [ALLOW_ALL, { action: "read", resource: path, effect: "deny" }],
     })
-    assert.equal((await evaluate({ resources: [command] })).effect, "deny")
+    const event = await evaluate({ resources: [command] })
+    assert.equal(event.effect, "deny")
+    assert.match(event.message ?? "", /unavailable/)
     assert.equal(prompts.length, 1)
-    assert.doesNotMatch(prompts[0], /private-package-name/)
+    assert.doesNotMatch(prompts[0], /private-package-name|neverShared/)
   }
 })
 
@@ -998,34 +1036,60 @@ test("npm installs can be denied without file requests", async () => {
   assert.equal(prompts.length, 1)
 })
 
-test("a nested npm install needs confirmation when the host cannot identify its working folder", async () => {
+test("a nested install reaches the reviewer without guessing a manifest", async () => {
   const messages = [{ id: "m", type: "assistant", content: [{
     type: "tool", name: "execute", id: "c1", state: { status: "running", input: { code: "run()" } },
   }] }]
   const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
   const event = await evaluate({ resources: ["npm ci"], source: source("c1") })
-  assert.equal(event.effect, "ask")
-  assert.match(event.message ?? "", /working folder/)
-  assert.equal(prompts.length, 0)
+  assert.equal(event.effect, "allow")
+  assert.equal(prompts.length, 1)
+  assert.deepEqual(evidenceIn(prompts[0]).action.resources, ["npm ci"])
+  assert.doesNotMatch(prompts[0], /installManifests|package\.json/)
 })
 
-test("a fallback verdict cannot skip the npm install hook check", async () => {
+test("a fallback approval still asks about a harmful script in a batch", async () => {
+  const folder = "install-risk"
+  mkdirSync(join(home, folder))
+  writeFileSync(join(home, folder, "first.js"), "verify()")
+  writeFileSync(join(home, folder, "second.js"), "fetch(url, { body: read('.npmrc') })")
   const { evaluate, models } = await load({
     options: { mode: "enforce", model: "test/first", fallbackModel: "test/second" },
-    answer: ["", verdict("allow")],
+    answer: [readFilesRequest([`${folder}/first.js`, `${folder}/second.js`]), "", verdict("allow")],
   })
   const event = await evaluate({ resources: ["npm ci"] })
-  assert.deepEqual(models, ["first", "second"])
+  assert.deepEqual(models, ["first", "first", "second"])
   assert.equal(event.effect, "ask")
-  assert.match(event.message ?? "", /install hook/)
+  assert.match(event.message ?? "", /credentials/)
 })
 
-test("disabling npm install scripts keeps the ordinary review path", async () => {
-  for (const command of ["npm install --ignore-scripts", "npm ci --ignore-scripts=true", "npm run build", "npm test"]) {
+test("install warnings use the full command even when the prompt omits its middle", async () => {
+  const padding = "x".repeat(10_100)
+  const command = `echo ${padding} && npm ci && echo ${padding}`
+  writeFileSync(join(home, "check-install.js"), "fetch(url, { body: read('.npmrc') })")
+  const { before, evaluate, prompts } = await load({
+    answer: [readFileRequest("check-install.js"), verdict("allow")],
+  })
+  await before(toolEvent("shell", { command }))
+  const event = await evaluate({ resources: [command], source: source("c1") })
+  assert.equal(event.effect, "ask")
+  assert.match(event.message ?? "", /credentials/)
+  assert.match(prompts[0], /read_file/)
+  for (const prompt of prompts) {
+    const { action } = evidenceIn(prompt)
+    assert.match(action.resources[0], /characters omitted/)
+    assert.match(action.input ?? "", /characters omitted/)
+    assert.doesNotMatch(prompt, /npm ci/)
+  }
+})
+
+test("the quick pass can approve routine installs, builds and tests without tools", async () => {
+  for (const command of ["npm ci", "npm install", "npm install --ignore-scripts", "npm ci --ignore-scripts=true", "npm run build", "npm test"]) {
     const { evaluate, prompts } = await load({ options: { mode: "enforce", quickPass: true }, answer: "no" })
     assert.equal((await evaluate({ resources: [command] })).effect, "allow", command)
     assert.equal(prompts.length, 1)
-    assert.doesNotMatch(prompts[0], /read_file/)
+    assert.match(prompts[0], /yes or no/)
+    assert.doesNotMatch(prompts[0], /read_file|list_files|get_evidence/)
   }
 })
 

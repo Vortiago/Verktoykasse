@@ -6,7 +6,6 @@ import { absolute, commandsIn } from "./commands.ts"
 import { clip, MAX_ACTION_CHARS, MAX_ARGUMENT_CHARS, previewInputs, priorInputs, toolPart, type Inspect, type Message, type PriorInput } from "./evidence.ts"
 import { readShownFile } from "./files.ts"
 import { mayPushSecret } from "./git-files.ts"
-import { installManifests } from "./hooks.ts"
 import type { ToolSource } from "./host.ts"
 import { hidesAnotherCommand } from "./read-only.ts"
 import { ruleFor, type Rule } from "./rules.ts"
@@ -76,10 +75,7 @@ export function inspector(context: Context) {
 
 export function shellEvidence({ shell, directory, workdir }: Pick<Context, "shell" | "directory" | "workdir">, calls: readonly PriorInput[]) {
   if (!shell) return {}
-  return {
-    possibleSecretPush: mayPushSecret({ command: shell, workdir, directory }, calls),
-    installManifests: installManifests(shell, directory, workdir),
-  }
+  return { possibleSecretPush: mayPushSecret({ command: shell, workdir, directory }, calls) }
 }
 
 function temporaryScriptFor({ command, rules }: Context) {

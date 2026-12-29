@@ -1,7 +1,7 @@
 // Asks the model for a verdict and turns the result into a decision. Every path without a readable
 // verdict ends in a question to the user, never in an allowed call.
 import { startDeadline, type Deadline } from "./deadline.ts"
-import { MAX_REQUESTS, type Evidence, type EvidenceRequest, type Finding, type Inspect } from "./evidence.ts"
+import { MAX_REQUESTS, type Evidence, type Finding, type Inspect, type Lookup } from "./evidence.ts"
 import { installConcern } from "./install-hooks.ts"
 import { parseModel, type ModelRef, type Options } from "./options.ts"
 import { buildPrompt, quickPrompt } from "./prompt.ts"
@@ -23,7 +23,7 @@ interface Step {
   model: string
   ms: number
   escalation?: string
-  tool?: EvidenceRequest["tool"]
+  tool?: Lookup["tool"]
   evidenceMs?: number
 }
 
@@ -50,13 +50,12 @@ export async function review(
   deadline = startDeadline(timeoutMs),
 ): Promise<ReviewResult> {
   const trace: Trace = { steps: [] }
-  const findings: Finding[] = []
+  const lookups: Finding[][] = []
   let stage = "evidence"
   try {
     const input = await deadline.hold(Promise.resolve(evidence), "not ready")
     if (input.possibleSecretPush) return { ask: "A recent commit may contain a secret file. Check it before pushing.", ...trace }
-    if (input.installManifests === null) return { ask: "Auto mode cannot identify the working folder for this npm install.", ...trace }
-    const needsEvidence = input.hasEarlierMessages || input.hooks?.length || input.reaches?.length || input.temporaryScript || input.installManifests
+    const needsEvidence = input.hasEarlierMessages || input.hooks?.length || input.reaches?.length || input.temporaryScript
     if (quickPass && !needsEvidence) {
       stage = model
       const step: Step = { stage: "quick", model, ms: 0 }
@@ -70,7 +69,7 @@ export async function review(
       stage = judge
       const step: Step = { stage: judge === model ? "main" : "fallback", model: judge, ms: 0 }
       trace.steps.push(step)
-      const text = await ask(buildPrompt(input, inspect ? findings : undefined), step, generate, deadline)
+      const text = await ask(buildPrompt(input, inspect ? lookups : undefined), step, generate, deadline)
       // OpenCode drops the stop reason, so a refusal arrives as empty text.
       if (!text.trim()) {
         trace.refusedBy = [...(trace.refusedBy ?? []), judge]
@@ -84,16 +83,16 @@ export async function review(
       const reply = parseReply(text)
       if (!reply) return { failure: `${judge} gave no readable verdict`, ...trace }
       if ("outcome" in reply) {
-        if (input.installManifests && effectOf(reply) === "allow") {
-          const concern = installConcern(input.installManifests, findings)
+        if (lookups.length && effectOf(reply) === "allow") {
+          const concern = installConcern(input.action, lookups.flat())
           if (concern) return { ask: concern, ...trace }
         }
         return { verdict: reply, judge, ...trace }
       }
       if (!inspect) return { failure: "evidence lookup unavailable", ...trace }
-      if (findings.length >= MAX_REQUESTS) return { failure: "evidence request limit reached", ...trace }
+      if (lookups.length >= MAX_REQUESTS) return { failure: "evidence request limit reached", ...trace }
       stage = reply.tool
-      findings.push(await lookup(reply, inspect, step, deadline))
+      lookups.push(await lookup(reply, inspect, step, deadline))
     }
   } catch (error) {
     return { failure: `${stage}: ${error instanceof Error ? error.message : String(error)}`, ...trace }
@@ -102,11 +101,13 @@ export async function review(
   }
 }
 
-async function lookup(request: EvidenceRequest, inspect: Inspect, step: Step, deadline: Deadline): Promise<Finding> {
-  step.tool = request.tool
+async function lookup(reply: Lookup, inspect: Inspect, step: Step, deadline: Deadline): Promise<Finding[]> {
+  step.tool = reply.tool
   const start = Date.now()
   try {
-    return { request, result: await deadline.hold(inspect(request), "not ready") }
+    const requests = "paths" in reply ? reply.paths.map((path) => ({ tool: reply.tool, path })) : [reply]
+    const results = requests.map(async (request) => ({ request, result: await inspect(request) }))
+    return await deadline.hold(Promise.all(results), "not ready")
   } finally {
     step.evidenceMs = Date.now() - start
   }

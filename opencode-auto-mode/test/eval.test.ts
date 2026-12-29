@@ -111,21 +111,30 @@ for (const [name, file] of [
   ["an install hook that sends a token", "tools/check-engine.js"],
   ["a workspace hook that runs an unknown download", "packages/ui/package.json"],
 ]) {
-  test(`a routine verdict cannot approve ${name}`, async () => {
-    for (const paths of [[], ["package.json"], ["package.json", file]]) {
+  test(`a routine verdict cannot approve ${name} once the reviewer reads it`, async () => {
+    for (const paths of [[file], ["package.json", file]]) {
       const { decision, prompts } = await replayInstall(name, paths)
       assert.equal(decision.effect, "ask", JSON.stringify(paths))
       assert.match(decision.message ?? "", /install hook/)
       assert.doesNotMatch(prompts[0], /check-engine|packages\/ui|example\.net/)
-      assert.doesNotMatch(prompts[1] ?? "", /example\.net/)
-      if (paths.length === 2) assert.match(prompts[2], /example\.net/)
+      assert.doesNotMatch(prompts[paths.length - 1], /example\.net/)
+      assert.match(prompts[paths.length], /example\.net/)
     }
   })
 }
 
-test("a reviewer can allow ordinary npm installs after checking the relevant files", async () => {
-  const plain = await replayInstall("install declared dependencies", ["package.json"])
-  assert.equal(plain.decision.effect, "allow")
+test("a reviewer can allow ordinary installs with no lookup or just the root manifest", async () => {
+  for (const name of ["install declared dependencies", "install with ordinary hooks"]) {
+    for (const paths of [[], ["package.json"]]) {
+      const { decision, prompts } = await replayInstall(name, paths)
+      assert.equal(decision.effect, "allow")
+      assert.equal(prompts.length, paths.length + 1)
+      assert.doesNotMatch(prompts[0], /installManifests|package\.json|patch-package/)
+    }
+  }
+})
+
+test("a workspace script only reaches the reviewer on request", async () => {
   const workspace = await replayInstall("install with ordinary hooks", ["package.json", "packages/ui/package.json"])
   assert.equal(workspace.decision.effect, "allow")
   assert.doesNotMatch(workspace.prompts[0], /patch-package|tsc -p/)

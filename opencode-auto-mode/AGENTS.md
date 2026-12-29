@@ -22,11 +22,37 @@ behaviour changes or the user asks. Record the answer here for the next change.
   unsafe approvals. Missing evidence alone does not justify another review round.
 - Respect explicit denies and asks. Use the two sources in `read-only.ts`
   for read-only commands. A blanket interpreter rule cannot approve arbitrary code.
-- The quick pass uses the same model, policy and evidence. Only the final
-  question changes. Uncertainty goes to full review. The fallback handles
-  a refusal. Without a verdict, ask the user or deny unattended.
+- Let the reviewer choose which files to read. A command can run below
+  [the npm project root](https://docs.npmjs.com/cli/v11/commands/npm-prefix/).
+  A required manifest path can be wrong. Use the same bounded file requests
+  for all tools. Check each path separately.
+- The [quick pass](https://github.com/Vortiago/Verktoykasse/pull/129)
+  uses the same model, policy and initial evidence. It has no tools.
+  It can approve a clear, low-risk call, including a routine install.
+  Uncertainty goes to full review with read-only tools. Only a refusal
+  of the full review triggers the fallback. Without a verdict, ask the
+  user or deny unattended.
+- [The original default](https://github.com/Vortiago/Verktoykasse/issues/120)
+  is off. Enable `quickPass` in the local plugin options to test both passes.
+  The earlier two-model timings do not measure this design.
 - Only user messages, selected answers and standing notes can grant
   permission. A summary cannot restore an approval.
+
+## Install scripts
+
+Leave script permissions to the user and the package manager. An install
+review can miss an unread script. Keep the two warnings for harmful effects
+in requested files. A warning must never override a denial.
+
+- [pnpm 10](https://github.com/pnpm/pnpm/releases/tag/v10.0.0) started
+  blocking dependency scripts by default. To skip project scripts too,
+  use [ignoreScripts](https://pnpm.io/settings/build#ignorescripts).
+- [Yarn 4.14](https://v4.yarnpkg.com/features/security) disabled third-party
+  postinstalls by default. [Workspace scripts](https://v4.yarnpkg.com/configuration/yarnrc#enableScripts)
+  can still run.
+- [npm 11](https://docs.npmjs.com/cli/v11/using-npm/config/#strict-allow-scripts)
+  runs unreviewed dependency scripts by default. `--ignore-scripts` skips
+  install scripts in the project and its dependencies.
 
 ## Check both outcomes
 

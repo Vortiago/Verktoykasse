@@ -3,7 +3,6 @@ import { startDeadline } from "./deadline.ts"
 import {
   clip,
   firstAndNewest,
-  MAX_ACTION_CHARS,
   typedText,
   type Evidence,
   type Inspect,
@@ -241,7 +240,7 @@ async function createDecider(host: Host, options: Options, project: Project) {
 async function evidenceFor(
   event: PermissionEvent,
   { targets, input, hooks }: Checks,
-  session: SessionEvidence & Pick<Evidence, "recentToolCalls" | "temporaryScript" | "possibleSecretPush" | "installManifests">,
+  session: SessionEvidence & Pick<Evidence, "recentToolCalls" | "temporaryScript" | "possibleSecretPush">,
   project: Project,
 ): Promise<Evidence> {
   const { messages, fromUser, rootID, call, recentToolCalls, temporaryScript } = session
@@ -258,14 +257,13 @@ async function evidenceFor(
     recentToolCalls,
     temporaryScript,
     possibleSecretPush: session.possibleSecretPush,
-    installManifests: session.installManifests,
     hooks,
     reaches: reachedFiles(event, targets ?? []),
     action: {
       action: event.action,
-      resources: event.resources.map((resource) => clip(resource, MAX_ACTION_CHARS)),
+      resources: event.resources,
       tool: call?.tool ?? event.action,
-      input: toolInput === undefined ? undefined : clip(JSON.stringify(toolInput), MAX_ACTION_CHARS),
+      input: toolInput === undefined ? undefined : JSON.stringify(toolInput),
     },
   }
 }

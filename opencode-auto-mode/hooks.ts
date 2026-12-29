@@ -20,7 +20,7 @@ export async function checkHooks(command: string, directory: string, workdir = "
   for (const { folder, program, args, words } of commandsIn(command)) {
     const cwd = absolute(folder, start)
     if (programName(program) === "git") {
-      for (const path of await hookFiles(gitCall(args, cwd))) files.add(relativePath(directory, path))
+      for (const path of await hookFiles(gitCall(args, cwd))) files.add(relative(directory, path).split(sep).join("/"))
     }
     const task = packageTask(words)
     if (!task) continue
@@ -30,23 +30,10 @@ export async function checkHooks(command: string, directory: string, workdir = "
   return { route: files.size ? "review" : route, files: [...files] }
 }
 
-/** Names only. The reviewer must request each manifest through read_file. */
-export function installManifests(command: string, directory: string, workdir: string | null = ".") {
-  if (!/npm/i.test(command)) return
-  const paths = new Set<string>()
-  for (const { folder, program, words } of commandsIn(command, absolute(workdir ?? ".", directory))) {
-    if (["echo", "printf"].includes(programName(program))) continue
-    const task = packageTask(words)
-    if (!task?.runsInstallHooks) continue
-    if (workdir === null) return null
-    const path = join(absolute(task.path, folder), "package.json")
-    paths.add(relativePath(directory, path))
-  }
-  if (paths.size) return [...paths]
-}
-
-function relativePath(directory: string, path: string) {
-  return relative(directory, path).split(sep).join("/")
+export function mayRunInstallHooks(command: string): boolean {
+  return /npm/i.test(command) && commandsIn(command).some(({ program, words }) =>
+    !["echo", "printf"].includes(programName(program)) && packageTask(words)?.runsInstallHooks,
+  )
 }
 
 function packageTask(words: string[]) {

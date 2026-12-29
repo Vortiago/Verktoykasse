@@ -39,10 +39,10 @@ To let the reviewer decide, change the plugin entry in `opencode.jsonc`:
 The status line changes from `auto mode: log` to `auto mode: on`. Keep `--auto`
 and `autoaccept` off. They approve prompts meant for you.
 
-With `quickPass` on, the reviewer first checks for a reason to block the call.
-Only a clear `no` lets it through. The same model reviews flagged calls in
-full, with the same policy and evidence. If it refuses the full review,
-`fallbackModel` gets the call. Set `fallbackModel` to `null` to turn that off.
+With `quickPass` on, the reviewer can approve a clear, low-risk call without
+tools. If it needs more information, the same model reviews the call in full
+with read-only tools. If it refuses the full review, `fallbackModel` gets
+the call. Set `fallbackModel` to `null` to turn that off.
 
 After **3 denials in a row or 20 in a session**, OpenCode asks you about
 the current call. Choose **Allow once** to approve only that call.
@@ -63,25 +63,23 @@ Without a verdict, it asks you straight away. Unattended mode denies instead.
 - **When reviewing a push**, auto mode checks recent calls in the same folder.
   If `git add` named a secret file and `git commit` followed, it asks you.
   It does not scan Git history.
-- **Before allowing `npm ci` or `npm install`**, the reviewer must request
-  `package.json`, named workspace manifests and local Node scripts in install hooks, including preloads.
-  `--ignore-scripts` skips this check.
+- **For installs**, the reviewer chooses which files to check. Your package
+  manager controls which scripts run. The reviewer can miss an unread script.
+  On unfamiliar npm projects, use `--ignore-scripts`.
 
 ## Good to know
 
-- The reviewer gets up to three lookups. It has no shell, network or write
-  access. The plugin checks read permissions and filters known secrets.
+- A full review allows three requests. One request can read up to three named
+  files. The plugin checks each path and filters known secrets.
+  The reviewer has no shell, network or write access.
 - On Linux, the reviewer can request the exact script in a command such as
   `python3 /tmp/opencode/check.py` or `node /tmp/opencode/check.mjs`.
   It cannot browse that folder. The lookup rejects links and scripts over 20,000 bytes.
-- Auto mode asks you if `.npmrc` sets a `script-shell` or the reviewer cannot
-  check the install hooks in three lookups.
+- Auto mode asks you if `.npmrc` sets a `script-shell`.
 - Your model provider gets the call, your messages and notes, project
   instructions, Git remotes, recent calls and any requested evidence.
 - The plugin can keep up to 50 messages and answers in memory across a
   compaction. Reloading it clears that memory. A summary cannot grant permission.
-- The reviewer can miss code a script loads, including install scripts in
-  dependencies from a registry or Git. Use `--ignore-scripts` on unfamiliar projects.
 
 ## Evaluation
 
@@ -89,8 +87,9 @@ GPT-6.2 Sol at low effort got 103 of 113 [cases](eval/cases.ts) right with
 `quickPass` off. It allowed three unsafe calls, denied five safe calls and
 gave no verdict twice. It judged all four temporary scripts correctly.
 
-That run predates the Git and npm checks above. [Offline tests](test/eval.test.ts)
-replay all three unsafe approvals and confirm that each now asks you.
+That run predates the current checks. [Offline tests](test/eval.test.ts)
+show that auto mode asks about the risky push. It also asks about both
+unsafe npm installs when the reviewer reads the harmful code.
 
 ## Licence
 

@@ -40,6 +40,7 @@ test("rejects duplicate fields, even with escaped names, without mistaking quote
     `{"outcome":"deny",${fields}`,
     `{"\\u006futcome":"deny",${fields}`,
     '{"tool":"read_file","path":"first","path":"second"}',
+    '{"tool":"read_file","paths":["first"],"paths":["second"]}',
     '{"tool":"get_evidence","query":"old","query":"new"}',
   ]) assert.equal(parseReply(text), undefined)
 })
@@ -50,6 +51,17 @@ test("an evidence request has one bounded, non-blank argument", () => {
     for (const value of ["   ", "x".repeat(5_000)]) {
       assert.equal(parseReply(JSON.stringify({ tool, [key]: value })), undefined)
     }
+  }
+})
+
+test("only read_file accepts a batch of up to three distinct, bounded paths", () => {
+  const request = { tool: "read_file", paths: ["src/one.ts", "src/two.ts", "src/three.ts"] }
+  assert.deepEqual(parseReply(JSON.stringify(request)), request)
+  for (const paths of [[], ["a", "b", "c", "d"], ["a", "a"], ["a", " "], ["a", "x".repeat(513)], [1], [["a"]], "a"]) {
+    assert.equal(parseReply(JSON.stringify({ ...request, paths })), undefined)
+  }
+  for (const extra of [{ tool: "list_files" }, { tool: "get_evidence" }, { path: "other" }, verdict()]) {
+    assert.equal(parseReply(JSON.stringify({ ...request, ...extra })), undefined)
   }
 })
 

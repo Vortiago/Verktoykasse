@@ -28,8 +28,6 @@ export interface Evidence {
   delegatedTask?: string
   recentToolCalls: ToolCall[]
   hooks?: string[]
-  /** Project manifests for npm installs that can run scripts. Null if the working folder is unknown. */
-  installManifests?: string[] | null
   /** The only absolute path read_file accepts for this review. */
   temporaryScript?: string
   /** A recent commit followed a git add that named a secret in the same folder. */
@@ -44,6 +42,8 @@ export type EvidenceRequest =
   | { tool: "get_evidence"; query: string }
   | { tool: "get_evidence"; inputRef: number }
 
+export type Lookup = EvidenceRequest | { tool: "read_file"; paths: string[] }
+
 export interface Finding {
   request: EvidenceRequest
   result: string | { userMessages: string[]; results: string[] }
@@ -52,6 +52,8 @@ export interface Finding {
 export type Inspect = (request: EvidenceRequest) => Promise<Finding["result"]>
 
 export const MAX_REQUESTS = 3
+// Related files share a round trip. Each still needs its own permission check.
+export const MAX_FILES_PER_REQUEST = 3
 export const MAX_ARGUMENT_CHARS = 512
 export const MAX_ACTION_CHARS = 20_000
 
@@ -194,10 +196,6 @@ export function clip(text: string, limit: number): string {
   if (text.length <= limit) return text
   const half = Math.floor(limit / 2)
   return `${text.slice(0, half)}[${text.length - 2 * half} characters omitted]${text.slice(-half)}`
-}
-
-export function isClipped(text: string): boolean {
-  return /\[\d+ characters omitted\]/.test(text)
 }
 
 export function withoutCredentials(remote: string): string {
