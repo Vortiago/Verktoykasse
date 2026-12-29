@@ -97,7 +97,7 @@ export function followSession<Data>(on: On, parts: Parts<Data>): Follower<Data> 
     return next(e)
   })
   on("session.compact", async ($, e, next) => {
-    await follower.live?.keepBeforeCompaction()
+    if (!e.agentId) await follower.live?.keepBeforeCompaction()
     return next(e)
   })
   on("session.end", ($, e, next) => {
