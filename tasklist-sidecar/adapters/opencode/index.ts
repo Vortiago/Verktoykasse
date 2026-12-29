@@ -4,9 +4,11 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
-import { createFileStore } from "../../core/file-store.js"
-import { readSettings, type Settings } from "../../core/settings.js"
-import { createSidecar, type Host } from "../../core/sidecar.js"
+import { createFileStore } from "../../sidecar-core/file-store.js"
+import { textGenerator } from "../../sidecar-core/generate.ts"
+import { claimLocation } from "../../sidecar-core/ownership.ts"
+import { describeSettings, readSettings } from "../../sidecar-core/settings.js"
+import { createSidecar, type Host } from "../../sidecar-core/sidecar.js"
 import { tasklistJob } from "../../jobs/tasklist/index.js"
 import { formatTaskContext } from "../../jobs/tasklist/prompt.js"
 import { toMessages } from "./messages.ts"
@@ -38,17 +40,13 @@ const EVENT_TYPES = [
   "session.revert.committed",
 ] as const
 
-// OpenCode can load the plugin again and drop the older copy without its cleanup, for example when a
-// config change and a reload overlap. Two copies would then follow each session. The global is shared
-// by every copy, also when OpenCode imports the module anew. It holds the running copy per location.
-const RUNNING = Symbol.for("tasklist-sidecar.running")
-const shared = globalThis as { [RUNNING]?: Map<string, AbortController> }
-
 export default Plugin.define({
   id: "tasklist-sidecar",
   async setup(ctx) {
     const settings = readSettings(ctx.options)
-    const controller = takeOver(ctx.location)
+    const { signal, takeOver, release } = claimLocation("tasklist-sidecar", ctx.location)
+    takeOver()
+    stopLegacyCopy(ctx.location)
     const store = createFileStore(STATE_DIRECTORY)
     const problems = new Map<string, string>()
     const tasksOf = (sessionID: string) => (store.load(sessionID)?.data ?? tasklistJob.emptyData()).list.tasks
@@ -59,19 +57,16 @@ export default Plugin.define({
         const { sessionID } = input as { sessionID: string }
         const problem = problems.get(sessionID)
         // The contract has no undefined: a key without text fails the whole call.
-        return { tasks: tasksOf(sessionID), ...describe(settings), ...(problem === undefined ? {} : { problem }) }
+        return { tasks: tasksOf(sessionID), ...describeSettings(settings), ...(problem === undefined ? {} : { problem }) }
       },
     })
 
-    const turns = await followTurns(ctx, controller.signal)
+    const turns = await followTurns(ctx, signal)
     const host: Host = {
       ...store,
       ...turns.host,
       readMessages: async (sessionID) => toMessages(await ctx.session.context({ sessionID })),
-      async generate(prompt, signal) {
-        const model = { ...settings.model, variant: settings.effort }
-        return (await ctx.experimental.generate.text({ model, prompt }, { signal })).text
-      },
+      generate: textGenerator(ctx, settings),
       log(sessionID, entry) {
         store.log(sessionID, { ...settings, ...entry })
         if (typeof entry.problem === "string") problems.set(sessionID, entry.problem)
@@ -85,7 +80,7 @@ export default Plugin.define({
     await injectAfterCompaction(ctx, compacted, tasksOf)
 
     const sidecar = createSidecar({
-      job: tasklistJob, host, signal: controller.signal,
+      job: tasklistJob, host, signal,
       timeout: { ms: LOOK_TIMEOUT_MINUTES * 60_000, problem: `Update timed out after ${LOOK_TIMEOUT_MINUTES} minutes.` },
     })
     await ctx.session.hook("compaction", ({ sessionID }) =>
@@ -107,23 +102,19 @@ export default Plugin.define({
     prune()
     const pruning = setInterval(prune, PRUNE_INTERVAL_MS)
     pruning.unref()
-    controller.signal.addEventListener("abort", () => clearInterval(pruning))
-    void followSessions(ctx, { sidecar, tree, compacted, turns }, controller.signal)
-    return () => controller.abort()
+    signal.addEventListener("abort", () => clearInterval(pruning))
+    void followSessions(ctx, { sidecar, tree, compacted, turns }, signal)
+    return release
   },
 })
 
-function takeOver({ directory, workspaceID }: Context["location"]): AbortController {
-  const running = (shared[RUNNING] ??= new Map())
-  const location = JSON.stringify([directory, workspaceID])
-  running.get(location)?.abort()
-  const controller = new AbortController()
-  running.set(location, controller)
-  return controller
-}
-
-function describe({ model, effort }: Settings) {
-  return { model: `${model.providerID}/${model.id}`, ...(effort === undefined ? {} : { effort }) }
+/** Versions before the shared core registered the running copy here, so an update can find one that never got its cleanup. */
+function stopLegacyCopy({ directory, workspaceID }: Context["location"]) {
+  const shared = globalThis as { [key: symbol]: Map<string, AbortController> | undefined }
+  const running = shared[Symbol.for("tasklist-sidecar.running")]
+  const key = JSON.stringify([directory, workspaceID])
+  running?.get(key)?.abort()
+  running?.delete(key)
 }
 
 // A summary can lose the list, so the first model call after a compaction gets it once. It goes in as

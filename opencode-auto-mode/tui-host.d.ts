@@ -26,7 +26,7 @@ declare module "@opentui/solid/jsx-runtime" {
       text: {
         fg?: unknown; wrapMode?: "none"; selectable?: boolean; children?: unknown
         onMouseOver?: () => void; onMouseOut?: () => void
-        onMouseUp?: (event: { button: number; isDragging?: boolean; stopPropagation(): void }) => void
+        onMouse?: (event: { type: string; button: number; isDragging?: boolean; stopPropagation(): void }) => void
       }
       box: {
         flexDirection?: "row"; justifyContent?: "space-between"; flexShrink?: number

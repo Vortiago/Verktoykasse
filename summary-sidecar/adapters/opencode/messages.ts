@@ -1,13 +1,14 @@
 // Only the visible conversation and short excerpts of completed commands can supply evidence.
 import type { SessionMessageInfo } from "@opencode/client"
-import type { Message } from "../../core/sidecar.js"
-import { shorten } from "../../core/transcript.js"
+import { isSidecarPrompt } from "../../sidecar-core/reminder.ts"
+import type { Message } from "../../sidecar-core/sidecar.js"
+import { shorten } from "../../sidecar-core/transcript.js"
 
 const MESSAGE_CHARS = 6_000
 const RESULT_CHARS = 1_500
 
 function isUserRequest(info: SessionMessageInfo) {
-  return info.type === "user" && info.metadata?.source !== "tasklist-sidecar" && Boolean(info.text.trim())
+  return info.type === "user" && !isSidecarPrompt(info) && Boolean(info.text.trim())
 }
 
 export function atDelivery(infos: readonly SessionMessageInfo[], inboxID: string) {

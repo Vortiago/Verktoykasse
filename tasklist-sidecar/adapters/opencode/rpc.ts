@@ -1,4 +1,6 @@
 import { Rpc } from "@opencode/plugin/rpc"
+import { SESSION_INPUT } from "../../sidecar-core/session.ts"
+import { STATUS_PROPERTIES, type SidecarStatus } from "../../sidecar-core/settings.js"
 
 export interface WireTask {
   id: string
@@ -8,22 +10,9 @@ export interface WireTask {
   completionOrder?: number
 }
 
-export interface WireList {
+export interface WireList extends SidecarStatus {
   tasks: WireTask[]
-  /** The sidecar's model, as `provider/model`. */
-  model: string
-  /** Absent when the model uses its own default. */
-  effort?: string
-  /** Why the last look failed. Absent when it worked. */
-  problem?: string
 }
-
-const SESSION_INPUT = {
-  type: "object",
-  properties: { sessionID: { type: "string" } },
-  required: ["sessionID"],
-  additionalProperties: false,
-} as const
 
 /** The contract between the server half and the sidebar. */
 export const TasklistSidecar = Rpc.define({
@@ -49,9 +38,7 @@ export const TasklistSidecar = Rpc.define({
               additionalProperties: false,
             },
           },
-          model: { type: "string" },
-          effort: { type: "string" },
-          problem: { type: "string" },
+          ...STATUS_PROPERTIES,
         },
         required: ["tasks", "model"],
         additionalProperties: false,

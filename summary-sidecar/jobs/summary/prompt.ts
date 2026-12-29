@@ -1,6 +1,6 @@
 // The sidecar sees a bounded excerpt even when it first joins a long session.
-import type { Look } from "../../core/sidecar.js"
-import { shorten, transcriptExcerpt } from "../../core/transcript.js"
+import type { Look } from "../../sidecar-core/sidecar.js"
+import { shorten, transcriptExcerpt } from "../../sidecar-core/transcript.js"
 import type { Summary } from "./index.ts"
 import { MAX_WORDS } from "./pitch.ts"
 

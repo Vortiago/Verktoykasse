@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { applyChanges, emptyList } from "./tasks.js";
 
-/** @param {import("../../core/sidecar.js").Role} role @param {string} text */
+/** @param {import("../../sidecar-core/sidecar.js").Role} role @param {string} text */
 const message = (role, text) => ({ id: text, role, text, isComplete: true });
 
 const REQUEST = message("user", "Please fix the login bug and update the README.");

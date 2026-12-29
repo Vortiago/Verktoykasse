@@ -1,7 +1,11 @@
 // The sidebar half. One component in the `sidebar.content` slot shows the session's task list. It
 // asks the server for the list, so it works against a remote server.
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import { ErrorBoundary, For, Show, createMemo, createSignal, on, onCleanup, onMount } from "solid-js"
+import { ErrorBoundary, For, Show, createMemo, createSignal, on } from "solid-js"
+import { click } from "../../sidecar-core/click.ts"
+import { modelLabel } from "../../sidecar-core/settings.js"
+import { useWatch } from "../../sidecar-core/use-watch.tsx"
+import { watchSession } from "../../sidecar-core/watch.ts"
 import { TasklistSidecar, type WireList, type WireTask } from "./rpc.ts"
 import { sidebarTasks, taskListKey } from "./sidebar.ts"
 
@@ -30,7 +34,6 @@ function OlderTasks(props: { tasks: WireTask[] }) {
   const context = usePlugin()
   const [expanded, setExpanded] = createSignal(false)
   const [hovered, setHovered] = createSignal(false)
-  let pressed = false
   const toggle = () => { setExpanded(value => !value) }
   context.keymap.layer(() => ({
     mode: "global",
@@ -50,14 +53,7 @@ function OlderTasks(props: { tasks: WireTask[] }) {
         fg={hovered() ? context.theme.text.base : context.theme.text.muted}
         onMouseOver={() => setHovered(true)}
         onMouseOut={() => setHovered(false)}
-        onMouseDown={event => { pressed = event.button === 0 }}
-        onMouseDrag={() => { pressed = false }}
-        onMouseUp={event => {
-          if (!pressed || event.button !== 0 || event.isDragging) return
-          pressed = false
-          event.stopPropagation()
-          toggle()
-        }}
+        onMouse={click(toggle)}
       >
         {expanded() ? "▾" : "▸"} {props.tasks.length} older completed {props.tasks.length === 1 ? "task" : "tasks"}
       </text>
@@ -72,31 +68,20 @@ function Tasks(props: { readonly sessionID: string }) {
   const context = usePlugin()
   const rpc = context.client.rpc(TasklistSidecar)
   const [list, setList] = createSignal<WireList>()
+  const directory = createMemo(() => context.data.session.get(props.sessionID)?.location.directory)
 
-  const refresh = async () => {
-    try {
-      setList((await rpc.list({ sessionID: props.sessionID })) as WireList)
-    } catch {
-      // The server half may be absent, or the server may be down. Keep the last list.
-    }
-  }
-
-  let stop: (() => void) | undefined
-  // Read on connect, then follow the server's `updated` event. A reconnect replaces the listener.
-  const watch = () => {
-    stop?.()
-    void refresh()
-    stop = rpc.events.on("updated", (event) => {
-      if (event.data.sessionID === props.sessionID) void refresh()
-    })
-  }
-
-  onMount(() => {
-    watch()
-    const off = context.data.on("server.connected", watch)
-    onCleanup(() => {
-      off()
-      stop?.()
+  useWatch(directory, () => setList(undefined), path => {
+    const { sessionID } = props
+    return watchSession({
+      data: context.data,
+      updates: rpc.events,
+      sessionID,
+      directory: path,
+      read: async () => await rpc.list({ sessionID }, { location: { directory: path } }) as WireList,
+      show: setList,
+      lost() {
+        // The server half may be absent, or the server may be down. Keep the last list.
+      },
     })
   })
 
@@ -117,10 +102,8 @@ function Tasks(props: { readonly sessionID: string }) {
         <Show when={list()?.problem}>
           <text fg={muted()}>Sidecar failed: {list()?.problem}</text>
         </Show>
-        <Show when={list()?.model}>
-          <text fg={muted()} wrapMode="none">
-            {list()?.model} · {list()?.effort ?? "default effort"}
-          </text>
+        <Show when={list()}>
+          {(current: () => WireList) => <text fg={muted()} wrapMode="none">{modelLabel(current())}</text>}
         </Show>
       </ErrorBoundary>
     </box>

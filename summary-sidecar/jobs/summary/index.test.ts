@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import type { Look } from "../../core/sidecar.js"
+import type { Look } from "../../sidecar-core/sidecar.js"
 import { summaryJob, type Summary } from "./index.ts"
 import { visiblePitch } from "./pitch.ts"
 

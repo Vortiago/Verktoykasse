@@ -1,6 +1,7 @@
 // Follows the sessions of one server, and compacts one when its turn ends too large, or when it
 // sits idle until just before its prompt cache expires.
-import { cacheLifetime, IDLE_SHARE, idleMinimum, turnEndLimit } from "./limits.js";
+import { cacheLifetime, contextSize, IDLE_SHARE, idleMinimum, turnEndLimit } from "./limits.js";
+import { isSameModel } from "./settings.js";
 
 /** @typedef {import("./settings.js").ModelRef} ModelRef */
 /** @typedef {import("./settings.js").Settings} Settings */
@@ -91,7 +92,7 @@ export function createCompactor({ host, settingsFor, changed }) {
       }) : undefined,
     ]);
     // The next request goes to another model, which has no cache of this session to save.
-    const sameModel = model?.providerID === session.model.providerID && model.id === session.model.id;
+    const sameModel = isSameModel(model, session.model);
     // A new turn cancelled this timer during the read, and may have started its own.
     if (!ownTimer || session.idleTimer !== ownTimer) return;
     session.idleAt = undefined;
@@ -150,7 +151,7 @@ export function createCompactor({ host, settingsFor, changed }) {
      */
     status(sessionID, model) {
       const session = sessions.get(sessionID);
-      const sameModel = !model || (model.providerID === session?.model.providerID && model.id === session.model.id);
+      const sameModel = !model || isSameModel(model, session?.model);
       return {
         ...(sameModel && session?.size && !session.compacted ? { size: session.size } : {}),
         ...(sameModel && session?.idleAt ? { idleAt: session.idleAt } : {}),
@@ -193,9 +194,9 @@ export function createCompactor({ host, settingsFor, changed }) {
      * @param {Tokens} tokens
      * @param {string} [messageID]
      */
-    async stepEnded(sessionID, { input, output, cache }, messageID) {
+    async stepEnded(sessionID, tokens, messageID) {
       const session = sessions.get(sessionID);
-      const size = input + cache.read + cache.write + output;
+      const size = contextSize(tokens);
       if (!session) {
         if (messageID) orphaned.set(sessionID, { messageID, size });
         return;

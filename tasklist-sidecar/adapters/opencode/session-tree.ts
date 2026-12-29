@@ -1,8 +1,10 @@
 // One small file per root session, with its state and its subagents as a tree. A dashboard reads the
 // files, so it needs no access to OpenCode itself.
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import type { SessionInfo } from "@opencode/client"
+import { replaceFile, sessionPath } from "../../sidecar-core/json-files.ts"
+import { isBusy } from "../../sidecar-core/session.ts"
 
 interface Source {
   /** Where the files go. */
@@ -27,7 +29,7 @@ const holds = (node: Node, sessionID: string): boolean =>
 
 export function createSessionTree({ directory, location, now, get, children, roots }: Source) {
   mkdirSync(directory, { recursive: true })
-  const pathFor = (sessionID: string) => join(directory, `${sessionID.replace(/[^\w.-]/g, "_")}.json`)
+  const pathFor = (sessionID: string) => sessionPath(directory, sessionID, ".json")
   const remove = (sessionID: string) => rmSync(pathFor(sessionID), { force: true })
 
   async function findRoot(sessionID: string): Promise<SessionInfo> {
@@ -40,10 +42,7 @@ export function createSessionTree({ directory, location, now, get, children, roo
     if (root.time.archived !== undefined) return remove(root.id)
     const node = await describe(root)
     const file = { ...node, directory: root.location.directory, viewedAt: root.time.viewed ?? null, updatedAt: now() }
-    // A rename never shows a reader half a file. The random part keeps two writers apart.
-    const temporary = `${pathFor(root.id)}.${Math.random().toString(36).slice(2)}.tmp`
-    writeFileSync(temporary, `${JSON.stringify(file)}\n`)
-    renameSync(temporary, pathFor(root.id))
+    replaceFile(pathFor(root.id), `${JSON.stringify(file)}\n`)
   }
 
   async function describe(session: SessionInfo): Promise<object> {
@@ -111,16 +110,17 @@ export function createSessionTree({ directory, location, now, get, children, roo
   }
 }
 
-function stateOf({ id, title, agent, model, outcome, time }: SessionInfo) {
-  const isBusy = time.busy !== undefined && time.busy > (time.idle ?? 0)
+function stateOf(session: SessionInfo) {
+  const { id, title, agent, model, outcome, time } = session
+  const busy = isBusy(session)
   return {
     id,
     title: title ?? null,
     agent: agent ?? null,
     model: model ? `${model.providerID}/${model.id}` : null,
     startedAt: time.created,
-    busySince: isBusy ? time.busy : null,
-    idleSince: isBusy ? null : (time.idle ?? time.updated),
-    outcome: isBusy ? null : (outcome ?? null),
+    busySince: busy ? time.busy : null,
+    idleSince: busy ? null : (time.idle ?? time.updated),
+    outcome: busy ? null : (outcome ?? null),
   }
 }
