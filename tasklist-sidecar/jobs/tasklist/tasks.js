@@ -1,8 +1,8 @@
 // The task list, and the only way it changes: a list of changes, each checked before it applies.
-import { shorten } from "../../core/transcript.js";
+import { shorten } from "../../sidecar-core/transcript.js";
 
-/** @typedef {import("../../core/sidecar.js").Message} Message */
-/** @typedef {import("../../core/sidecar.js").Role} Role */
+/** @typedef {import("../../sidecar-core/sidecar.js").Message} Message */
+/** @typedef {import("../../sidecar-core/sidecar.js").Role} Role */
 /** @typedef {typeof STATUSES[number]} Status */
 /** `source` says who wanted the task: the user asked for it, or the main model planned it. */
 /** @typedef {{ id: string, subject: string, status: Status, source: "user" | "model", completionOrder?: number }} Task */

@@ -1,8 +1,8 @@
 // Each update is one prompt. Unchanged instructions and earlier messages share a cacheable prefix.
-import { formatTranscript } from "../../core/transcript.js";
+import { formatTranscript } from "../../sidecar-core/transcript.js";
 import { formatTasks, isOpen, newestCompletions } from "./tasks.js";
 
-/** @typedef {import("../../core/sidecar.js").Look} Look */
+/** @typedef {import("../../sidecar-core/sidecar.js").Look} Look */
 
 // About 6,000 tokens. Long turns can fill several batches.
 export const MAX_UNREAD_CHARS = 24_000;

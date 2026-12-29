@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { click, openModels } from "./dialog.ts";
+import { openModels } from "./dialog.ts";
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -34,34 +34,15 @@ function sidebar(t) {
   return { open, calls, models, listeners, shown, dialog: context.ui.dialog, dismiss: () => dismiss() };
 }
 
-test("a left click opens a large centred dialog and reads the session's location", async (t) => {
+test("the dialog opens large and centred, and reads the session's location", async (t) => {
   const app = sidebar(t);
-  const stopPropagation = t.mock.fn();
-  const mouse = click(app.open);
-  mouse({ type: "down", button: 2 });
-  mouse({ type: "up", button: 2, stopPropagation });
-  mouse({ type: "down", button: 0 });
-  mouse({ type: "up", button: 0, isDragging: true, stopPropagation });
-  assert.deepEqual(app.calls, []);
-  assert.equal(app.models.mock.callCount(), 0);
-  mouse({ type: "down", button: 0 });
-  mouse({ type: "up", button: 0, stopPropagation });
+  app.open();
   await settle();
-  assert.equal(stopPropagation.mock.callCount(), 1);
   assert.deepEqual(app.calls, ["Compaction", { size: "large", centered: true }]);
   assert.deepEqual(app.models.mock.calls[0].arguments, [{ sessionID: "s" }, { location: { directory: "/project" } }]);
   assert.deepEqual(app.shown.at(-1), [{ id: "current" }]);
   app.dismiss();
   assert.equal(app.listeners.size, 0);
-});
-
-test("a captured drag ends with an ordinary release that must not open the dialog", (t) => {
-  const open = t.mock.fn();
-  const mouse = click(open);
-  const stopPropagation = t.mock.fn();
-  for (const type of ["down", "drag", "drag-end", "up"]) mouse({ type, button: 0, stopPropagation });
-  assert.equal(open.mock.callCount(), 0);
-  assert.equal(stopPropagation.mock.callCount(), 0);
 });
 
 test("a burst of updates from one reload needs only one new catalogue read", async (t) => {

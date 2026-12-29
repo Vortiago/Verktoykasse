@@ -9,7 +9,9 @@ import { createCompactor, type Host } from "./core/compactor.js"
 import { createLog } from "./core/log.js"
 import { replacePrompt } from "./core/prompt.js"
 import { cacheLifetime, effectiveWindow, idleMinimum, turnEndLimit, type Window } from "./core/limits.js"
-import { readLog, readSidebar, type Settings } from "./core/settings.js"
+import { isSameModel, readLog, readSidebar, type Settings } from "./core/settings.js"
+import { claimLocation } from "./sidecar-core/ownership.ts"
+import { isBusy, isOwnRootSession } from "./sidecar-core/session.ts"
 import { createWindows } from "./windows.ts"
 import { Compaction } from "./rpc.ts"
 import { recoverTimers } from "./recovery.ts"
@@ -44,6 +46,7 @@ function limits(providerID: string, settings: Settings, input: Window, ttl?: str
 export default Plugin.define({
   id: "auto-compact",
   async setup(ctx) {
+    const { signal, takeOver, release } = claimLocation("auto-compact", ctx.location)
     const log = createLog({
       file: join(homedir(), ".opencode", "auto-compact", "log.jsonl"),
       everything: readLog(ctx.options),
@@ -92,28 +95,26 @@ export default Plugin.define({
     }
     await usePrompt(ctx, log, readFileSync(new URL("./prompt.md", import.meta.url), "utf8").trim())
 
-    const controller = new AbortController()
     const touched = new Set<string>()
     let recovering = true
     try {
-      await windows.start(controller.signal, compactor.accountChanged)
+      await windows.start(signal, compactor.accountChanged)
     } catch (error) {
-      controller.abort()
+      release()
       throw error
     }
-    void followSessions(ctx, compactor, log, controller.signal, changed, id => {
+    if (!takeOver()) return rpc.dispose()
+    signal.addEventListener("abort", compactor.dispose)
+    void followSessions(ctx, compactor, log, signal, changed, id => {
       if (recovering) touched.add(id)
     })
-    void recoverTimers({ ctx, host, compactor, windows, signal: controller.signal, touched }).catch(error => {
-      if (!controller.signal.aborted) log({ event: "error", during: "idle recovery", error: String(error) })
+    void recoverTimers({ ctx, host, compactor, windows, signal, touched }).catch(error => {
+      if (!signal.aborted) log({ event: "error", during: "idle recovery", error: String(error) })
     }).finally(() => {
       recovering = false
       touched.clear()
     })
-    return () => {
-      controller.abort()
-      compactor.dispose()
-    }
+    return release
   },
 })
 
@@ -121,17 +122,17 @@ function createHost(ctx: Context, log: Log, windows: ReturnType<typeof createWin
   return {
     async readSession(sessionID) {
       try {
-        const { parentID, time, location, model } = await ctx.session.get({ sessionID })
-        // Each location has its own copy of this plugin. A subagent ends for good when its turn ends.
-        const followed = !parentID && !time.archived && location.directory === ctx.location.directory
-        return { followed, model, busy: (time.busy ?? 0) > (time.idle ?? 0), idleSince: time.idle }
+        const session = await ctx.session.get({ sessionID })
+        const { time, model } = session
+        const followed = isOwnRootSession(session, ctx.location.directory)
+        return { followed, model, busy: isBusy(session), idleSince: time.idle }
       } catch {
         return { followed: false } // The session was deleted after the event.
       }
     },
-    async readModel({ providerID, id }) {
+    async readModel(ref) {
       const { data } = await ctx.model.list()
-      const model = data.find((candidate) => candidate.providerID === providerID && candidate.id === id)
+      const model = data.find((candidate) => isSameModel(candidate, ref))
       return model && { window: model.limit, ttl: model.settings?.cache?.ttl }
     },
     async readRequest(sessionID, messageID) {
@@ -145,7 +146,7 @@ function createHost(ctx: Context, log: Log, windows: ReturnType<typeof createWin
     },
     async hasRunningSubagent(sessionID) {
       const { data } = await ctx.session.list({ parentID: sessionID })
-      return data.some(({ time }) => time.busy !== undefined && time.busy > (time.idle ?? 0))
+      return data.some(isBusy)
     },
     async compact(sessionID) {
       await ctx.session.compact({ sessionID })

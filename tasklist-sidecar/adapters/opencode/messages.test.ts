@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { SessionMessageInfo } from "@opencode/client"
+import { reminderMetadata } from "../../sidecar-core/reminder.ts"
 import { REMINDER_METADATA, toMessages } from "./messages.ts"
 
 const time = { created: 1, completed: 2 }
@@ -31,5 +32,6 @@ test("a running message is incomplete", () => {
 
 test("a prompt of the sidecar itself is a reminder, not the user", () => {
   assert.equal(read({ id: "m", type: "user", time, text: "check", metadata: REMINDER_METADATA })[0].role, "reminder")
+  assert.equal(read({ id: "m", type: "user", time, text: "check", metadata: reminderMetadata("other-sidecar") })[0].role, "notice")
   assert.equal(read({ id: "m", type: "user", time, text: "check" })[0].role, "user")
 })

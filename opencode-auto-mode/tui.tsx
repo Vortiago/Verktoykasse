@@ -1,9 +1,12 @@
 // The footer opens a read-only view of the current session's reviews.
-import { useTerminalDimensions, type JSX } from "@opentui/solid"
-import { Index, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import type { JSX } from "@opentui/solid"
+import { Index, Show, createMemo, createSignal } from "solid-js"
 import { MAX_FILES_PER_REQUEST, MAX_REQUESTS } from "./evidence.ts"
 import type { ReviewStatus, Status } from "./rpc.ts"
-import { click, decisionLabel, watchStatus, type StatusContext } from "./status-line.ts"
+import { click } from "./sidecar-core/click.ts"
+import { DialogHeader, fitContent } from "./sidecar-core/dialog-frame.tsx"
+import { useWatch } from "./sidecar-core/use-watch.tsx"
+import { decisionLabel, watchStatus, type StatusContext } from "./status-line.ts"
 
 type Colour = JSX.IntrinsicElements["text"]["fg"]
 interface Colours {
@@ -67,11 +70,9 @@ function ReviewRow(props: { review: () => ReviewStatus; mode: Status["mode"]; te
 
 function Details(props: { context: Context; status: Status; sessionID?: string }) {
   const { context } = props
-  const dimensions = useTerminalDimensions()
   const text = () => context.theme.surface("dialog").text
-  const [height, setHeight] = createSignal(1)
   // Leave room for the header, padding and dialog margins in a short terminal.
-  const bodyHeight = () => Math.min(height(), Math.max(2, dimensions().height - 8))
+  const body = fitContent(8)
   const empty = () => {
     if (!props.sessionID) return "Open a session to see its reviews."
     if (!props.status.reviews) return "Loading reviews…"
@@ -79,12 +80,9 @@ function Details(props: { context: Context; status: Status; sessionID?: string }
   }
   return (
     <box paddingX={2} paddingY={1} gap={1}>
-      <box flexDirection="row" justifyContent="space-between">
-        <text fg={text().base}><strong>Auto mode</strong> · {LABEL[props.status.mode]}</text>
-        <text selectable={false} fg={text().muted} onMouseUp={click(() => context.ui.dialog.clear())}>Close · esc</text>
-      </box>
-      <scrollbox focused height={bodyHeight()} scrollX={false}>
-        <box flexShrink={0} gap={1} onSizeChange={function () { setHeight(this.height) }}>
+      <DialogHeader text={text()} close={() => context.ui.dialog.clear()}><strong>Auto mode</strong> · {LABEL[props.status.mode]}</DialogHeader>
+      <scrollbox focused height={body.height()} scrollX={false}>
+        <box flexShrink={0} gap={1} onSizeChange={body.measure}>
           <Show when={props.status.model} fallback={
             <text fg={text().feedback.warning.base}>Check the auto mode options in opencode.jsonc. The reviewer cannot run.</text>
           }>
@@ -125,18 +123,10 @@ function StatusLine(props: { context: Context; sessionID?: string }) {
   const directory = createMemo(() => props.sessionID
     ? context.data.session.get(props.sessionID)?.location.directory
     : (context.location ?? context.data.location.default()).directory)
-  let watch: ReturnType<typeof watchStatus> | undefined
-
-  createEffect(() => {
-    const path = directory()
-    setStatus(undefined)
-    if (!path) return
-    watch = watchStatus(context, props.sessionID, path, setStatus)
-    onCleanup(watch.dispose)
-  })
+  const watch = useWatch(directory, () => setStatus(undefined), path => watchStatus(context, props.sessionID, path, setStatus))
 
   function open() {
-    watch?.open(() => <Show when={status()}>{(value) => <Details context={context} status={value()} sessionID={props.sessionID} />}</Show>)
+    watch()?.open(() => <Show when={status()}>{(value) => <Details context={context} status={value()} sessionID={props.sessionID} />}</Show>)
   }
 
   context.keymap.layer(() => ({
@@ -150,7 +140,7 @@ function StatusLine(props: { context: Context; sessionID?: string }) {
         <text
           fg={hovered() ? context.theme.text.feedback.info.base : current().mode === "log" ? context.theme.text.muted : context.theme.text.base}
           selectable={false} wrapMode="none"
-          onMouseOver={() => setHovered(true)} onMouseOut={() => setHovered(false)} onMouseUp={click(open)}
+          onMouseOver={() => setHovered(true)} onMouseOut={() => setHovered(false)} onMouse={click(open)}
         >
           auto mode: {LABEL[current().mode]}
         </text>

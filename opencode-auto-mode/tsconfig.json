@@ -17,5 +17,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["*.ts", "*.tsx", "eval/*.ts", "test/*.ts"]
+  "include": ["sidecar-core", "*.ts", "*.tsx", "eval/*.ts", "test/*.ts"]
 }

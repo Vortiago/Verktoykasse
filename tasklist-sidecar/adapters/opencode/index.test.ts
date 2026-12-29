@@ -8,7 +8,7 @@ import type { Context } from "@opencode/plugin/promise/plugin"
 import { REMINDER_METADATA } from "./messages.ts"
 import { sidebarTasks } from "./sidebar.ts"
 import type { WireList } from "./rpc.ts"
-import { createFileStore } from "../../core/file-store.js"
+import { createFileStore } from "../../sidecar-core/file-store.js"
 
 // The plugin finds its state under the home directory when it loads, so the home moves first.
 const home = mkdtempSync(join(tmpdir(), "tasklist-sidecar-"))
@@ -304,6 +304,16 @@ test("a second copy for the same directory takes over from one that never got it
   await current.emit("session.inbox.delivered", { inboxID: "m1" })
   assert.equal(dropped.looks.length, 0)
   assert.equal(current.looks.length, 1)
+})
+
+test("an update stops a running copy from before the shared core", async () => {
+  const shared = globalThis as { [key: symbol]: Map<string, AbortController> | undefined }
+  const old = new AbortController()
+  const key = Symbol.for("tasklist-sidecar.running")
+  shared[key] = new Map([[JSON.stringify(["/work", undefined]), old]])
+  await loadPlugin("updated")
+  assert.ok(old.signal.aborted)
+  delete shared[key]
 })
 
 test("the last step of a turn leaves its look to the end of the turn", async () => {

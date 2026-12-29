@@ -1,5 +1,6 @@
 // What the reviewer sees at first. Only the main reviewer can request more evidence.
 import type { ToolSource } from "./host.ts"
+import { isSidecarPrompt } from "./sidecar-core/reminder.ts"
 
 export interface PriorInput {
   tool: string
@@ -160,7 +161,7 @@ function selectedAnswers(input: unknown, answers: unknown): UserMessage[] {
 }
 
 export function typedText(message: Message): string[] {
-  if (message.metadata?.source === "tasklist-sidecar") return []
+  if (isSidecarPrompt(message)) return []
   return message.type === "user" && message.text?.trim() ? [message.text] : []
 }
 

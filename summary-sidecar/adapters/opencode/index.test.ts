@@ -546,11 +546,14 @@ test("an older reply cannot clear a failed read of a newer request", async t => 
   assert.equal(app.signals[1].aborted, true)
 })
 
-test("a failed write keeps the saved summary and hides the file path", async () => {
+test("a failed write keeps the saved summary and hides the file path", async t => {
   const app = await load("save-failure")
   await app.emit("session.inbox.delivered")
   const saved = await app.get()
-  mkdirSync(join(home, ".opencode", "summary-sidecar", "save-failure.json.tmp"))
+  // Reserve the writer's temporary path without changing permissions on the saved pitch.
+  t.mock.method(Math, "random", () => 0.5)
+  const suffix = Math.random().toString(36).slice(2)
+  mkdirSync(join(home, ".opencode", "summary-sidecar", `save-failure.json.${suffix}.tmp`))
   app.messages.push(answer)
   app.reply(async () => JSON.stringify(updated))
   await app.emit("session.execution.succeeded")

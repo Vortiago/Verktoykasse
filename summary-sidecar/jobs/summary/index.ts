@@ -1,5 +1,5 @@
 // A read-only sidecar job. One reply replaces the headline, pitch and measurements together.
-import type { Job } from "../../core/sidecar.js"
+import type { Job } from "../../sidecar-core/sidecar.js"
 import { readPitch, visiblePitch } from "./pitch.ts"
 import { buildPrompt, evidence } from "./prompt.ts"
 

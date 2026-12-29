@@ -4,7 +4,7 @@ import { applyChanges, emptyList, formatTasks, isActionable, isOpen } from "./ta
 
 /** @typedef {{ list: import("./tasks.js").TaskList, isWaitingOnUser: boolean, isWaitingOnBackground: boolean }} TasklistData */
 
-/** @type {import("../../core/sidecar.js").Job<TasklistData>} */
+/** @type {import("../../sidecar-core/sidecar.js").Job<TasklistData>} */
 export const tasklistJob = {
   maxUnreadChars: MAX_UNREAD_CHARS,
   emptyData: () => ({ list: emptyList(), isWaitingOnUser: false, isWaitingOnBackground: false }),
@@ -45,7 +45,7 @@ function previousWait(data) {
  * @param {import("./tasks.js").TaskList} before
  * @param {import("./tasks.js").TaskList} after
  * @param {unknown} review
- * @param {import("../../core/sidecar.js").Look} look
+ * @param {import("../../sidecar-core/sidecar.js").Look} look
  */
 function selectTasks(before, after, review, look) {
   if (!Array.isArray(review)) return [];

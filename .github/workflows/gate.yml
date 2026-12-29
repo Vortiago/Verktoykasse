@@ -31,26 +31,10 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: vanilla-components
         run: node tools/check.mjs
-      - name: gate — opencode-plan-accept
+      - name: gate — sidecar-core and every OpenCode plugin
+        # Finds the plugins by their import of the core, so a new one is checked without a step here.
         if: ${{ !cancelled() }}
-        working-directory: opencode-plan-accept
-        run: node tools/check.mjs
-      - name: gate — opencode-auto-mode
-        if: ${{ !cancelled() }}
-        working-directory: opencode-auto-mode
-        run: node tools/check.mjs
-      - name: gate — opencode-auto-compact
-        if: ${{ !cancelled() }}
-        working-directory: opencode-auto-compact
-        run: node tools/check.mjs
-      - name: gate — tasklist-sidecar
-        if: ${{ !cancelled() }}
-        working-directory: tasklist-sidecar
-        run: node tools/check.mjs
-      - name: gate — summary-sidecar
-        if: ${{ !cancelled() }}
-        working-directory: summary-sidecar
-        run: node tools/check.mjs
+        run: node sidecar-core/tools/check-all.mjs
       - name: gate — reload-opencode-plugin
         if: ${{ !cancelled() }}
         working-directory: reload-opencode-plugin
