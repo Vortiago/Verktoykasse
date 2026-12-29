@@ -158,6 +158,14 @@ test("a model that does not answer becomes a problem, and the next look clears i
   assert.deepEqual(app.view?.data, ["user: Fix the build"])
 })
 
+test("a reply the job cannot use is a problem in plain words, without quoting it", async () => {
+  const app = session()
+  app.reply = async () => ({ isAnswered: true, text: "secret words" })
+  await app.start()
+  await app.prompt("1", "Fix the build")
+  assert.equal(app.view?.problem, "The haiku reply was not usable.")
+})
+
 test("the view keeps its update time when a check changes nothing", async () => {
   const app = session()
   await app.start()

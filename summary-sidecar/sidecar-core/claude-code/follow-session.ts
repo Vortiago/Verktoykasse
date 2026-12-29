@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/claude-code/follow-session.ts@e4c9414 sha256:0f840a9b276ac62ba27e3d629f99d1022ad0dc463cc640f5dd0511b959939a37 - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/claude-code/follow-session.ts@d2ea6cd sha256:5e1fa93d39675657a18023ee1450498f5c6be6868d504d290989a142ac39b4c2 - @generated vendored copy, do not edit here
 // Connects a job to one Claude Code session. A plugin says what to read and where its view is kept.
 // The hooks, the model calls, the retries and the reminders stay in here.
 import type { EngineInterface, On } from "claude-code"
@@ -129,6 +129,8 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
   let written: Promise<unknown> = Promise.resolve()
   let isRunning = false
   let looks = 0
+  /** What the person can read. Another error can quote the reply. */
+  const problems = new Set([timeout.problem])
 
   function write(change: Partial<View<Data>>) {
     written = written.then(() => saved.update(old => ({ ...(old ?? { data: job.emptyData(), busy: false }), ...change })))
@@ -178,11 +180,18 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
     },
     async generate(prompt, signal) {
       const reply = await $.model.complete({ model, effort, prompt, maxTokens: MAX_REPLY_TOKENS, timeoutMs: timeout.ms }, { signal })
-      if (!reply.isAnswered) throw new Error(`The ${model} request failed: ${reply.reason}`)
+      if (!reply.isAnswered) {
+        const problem = `The ${model} request failed: ${reply.reason}`
+        problems.add(problem)
+        throw new Error(problem)
+      }
       return reply.text
     },
     log(_session, entry) {
-      if ("problem" in entry) write({ problem: String(entry.problem) })
+      if ("problem" in entry) {
+        const problem = String(entry.problem)
+        write({ problem: problems.has(problem) ? problem : `The ${model} reply was not usable.` })
+      }
       else if ("report" in entry) write({ problem: undefined })
     },
     sleep: (ms, signal) => $.clock.sleep(ms, { signal }).catch(() => {}),

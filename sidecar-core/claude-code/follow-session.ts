@@ -128,6 +128,8 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
   let written: Promise<unknown> = Promise.resolve()
   let isRunning = false
   let looks = 0
+  /** What the person can read. Another error can quote the reply. */
+  const problems = new Set([timeout.problem])
 
   function write(change: Partial<View<Data>>) {
     written = written.then(() => saved.update(old => ({ ...(old ?? { data: job.emptyData(), busy: false }), ...change })))
@@ -177,11 +179,18 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
     },
     async generate(prompt, signal) {
       const reply = await $.model.complete({ model, effort, prompt, maxTokens: MAX_REPLY_TOKENS, timeoutMs: timeout.ms }, { signal })
-      if (!reply.isAnswered) throw new Error(`The ${model} request failed: ${reply.reason}`)
+      if (!reply.isAnswered) {
+        const problem = `The ${model} request failed: ${reply.reason}`
+        problems.add(problem)
+        throw new Error(problem)
+      }
       return reply.text
     },
     log(_session, entry) {
-      if ("problem" in entry) write({ problem: String(entry.problem) })
+      if ("problem" in entry) {
+        const problem = String(entry.problem)
+        write({ problem: problems.has(problem) ? problem : `The ${model} reply was not usable.` })
+      }
       else if ("report" in entry) write({ problem: undefined })
     },
     sleep: (ms, signal) => $.clock.sleep(ms, { signal }).catch(() => {}),
