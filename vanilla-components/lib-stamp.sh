@@ -53,6 +53,9 @@ stamped_sha256() {
   return 0
 }
 
+# The rev beside that sha256, or empty when the stamp carries no sha256.
+stamped_rev() { sed -nE '1,3s/.*@([^[:space:]]+)[[:space:]]sha256:[0-9a-f]{64}.*/\1/p' "$1"; }
+
 stamp_file() {
   local f=$1 text=$2 strip=$3 line
   case $f in

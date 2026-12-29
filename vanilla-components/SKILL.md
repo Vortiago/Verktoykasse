@@ -174,8 +174,8 @@ The files on `sync-from-web.sh`'s `PAIRS` allow-list are **vendored from the
 `canonical source: vanilla-web/<path>@<rev> sha256:<hash>`. The hash is of the canon
 bytes the copy carries, so `vanilla-web/tools/check-vendored.mjs` tells stale from forked
 without trusting the rev. The stamp also says `@generated`, so linters and reviewers can
-skip the copy, and `.gitattributes` makes GitHub collapse it in a diff. A new pair needs a
-line there. Edit them in `vanilla-web`, then re-run `./sync-from-web.sh`. A
+skip the copy, and the `.gitattributes` that the script writes makes GitHub collapse it in a
+diff. Edit them in `vanilla-web`, then re-run `./sync-from-web.sh`. A
 repo-local pre-commit hook (`sync-from-web.sh --precommit`) blocks the commit if a copy
 drifts. See `docs/adr/0001-vendored-toolkit-not-symlink.md` and
 `docs/adr/0005-vendored-copy-identified-by-content-hash.md`.
