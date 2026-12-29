@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/session.ts@8e9ceb7 sha256:cd6fd4ac3192349ad35075d6ed35862c3cf637a033c6df7a9b489bed66320959 - vendored copy, do not edit here
+// canonical source: sidecar-core/session.ts@21c1fbe sha256:cd6fd4ac3192349ad35075d6ed35862c3cf637a033c6df7a9b489bed66320959 - @generated vendored copy, do not edit here
 // Which sessions a sidecar follows, and how its RPC contract names one.
 import type { SessionInfo } from "@opencode/client"
 

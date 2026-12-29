@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/json-files.ts@8e9ceb7 sha256:3574ce54cd3991e9865026c73c1113694acd790c4b56df4140f0f2899a82586f - vendored copy, do not edit here
+// canonical source: sidecar-core/json-files.ts@21c1fbe sha256:3574ce54cd3991e9865026c73c1113694acd790c4b56df4140f0f2899a82586f - @generated vendored copy, do not edit here
 // Writes the files a sidecar keeps: whole JSON files that a reader never sees half of, and logs with
 // one JSON object per line.
 import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"

@@ -24,6 +24,8 @@ does not resolve on the user's machine.
 - `sidecar-core/` is the canon for what the OpenCode plugins share. It is no plugin itself.
 - Each plugin carries a committed vendored copy in `<plugin>/sidecar-core/`, with the stamp
   of ADR 0005. `sidecar-core/tools/vendor.mjs` writes the copies.
+- The stamp says `@generated`, so linters and reviewers can skip a copy. The root
+  `.gitattributes` makes GitHub collapse the copies in a diff.
 - The imports of a plugin decide which files it carries, directly or through another core
   file. There is no list to maintain, and a file that nothing imports any more is drift.
 - Each plugin's gate fails on drift, and so does the gate of the core.

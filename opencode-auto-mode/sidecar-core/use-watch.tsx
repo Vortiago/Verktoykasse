@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/use-watch.tsx@efdacc8 sha256:c88ad54f9066a68aca57cab98f4695bd0a0666a00b9bc8ffe772649250517e80 - vendored copy, do not edit here
+// canonical source: sidecar-core/use-watch.tsx@21c1fbe sha256:c88ad54f9066a68aca57cab98f4695bd0a0666a00b9bc8ffe772649250517e80 - @generated vendored copy, do not edit here
 // Ties a watch to a component. A .tsx file for the reason in dialog-frame.tsx.
 import { createEffect, onCleanup } from "solid-js"
 

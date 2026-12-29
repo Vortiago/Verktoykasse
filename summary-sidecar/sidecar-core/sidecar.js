@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/sidecar.js@efdacc8 sha256:e08c3983731282e715cd0c6e11e818f4a27e861176e6d3ca0638bc7852ce4bb1 - vendored copy, do not edit here
+// canonical source: sidecar-core/sidecar.js@21c1fbe sha256:e08c3983731282e715cd0c6e11e818f4a27e861176e6d3ca0638bc7852ce4bb1 - @generated vendored copy, do not edit here
 // The loop every sidecar shares: when to look at a conversation, what is new in it, and when to
 // speak up. A job says what to do with the text. A host connects the loop to one tool.
 import timers from "node:timers/promises";

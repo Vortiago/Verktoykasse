@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/generate.ts@8e9ceb7 sha256:65b206be5b203b61151f2cbbbfe708aa842b16f43186596bffc4d4ee711b3fdd - vendored copy, do not edit here
+// canonical source: sidecar-core/generate.ts@21c1fbe sha256:65b206be5b203b61151f2cbbbfe708aa842b16f43186596bffc4d4ee711b3fdd - @generated vendored copy, do not edit here
 // One prompt to the sidecar's model, outside every session.
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { Settings } from "./settings.js"

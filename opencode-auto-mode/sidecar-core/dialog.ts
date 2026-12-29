@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/dialog.ts@8e9ceb7 sha256:103e7c6eed8f48a1f110d84de041c14855f41ff8ccbf655cf7eaae989fe3171e - vendored copy, do not edit here
+// canonical source: sidecar-core/dialog.ts@21c1fbe sha256:103e7c6eed8f48a1f110d84de041c14855f41ff8ccbf655cf7eaae989fe3171e - @generated vendored copy, do not edit here
 // The large, centred dialog that the sidecars open.
 import type { JSX } from "@opentui/solid"
 

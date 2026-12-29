@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/transcript.js@8e9ceb7 sha256:a57cafeec5ec29a12abc315aeff8ddf625d48f39e5d821370047971f95f740dd - vendored copy, do not edit here
+// canonical source: sidecar-core/transcript.js@21c1fbe sha256:a57cafeec5ec29a12abc315aeff8ddf625d48f39e5d821370047971f95f740dd - @generated vendored copy, do not edit here
 // The text a sidecar reads: which messages are new, and how they look in a prompt.
 
 /** @typedef {import("./sidecar.js").Message} Message */

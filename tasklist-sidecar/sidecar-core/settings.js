@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/settings.js@efdacc8 sha256:8bab1a40b7b6c58695536ce1b60200d73c1b55b7dd76fff7a6c6a44e5b5d727e - vendored copy, do not edit here
+// canonical source: sidecar-core/settings.js@21c1fbe sha256:8bab1a40b7b6c58695536ce1b60200d73c1b55b7dd76fff7a6c6a44e5b5d727e - @generated vendored copy, do not edit here
 // The model settings a user writes in the config of their tool, and the status a sidebar shows.
 
 /** @typedef {{ model: { providerID: string, id: string }, effort: string | undefined }} Settings */

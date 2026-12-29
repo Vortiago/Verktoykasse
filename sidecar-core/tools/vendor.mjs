@@ -51,7 +51,7 @@ const readLf = (path) => readFileSync(path, "utf8").replaceAll("\r\n", "\n");
 /** @param {string} name @param {string} revision @param {string} body */
 function stamped(name, revision, body) {
   const hash = createHash("sha256").update(body).digest("hex");
-  return `// canonical source: sidecar-core/${name}@${revision} sha256:${hash} - vendored copy, do not edit here\n${body}`;
+  return `// canonical source: sidecar-core/${name}@${revision} sha256:${hash} - @generated vendored copy, do not edit here\n${body}`;
 }
 
 /** @param {string} name @param {string} body @param {string} copy */

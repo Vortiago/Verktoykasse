@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/dialog-frame.tsx@8e9ceb7 sha256:2840320a0f2eb033b7c7242fe731c286edc4865b5f1935ed057e067f71af709d - vendored copy, do not edit here
+// canonical source: sidecar-core/dialog-frame.tsx@21c1fbe sha256:2840320a0f2eb033b7c7242fe731c286edc4865b5f1935ed057e067f71af709d - @generated vendored copy, do not edit here
 // The parts every sidecar dialog draws around its own content. A .tsx file, because OpenCode gives
 // only those the solid-js of the terminal when the plugin is an installed package.
 import { useTerminalDimensions, type JSX } from "@opentui/solid"

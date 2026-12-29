@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/ownership.ts@8e9ceb7 sha256:8ebfaa8e19d708cfb395ac988a594375c873e0a14be4cb0bc69b909c824c9283 - vendored copy, do not edit here
+// canonical source: sidecar-core/ownership.ts@21c1fbe sha256:8ebfaa8e19d708cfb395ac988a594375c873e0a14be4cb0bc69b909c824c9283 - @generated vendored copy, do not edit here
 // OpenCode can load a plugin again and drop the older copy without its cleanup, for example when a
 // config change and a reload overlap. Two copies would then follow each session.
 

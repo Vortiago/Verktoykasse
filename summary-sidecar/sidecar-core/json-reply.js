@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/json-reply.js@8e9ceb7 sha256:6fcda7952d2f46ed94841ec9ebcd9274c3f9ef92dfb4d2d9e97ba4a23e7ce0ae - vendored copy, do not edit here
+// canonical source: sidecar-core/json-reply.js@21c1fbe sha256:6fcda7952d2f46ed94841ec9ebcd9274c3f9ef92dfb4d2d9e97ba4a23e7ce0ae - @generated vendored copy, do not edit here
 // Reads the JSON object out of a model's reply. A small model adds a fence, a thinking block or a
 // sentence around it.
 

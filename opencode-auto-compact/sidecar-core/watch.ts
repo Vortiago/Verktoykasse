@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/watch.ts@efdacc8 sha256:a0ec1dea1392f04deea2905c441f397379a58e7012abff3b12ba395e01004d8e - vendored copy, do not edit here
+// canonical source: sidecar-core/watch.ts@21c1fbe sha256:a0ec1dea1392f04deea2905c441f397379a58e7012abff3b12ba395e01004d8e - @generated vendored copy, do not edit here
 // Keeps what the terminal shows in step with the server.
 
 interface Reader<Value> {
