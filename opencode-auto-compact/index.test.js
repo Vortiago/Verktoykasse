@@ -221,6 +221,36 @@ test("a reload restores the original idle deadline without replaying a turn", as
   assert.equal(compact.mock.callCount(), 0);
 });
 
+test("a reload only recovers replies that belong to the active account", async (t) => {
+  const now = Date.now();
+  const compact = t.mock.fn();
+  const ctx = fakeContext({
+    async *subscribe({ types }) {
+      if (!types.includes("session.step.ended")) return;
+      yield { type: "session.step.ended", data: { ...largeTurn[2].data, assistantMessageID: "reply" } };
+      yield largeTurn[3];
+    },
+    compact,
+  });
+  ctx.options = { sidebar: true, subscriptions: { "anthropic/*": { threshold: "70%" } } };
+  ctx.integration = { connection: { active: async () => ({ type: "credential", id: "current", method: "key" }) } };
+  const session = { model, location: ctx.location, time: { idle: now - 1000 }, outcome: "succeeded" };
+  ctx.session.list = async () => ({ data: ["current", "other"].map(id => ({ ...session, id })) });
+  ctx.session.get = async () => session;
+  ctx.session.context = async ({ sessionID }) => [{
+    type: "assistant", id: "reply", model, time: { created: now - 5000 }, credentialID: sessionID,
+    tokens: { input: 200_000, output: 0, cache: { read: 0, write: 0 } },
+  }];
+  const register = t.mock.method(ctx.rpc, "register");
+  const stop = await plugin.setup(ctx);
+  t.after(() => stop?.());
+  await settle();
+  const { status } = register.mock.calls[0].arguments[1];
+  assert.ok((await status({ sessionID: "current" })).idleAt);
+  assert.equal((await status({ sessionID: "other" })).idleAt, undefined);
+  assert.equal(compact.mock.callCount(), 0);
+});
+
 test("subscription windows respect smaller models and leave API accounts alone", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "auto-compact-accounts-"));
   process.env.HOME = process.env.USERPROFILE = directory;

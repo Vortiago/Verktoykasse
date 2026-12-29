@@ -37,8 +37,8 @@ export default Plugin.define({
       file: join(homedir(), ".opencode", "auto-compact", "log.jsonl"),
       everything: readLog(ctx.options),
     })
-    const host = createHost(ctx, log)
     const windows = createWindows(ctx, log)
+    const host = createHost(ctx, log, windows)
     const { settingsFor } = windows
     const changed = readSidebar(ctx.options) ? notify : undefined
     const compactor = createCompactor({ host, settingsFor, changed })
@@ -71,13 +71,9 @@ export default Plugin.define({
 
     const controller = new AbortController()
     const touched = new Set<string>()
-    const switched = new Set<string>()
     let recovering = true
     try {
-      await windows.start(controller.signal, providerID => {
-        if (recovering) switched.add(providerID)
-        compactor.accountChanged(providerID)
-      })
+      await windows.start(controller.signal, compactor.accountChanged)
     } catch (error) {
       controller.abort()
       throw error
@@ -85,12 +81,11 @@ export default Plugin.define({
     void followSessions(ctx, compactor, log, controller.signal, changed, id => {
       if (recovering) touched.add(id)
     })
-    void recoverTimers({ ctx, host, compactor, settingsFor, signal: controller.signal, touched, switched }).catch(error => {
+    void recoverTimers({ ctx, host, compactor, windows, signal: controller.signal, touched }).catch(error => {
       if (!controller.signal.aborted) log({ event: "error", during: "idle recovery", error: String(error) })
     }).finally(() => {
       recovering = false
       touched.clear()
-      switched.clear()
     })
     return () => {
       controller.abort()
@@ -99,7 +94,7 @@ export default Plugin.define({
   },
 })
 
-function createHost(ctx: Context, log: Log): Host {
+function createHost(ctx: Context, log: Log, windows: ReturnType<typeof createWindows>): Host {
   return {
     async readSession(sessionID) {
       try {
@@ -122,6 +117,7 @@ function createHost(ctx: Context, log: Log): Host {
       const messages = await ctx.session.context({ sessionID })
       const last = messages.findLast(message => message.type === "assistant" || message.type === "compaction")
       if (last?.type !== "assistant" || last.id !== messageID || last.error) return
+      if (!windows.matchesAccount(last.model.providerID, last.credentialID)) return
       return { model: last.model, sentAt: last.time.created }
     },
     async hasRunningSubagent(sessionID) {

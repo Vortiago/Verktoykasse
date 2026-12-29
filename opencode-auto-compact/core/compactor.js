@@ -46,6 +46,9 @@ export function createCompactor({ host, settingsFor, changed }) {
    * @type {Map<string, { messageID: string, size: number }>}
    */
   const orphaned = new Map();
+  // Recovered requests predate this plugin instance, so any later switch invalidates their cache.
+  /** @type {Set<string>} */
+  const switched = new Set();
 
   /** @param {string} sessionID */
   function cancelIdle(sessionID) {
@@ -117,6 +120,7 @@ export function createCompactor({ host, settingsFor, changed }) {
   return {
     /** The previous account's cache cannot be assumed warm on the new account. @param {string} providerID */
     accountChanged(providerID) {
+      switched.add(providerID);
       for (const [id, session] of sessions) {
         if (session.model.providerID !== providerID) continue;
         session.turn++;
@@ -133,7 +137,7 @@ export function createCompactor({ host, settingsFor, changed }) {
      * @param {{ model: ModelRef, sentAt: number, size: number, lifetime: number }} snapshot
      */
     restoreIdle(sessionID, { model, sentAt, size, lifetime }) {
-      if (sessions.has(sessionID) || awaitingResponse.has(sessionID)) return;
+      if (switched.has(model.providerID) || sessions.has(sessionID) || awaitingResponse.has(sessionID)) return;
       const session = { model, sentAt, size, hasResponse: false, turn: 0 };
       sessions.set(sessionID, session);
       scheduleIdle(sessionID, session, lifetime);
@@ -210,7 +214,7 @@ export function createCompactor({ host, settingsFor, changed }) {
         const request = await host.readRequest?.(sessionID, reply.messageID);
         if (orphaned.get(sessionID) !== reply) return;
         orphaned.delete(sessionID);
-        if (!request) return;
+        if (!request || switched.has(request.model.providerID)) return;
         sessions.set(sessionID, { ...request, size: reply.size, hasResponse: true, turn: 0 });
         if (awaitingResponse.delete(sessionID)) host.log({ event: "resumed", sessionID, size: reply.size });
       }
@@ -286,6 +290,7 @@ export function createCompactor({ host, settingsFor, changed }) {
       sessions.clear();
       awaitingResponse.clear();
       orphaned.clear();
+      switched.clear();
     },
   };
 }

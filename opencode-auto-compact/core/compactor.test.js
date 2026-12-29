@@ -6,8 +6,9 @@ import { readSettings } from "./settings.js";
 const MINUTE = 60_000;
 const OPUS = { providerID: "anthropic", id: "claude-opus-5-6" };
 
-/** @param {{ options?: Record<string, unknown>, session?: object, ttl?: string, compact?: () => Promise<void>, readModel?: import("./compactor.js").Host["readModel"] }} [setup] */
-function start({ options = {}, session = {}, ttl, compact, readModel } = {}) {
+/** @typedef {import("./compactor.js").Host} Host */
+/** @param {{ options?: Record<string, unknown>, session?: object, ttl?: string, compact?: () => Promise<void>, readModel?: Host["readModel"], readRequest?: Host["readRequest"] }} [setup] */
+function start({ options = {}, session = {}, ttl, compact, readModel, readRequest } = {}) {
   /** @type {string[]} */
   const compacted = [];
   /** @type {Record<string, unknown>[]} */
@@ -32,6 +33,7 @@ function start({ options = {}, session = {}, ttl, compact, readModel } = {}) {
         return state.session;
       },
       readModel: readModel ?? (async () => ({ window: state.window, ttl })),
+      readRequest,
       hasRunningSubagent: async () => state.subagents,
       compact: async (sessionID) => {
         await compact?.();
@@ -215,6 +217,20 @@ test("a switch during the model lookup discards the previous account's turn", as
   assert.deepEqual(compacted, []);
   await turn(310_000);
   assert.deepEqual(compacted, ["s"]);
+});
+
+test("a switch invalidates recovery of a request started before the reload only for that provider", async () => {
+  for (const provider of ["anthropic", "openai"]) {
+    const pending = Promise.withResolvers();
+    const { compactor, compacted } = start({ readRequest: () => pending.promise });
+    await compactor.stepEnded("s", { input: 200_000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, "reply");
+    const ending = compactor.turnEnded("s");
+    compactor.accountChanged(provider);
+    pending.resolve({ model: OPUS, sentAt: Date.now() });
+    await ending;
+    await pass(4.5 * MINUTE);
+    assert.deepEqual(compacted, provider === "anthropic" ? [] : ["s"]);
+  }
 });
 
 test("the cache lifetime counts from when the request was sent, not from when the turn ended", async () => {

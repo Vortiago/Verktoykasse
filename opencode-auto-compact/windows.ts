@@ -6,6 +6,7 @@ import { matches, readSettings } from "./core/settings.js"
 
 export function createWindows(ctx: Context, log: Host["log"]) {
   const subscribed = new Set<string>()
+  const accounts = new Map<string, string | undefined>()
   const settingsFor = readSettings(ctx.options, subscribed)
   const patterns = Object.keys(ctx.options.subscriptions ?? {}).map(pattern => pattern.split("/")[0].split("*"))
   const providers = new Map<string, Set<string>>()
@@ -24,21 +25,31 @@ export function createWindows(ctx: Context, log: Host["log"]) {
 
   async function refresh(integrationID: string) {
     let oauth = false
+    let credentialID: string | undefined
     try {
       const connection = await ctx.integration.connection.active(integrationID)
-      oauth = connection?.type === "credential" && connection.method === "oauth"
+      if (connection?.type === "credential") {
+        credentialID = connection.id
+        oauth = connection.method === "oauth"
+      }
     } catch {
       // An unknown account must keep the ordinary limits. Lookup errors can contain account details.
       log({ event: "error", during: "account lookup", integrationID, error: "Using the default model limits" })
     }
     const changed = []
     for (const id of providers.get(integrationID) ?? []) {
-      if (subscribed.has(id) === oauth) continue
+      const previous = accounts.get(id)
+      accounts.set(id, credentialID)
+      if (previous === credentialID && subscribed.has(id) === oauth) continue
       if (oauth) subscribed.add(id)
       else subscribed.delete(id)
       changed.push(id)
     }
     return changed
+  }
+
+  function matchesAccount(providerID: string, credentialID?: string) {
+    return !accounts.has(providerID) || accounts.get(providerID) === credentialID
   }
 
   async function initialise() {
@@ -92,5 +103,5 @@ export function createWindows(ctx: Context, log: Host["log"]) {
     })
     await ready
   }
-  return { settingsFor, start }
+  return { settingsFor, matchesAccount, start }
 }
