@@ -22,6 +22,18 @@ printf '%s\0' '{}' '{"data":{"list":{"tasks":[{"subject":"Bad","status":"invalid
   jq -Rsc --argjson meta '{"session":"ses_one"}' --arg status running -f "$here/../monitor.jq" |
   jq -e '.hasTaskList == false and .tasks == []' >/dev/null
 
+listed_thread() {
+  printf '%s\0' "$1" '{}' |
+    jq -Rsc --argjson meta '{"session":"ses_one"}' --arg coordinator ses_parent --arg status running -f "$here/../monitor.jq"
+}
+listed_thread '{"id":"ses_one","idleSince":42,"updatedAt":65,"outcome":"succeeded"}' |
+  jq -e '.activity == "succeeded" and .completedAt == 42 and (has("updatedAt") | not)' >/dev/null
+for state in '{"id":"ses_one","idleSince":42,"outcome":"failed"}' \
+             '{"id":"ses_one","idleSince":42,"outcome":"succeeded","busySince":51}' \
+             '{"id":"ses_other","idleSince":42,"outcome":"succeeded"}'; do
+  listed_thread "$state" | jq -e 'has("completedAt") | not' >/dev/null
+done
+
 first=$(OPENCODE_SESSION_ID=ses_one ocbox spawn)
 second=$(OPENCODE_SESSION_ID=ses_two ocbox spawn)
 worker=$(jq -er .worker <<<"$first")

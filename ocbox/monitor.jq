@@ -27,10 +27,11 @@ split("\u0000")[:3] | map(try fromjson catch null) as [$state, $list, $summary]
 | (try ($list | tasks) catch []) as $tasks
 | $meta | {worker, session, project, model, branch, allowWork: (.allowWork // false), $status,
            activity: (try activity($state) catch "unknown")}
-# Only monitor returns sidecar text. The listing contains the parent ID and counts.
+# Only monitor returns sidecar text. A successful turn ends when the session becomes idle.
 | if $ARGS.named | has("coordinator") then
     . + {revision: $meta.revision, coordinator: ($ARGS.named.coordinator | select(. != "")) // null,
          completed: ([$tasks[] | select(.status == "completed")] | length), total: ($tasks | length)}
+    | if .activity == "succeeded" then .completedAt = $state.idleSince else . end
   else
     . + {tasks: $tasks,
          hasTaskList: (try ($list.data.list.tasks == [] or ($tasks | length) > 0) catch false),
