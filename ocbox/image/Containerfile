@@ -10,10 +10,11 @@ RUN chmod -R a+rX /opt/ocbox
 
 FROM ghcr.io/anomalyco/opencode:2.6.7
 
+# OpenCode 2.6.7 leaves /tmp/opencode owned by root. The worker creates temporary scripts there.
 RUN apk add --no-cache bash ca-certificates coreutils curl git jq ripgrep tar \
     && adduser -D -u 1000 worker \
-    && mkdir /workspace \
-    && chown worker:worker /workspace
+    && install -d -o worker -g worker /workspace \
+    && install -d -m 700 -o worker -g worker /tmp/opencode
 COPY --chmod=755 ocbox-start ocfleet-web /usr/local/bin/
 COPY --from=sidecars /opt/ocbox /opt/ocbox
 

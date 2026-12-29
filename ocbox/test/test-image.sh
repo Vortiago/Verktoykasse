@@ -9,6 +9,9 @@ podman run --rm --pull=never --network=none --cap-drop=all \
   --security-opt=no-new-privileges --entrypoint /bin/bash "$image" -ec '
   [[ $(id -u) != 0 && $PWD == /workspace && -w $PWD && -w $HOME ]]
   [[ $(opencode --version) == "opencode v2.6.7" ]]
+  # The shared plugin tests create scripts here regardless of TMPDIR.
+  folder=$(mktemp -d /tmp/opencode/auto-mode-script-XXXXXXXX)
+  rmdir "$folder"
   git --version
   node --version
   npm --version

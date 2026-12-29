@@ -48,6 +48,10 @@ Refuse unsupported tools immediately. Use plain text for questions and the host 
 Keep the host, other workers and dedicated provider sessions outside the permission change.
 Check the actual worker with `bash test/test-sol.sh --allow-work`. It fails on a single permission request.
 
+The non-root worker owns `/tmp/opencode` inside each container. OpenCode 2.6.7 ships the directory under root ownership.
+The [temporary script tests](https://github.com/Vortiago/Verktoykasse/blob/676c48afaee0833374eefbea780c16bb4c5b1919/opencode-auto-mode/test/temporary-script.ts) use that exact directory even when `TMPDIR` points elsewhere.
+Check directory creation in the image and isolation across two workers.
+
 ## 29 December 2026: retries
 
 The [coordinator tools](threads.ts) take ownership from the caller. A request ID identifies one task within that session.

@@ -33,10 +33,11 @@ podman exec "$a" bash -ec '
   rm other
   git add -A
   git commit -qm "test: change the worker"
-  touch "$HOME/worker-a"
+  touch "$HOME/worker-a" /tmp/opencode/worker-a
 ' bash "$head" "$old"
 podman exec "$b" bash -ec '
   [[ $(git rev-parse HEAD) == "$1" && $(cat shared) == original && -e other ]]
+  [[ -w /tmp/opencode && ! -e /tmp/opencode/worker-a ]]
   [[ ! -e $HOME/worker-a && -z $(git status --porcelain) ]]
 ' bash "$head"
 [[ $(git rev-parse HEAD) == "$head" && $(git status --porcelain) == "$before" ]]
