@@ -6,6 +6,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 import type { Results, Summary } from "../../jobs/summary/index.ts"
 import type { Status } from "./rpc.ts"
 import { watchSummary } from "./sidebar.ts"
+import { watchTimestamp } from "./timestamp.ts"
 
 function click(action: () => void) {
   return (event: MouseEvent) => {
@@ -80,6 +81,10 @@ function Pitch(props: { status: Status, refresh: () => void }) {
   const theme = () => context.theme.surface("dialog")
   const [hovered, setHovered] = createSignal(false)
   const [contentHeight, setContentHeight] = createSignal(1)
+  const [timestamp, setTimestamp] = createSignal("")
+  createEffect(() => {
+    if (props.status.summary) onCleanup(watchTimestamp(props.status, setTimestamp))
+  })
   const button = () => ({ disabled: props.status.busy, hovered: hovered() })
   // Reserve six rows for the title, actions and gaps, and four for the dialog margins.
   const bodyHeight = () => Math.min(contentHeight(), Math.max(2, dimensions().height - 10))
@@ -98,7 +103,10 @@ function Pitch(props: { status: Status, refresh: () => void }) {
           }>
             {(summary: () => Summary) => (
               <box gap={1} flexShrink={0}>
-                <text fg={theme().text.base}><strong>{summary().headline}</strong></text>
+                <box flexShrink={0}>
+                  <text fg={theme().text.base}><strong>{summary().headline}</strong></text>
+                  <text fg={theme().text.muted}>{timestamp()}</text>
+                </box>
                 <PitchText summary={summary()} />
                 <Show when={summary().results}>
                   {(results: () => Results) => <Measurements results={results()} />}

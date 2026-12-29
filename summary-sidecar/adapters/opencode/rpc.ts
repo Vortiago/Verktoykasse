@@ -2,7 +2,12 @@
 import { Rpc } from "@opencode/plugin/rpc"
 import type { Summary } from "../../jobs/summary/index.ts"
 
-export interface Status {
+export interface SummaryTimes {
+  updatedAt?: number
+  checkedAt?: number
+}
+
+export interface Status extends SummaryTimes {
   summary?: Summary
   busy: boolean
   problem?: string
@@ -11,6 +16,7 @@ export interface Status {
 }
 
 const text = { type: "string" } as const
+const timestamp = { type: "integer" } as const
 const strings = { type: "array", items: text } as const
 const session = {
   type: "object",
@@ -43,7 +49,10 @@ export const SummarySidecar = Rpc.define({
       input: session,
       output: {
         type: "object",
-        properties: { summary, busy: { type: "boolean" }, problem: text, model: text, effort: text },
+        properties: {
+          summary, updatedAt: timestamp, checkedAt: timestamp,
+          busy: { type: "boolean" }, problem: text, model: text, effort: text,
+        },
         additionalProperties: false,
       },
     },

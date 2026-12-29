@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
@@ -122,6 +122,79 @@ test("manual refresh regenerates on unchanged input, while opening and reconnect
   assert.match((await app.get()).summary?.pitch ?? "", /quicker review/)
 })
 
+test("the server dates a pitch when it saves the reply and keeps the time out of model evidence", async t => {
+  const app = await load("timestamp")
+  let now = Date.UTC(2026, 11, 29, 9, 5)
+  t.mock.method(Date, "now", () => now)
+  const wait = Promise.withResolvers<string>()
+  app.reply(() => wait.promise)
+  await app.emit("session.inbox.delivered")
+  assert.equal((await app.get()).checkedAt, undefined)
+  now += 12_000
+  wait.resolve(JSON.stringify({ ...summary, updatedAt: 1, checkedAt: 2 }))
+  await settle()
+  const savedAt = now
+  now += 60_000
+  const saved = await app.get()
+  assert.equal(saved.updatedAt, savedAt)
+  assert.equal(saved.checkedAt, savedAt)
+  assert.deepEqual(saved.summary, summary)
+  assert.equal((await app.get("other")).updatedAt, undefined)
+  app.messages.push(answer)
+  app.reply(async () => JSON.stringify(updated))
+  await app.emit("session.execution.succeeded")
+  assert.equal(app.calls.length, 2)
+  assert.doesNotMatch(app.calls[1].prompt, /updatedAt|checkedAt/)
+  assert.ok(!app.calls[1].prompt.includes(String(savedAt)))
+  assert.equal((await app.get()).updatedAt, now)
+  assert.equal((await app.get()).checkedAt, now)
+})
+
+test("an unchanged reply or identical pitch advances only the check time, even after a reload", async t => {
+  const app = await load("unchanged-time")
+  const updatedAt = Date.UTC(2026, 11, 29, 9, 5)
+  let now = updatedAt
+  t.mock.method(Date, "now", () => now)
+  await app.emit("session.inbox.delivered")
+  app.messages.push(answer)
+  app.reply(async () => '{"unchanged":true}')
+  now += 60_000
+  await app.emit("session.execution.succeeded")
+  assert.equal((await app.get()).updatedAt, updatedAt)
+  assert.equal((await app.get()).checkedAt, now)
+  app.reply(async () => JSON.stringify(summary))
+  now += 60_000
+  await app.refresh()
+  await settle()
+  const checkedAt = now
+  await app.stop?.()
+  now += 60_000
+  const reopened = await load("unchanged-time")
+  assert.equal((await reopened.get()).updatedAt, updatedAt)
+  assert.equal((await reopened.get()).checkedAt, checkedAt)
+  assert.equal(reopened.calls.length, 0)
+})
+
+test("a saved pitch without usable times keeps its text and gains only a check time on confirmation", async t => {
+  const app = await load("legacy-time")
+  const path = join(home, ".opencode", "summary-sidecar", "legacy-time.json")
+  for (const times of [{ updatedAt: "yesterday", checkedAt: 1e20 }, {}]) {
+    writeFileSync(path, JSON.stringify({ data: summary, seen: [user.id], ...times }))
+    const saved = await app.get()
+    assert.deepEqual(saved.summary, summary)
+    assert.equal(saved.updatedAt, undefined)
+    assert.equal(saved.checkedAt, undefined)
+  }
+  assert.equal(app.calls.length, 0)
+  const now = Date.UTC(2026, 11, 29, 9, 5)
+  t.mock.method(Date, "now", () => now)
+  app.reply(async () => '{"unchanged":true}')
+  await app.refresh()
+  await settle()
+  assert.equal((await app.get()).updatedAt, undefined)
+  assert.equal((await app.get()).checkedAt, now)
+})
+
 test("a different model without effort keeps its own default", async () => {
   const app = await load("default-effort", { model: "other/custom" })
   await app.emit("session.inbox.delivered")
@@ -215,6 +288,8 @@ test("committing a revert clears the old pitch without generating another", asyn
   app.messages.length = 0
   await app.emit("session.revert.committed")
   assert.equal((await app.get()).summary, undefined)
+  assert.equal((await app.get()).updatedAt, undefined)
+  assert.equal((await app.get()).checkedAt, undefined)
   assert.equal(app.calls.length, 1)
   app.messages.push({ ...user, id: "next", text: "Build a sidebar." })
   await app.emit("session.inbox.delivered", { inboxID: "next" })
@@ -274,13 +349,18 @@ test("a slow model runs once at a time and catches up to the final result", asyn
   assert.equal((await app.get()).busy, false)
 })
 
-test("a new request supersedes an unfinished pitch even if the replacement fails", async () => {
+test("a new request supersedes an unfinished pitch even if the replacement fails", async t => {
   const app = await load("superseded")
   const wait = Promise.withResolvers<string>()
+  const savedAt = Date.UTC(2026, 11, 29, 9, 5)
+  let now = savedAt
+  t.mock.method(Date, "now", () => now)
   await app.emit("session.inbox.delivered")
+  now += 60_000
   app.reply(() => wait.promise)
   app.messages.push(answer)
   await app.emit("session.execution.succeeded")
+  assert.equal((await app.get()).checkedAt, savedAt)
   app.messages.push({ ...user, id: "later", text: "Now build a sidebar." })
   await app.emit("session.inbox.delivered", { inboxID: "later" })
   app.reply(async () => "malformed")
@@ -289,6 +369,8 @@ test("a new request supersedes an unfinished pitch even if the replacement fails
   assert.equal(app.calls.length, 3)
   assert.match(app.calls[2].prompt, /Now build a sidebar/)
   assert.deepEqual((await app.get()).summary, summary)
+  assert.equal((await app.get()).updatedAt, savedAt)
+  assert.equal((await app.get()).checkedAt, savedAt)
 })
 
 test("a manual refresh during a long turn sees finished commands and leaves the final check armed", async () => {

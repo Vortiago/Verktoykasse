@@ -1,14 +1,15 @@
 // The server follows user messages and turn endings. Reading the sidebar never calls the model.
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { createFileStore } from "../../core/file-store.js"
 import { readSettings } from "../../core/settings.js"
 import { createSidecar, type Host, type Message } from "../../core/sidecar.js"
-import { summaryJob } from "../../jobs/summary/index.ts"
+import { summaryJob, type Summary } from "../../jobs/summary/index.ts"
 import { atDelivery, atTurnEnd, toMessages } from "./messages.ts"
-import { SummarySidecar } from "./rpc.ts"
+import { SummarySidecar, type SummaryTimes } from "./rpc.ts"
 
 const EVENTS = [
   "session.inbox.delivered",
@@ -23,6 +24,8 @@ const EVENTS = [
 
 // A shared local model can have other requests ahead of this one.
 const TIMEOUT_MS = 180_000
+// JavaScript limits dates to 100 million days from the Unix epoch.
+const MAX_DATE_MS = 8_640_000_000_000_000
 const DEFAULTS = { model: "koishi/current", effort: "low" }
 
 // Reloads can overlap or skip cleanup. Only a newer, registered plugin can replace an owner.
@@ -50,6 +53,19 @@ async function follows(ctx: Context, sessionID: string) {
   }
 }
 
+function isTimestamp(value: unknown): value is number {
+  return typeof value === "number" && value > 0 && value <= MAX_DATE_MS && Number.isInteger(value)
+}
+
+function cachedSummary(saved?: SummaryTimes & { data: Summary }) {
+  if (!saved?.data) return
+  return {
+    summary: saved.data,
+    ...(isTimestamp(saved.updatedAt) ? { updatedAt: saved.updatedAt } : {}),
+    ...(isTimestamp(saved.checkedAt) ? { checkedAt: saved.checkedAt } : {}),
+  }
+}
+
 export default Plugin.define({
   id: "summary-sidecar",
   async setup(ctx) {
@@ -59,11 +75,17 @@ export default Plugin.define({
     const { signal } = controller
     const store = createFileStore(join(homedir(), ".opencode", "summary-sidecar"))
     const active = new Map<string, Promise<void>>()
+    const loaded = new Map<string, ReturnType<typeof cachedSummary>>()
     const failed = new Set<string>()
     const pending = new Map<string, { messages: Message[], hasRequest: boolean }>()
 
     const host: Host = {
       ...store,
+      load(sessionID) {
+        const saved = store.load(sessionID)
+        loaded.set(sessionID, cachedSummary(saved))
+        return saved
+      },
       async readMessages(sessionID) {
         const next = pending.get(sessionID)
         pending.delete(sessionID)
@@ -71,7 +93,13 @@ export default Plugin.define({
       },
       save(sessionID, state) {
         // A new user request can change the goal while the model is still writing the old pitch.
-        if (!pending.get(sessionID)?.hasRequest) store.save(sessionID, state)
+        if (pending.get(sessionID)?.hasRequest) return
+        const previous = loaded.get(sessionID)
+        const checkedAt = Date.now()
+        const updatedAt = isDeepStrictEqual(previous?.summary, state.data) ? previous?.updatedAt : checkedAt
+        // Only data goes into the model prompt. Dates must never count as evidence for measurements.
+        const saved = { ...state, updatedAt, checkedAt }
+        store.save(sessionID, saved)
       },
       async generate(prompt, forgotten) {
         const result = await ctx.experimental.generate.text(
@@ -93,10 +121,9 @@ export default Plugin.define({
       async get(input) {
         const { sessionID } = input as { sessionID: string }
         if (!(await follows(ctx, sessionID))) return {}
-        const summary = store.load(sessionID)?.data
         return {
           busy: active.has(sessionID), model: `${model.providerID}/${model.id}`,
-          ...(effort ? { effort } : {}), ...(summary ? { summary } : {}),
+          ...(effort ? { effort } : {}), ...cachedSummary(store.load(sessionID)),
           ...(failed.has(sessionID) ? { problem: "Could not update the summary. Refresh to try again." } : {}),
         }
       },
@@ -116,6 +143,7 @@ export default Plugin.define({
     function forget(sessionID: string) {
       sidecar.forget(sessionID)
       active.delete(sessionID)
+      loaded.delete(sessionID)
       pending.delete(sessionID)
     }
 
