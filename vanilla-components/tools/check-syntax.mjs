@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// canonical source: vanilla-web/tools/check-syntax.mjs@bd231d2 sha256:de5f3ac19af32ae185b907c7f18617eee8a3d384352788ec945b47d31dd126e8 - vendored copy, do not edit here
+// canonical source: vanilla-web/tools/check-syntax.mjs@bd231d2 sha256:de5f3ac19af32ae185b907c7f18617eee8a3d384352788ec945b47d31dd126e8 - @generated vendored copy, do not edit here
 // @ts-check
 // check-syntax — `node --check` over every .js and .mjs. tsc covers the same
 // files but excludes *.test.mjs, and a file that does not parse is a failure no

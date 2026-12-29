@@ -6,7 +6,7 @@
 #
 #   ./sync-from-web.sh             re-vendor the toolkit files (stamps a provenance header)
 #   ./sync-from-web.sh --check     verify every copy's body AND stamped sha256 against
-#                                  canon; non-zero on drift
+#                                  canon, and its line in .gitattributes; non-zero on drift
 #   ./sync-from-web.sh --precommit --check, but only when a toolkit file is staged
 #                                  (used by the repo's git pre-commit hook)
 set -euo pipefail
@@ -61,7 +61,7 @@ body_matches() {
 }
 
 check() {
-  local drift=0 pair canon vend want got
+  local drift=0 unmarked=0 pair canon vend want got
   for pair in "${PAIRS[@]}"; do
     canon=${pair%%|*}; vend=${pair##*|}
     if ! body_matches "$canon" "$vend"; then
@@ -74,11 +74,15 @@ check() {
       echo "stamp: vanilla-components/$vend records sha256:${got:-none}, canon is sha256:$want" >&2
       drift=1
     fi
+    if [[ $(git -C "$COMP" check-attr linguist-generated -- "$vend") != *": set" ]]; then
+      echo "unmarked: add '/$vend linguist-generated' to vanilla-components/.gitattributes" >&2
+      unmarked=1
+    fi
   done
   if [[ $drift -ne 0 ]]; then
     echo "vendored toolkit is stale — run vanilla-components/sync-from-web.sh and re-stage" >&2
-    return 1
   fi
+  [[ $drift -eq 0 && $unmarked -eq 0 ]]
 }
 
 case $mode in
@@ -113,7 +117,7 @@ case $mode in
       mkdir -p "$(dirname "$COMP/$vend")"
       cp "$WEB/$canon" "$COMP/$vend"
       stamp_file "$COMP/$vend" \
-        "canonical source: vanilla-web/$canon@$rev sha256:$sum - vendored copy, do not edit here" \
+        "canonical source: vanilla-web/$canon@$rev sha256:$sum - @generated vendored copy, do not edit here" \
         "$strip"
       echo "vendored $canon -> vanilla-components/$vend (@$rev sha256:${sum:0:12})"
     done

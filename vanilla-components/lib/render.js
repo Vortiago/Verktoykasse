@@ -1,4 +1,4 @@
-// canonical source: vanilla-web/render.js@f9f5004 sha256:aced000e5c8ef828e9af039b6598c79b309d90e969022b6fa1b21e147200fcb8 - vendored copy, do not edit here
+// canonical source: vanilla-web/render.js@f9f5004 sha256:aced000e5c8ef828e9af039b6598c79b309d90e969022b6fa1b21e147200fcb8 - @generated vendored copy, do not edit here
 // @ts-check
 // Canonical interaction-safe re-rendering for the vanilla-web conventions (see
 // vanilla-web/SKILL.md). Copy into <app>/web/lib/render.js; extend, don't fork.

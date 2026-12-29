@@ -1,4 +1,4 @@
-// canonical source: vanilla-web/preview-source.js@2e2ba06 sha256:c48f9c3445cc918d273d3164cc5da95c5433da9d5afd151b59e63445887865a5 - vendored copy, do not edit here
+// canonical source: vanilla-web/preview-source.js@2e2ba06 sha256:c48f9c3445cc918d273d3164cc5da95c5433da9d5afd151b59e63445887865a5 - @generated vendored copy, do not edit here
 // @ts-check
 // View-source widget for the vanilla-web component preview harness (see
 // vanilla-web/reference/preview.md, "View source"). preview.js is this module's ONLY

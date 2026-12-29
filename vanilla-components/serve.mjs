@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// canonical source: vanilla-web/serve.mjs@2483c51 sha256:311d11fbae95ee43a04cbfa7a05c2aa6639659712ab2c5e9d9e0d32aaee573d9 - vendored copy, do not edit here
+// canonical source: vanilla-web/serve.mjs@2483c51 sha256:311d11fbae95ee43a04cbfa7a05c2aa6639659712ab2c5e9d9e0d32aaee573d9 - @generated vendored copy, do not edit here
 // @ts-check
 // Canonical zero-dependency static server for the vanilla-web conventions
 // (see vanilla-web/SKILL.md). Static files + a few extension points you opt into:

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// canonical source: vanilla-web/tools/check-conventions.mjs@2e2ba06 sha256:536674f15cba0930e7e6d639a1d4f132f1d23e4a01923b031ce522e53c559c4b - vendored copy, do not edit here
+// canonical source: vanilla-web/tools/check-conventions.mjs@2e2ba06 sha256:536674f15cba0930e7e6d639a1d4f132f1d23e4a01923b031ce522e53c559c4b - @generated vendored copy, do not edit here
 // @ts-check
 // check-conventions — the mechanically checkable vanilla-web/SKILL.md invariants, as gate
 // failures. Three rules over app/component/view .js; what each one protects is

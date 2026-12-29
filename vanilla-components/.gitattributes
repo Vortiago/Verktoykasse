@@ -1,0 +1,19 @@
+# The copies that sync-from-web.sh makes. GitHub collapses them in a diff.
+# `sync-from-web.sh --check` fails when a copy has no line here.
+/serve.mjs linguist-generated
+/preview.js linguist-generated
+/preview-source.js linguist-generated
+/preview.css linguist-generated
+/previews/scan.mjs linguist-generated
+/previews/new.mjs linguist-generated
+/previews/naming.mjs linguist-generated
+/lib/templates.js linguist-generated
+/lib/render.js linguist-generated
+/lib/chrome.js linguist-generated
+/tools/check.mjs linguist-generated
+/tools/check-css-vars.mjs linguist-generated
+/tools/check-css-tokens.mjs linguist-generated
+/tools/check-slots.mjs linguist-generated
+/tools/check-conventions.mjs linguist-generated
+/tools/check-syntax.mjs linguist-generated
+/tools/js-scan.mjs linguist-generated
