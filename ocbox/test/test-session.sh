@@ -99,13 +99,26 @@ if ocbox messages "$worker" ses_other "$session" >"$tmp/out" 2>/dev/null; then e
 if ocbox messages "$worker" "$OPENCODE_SESSION_ID" "$other_session" >"$tmp/out" 2>/dev/null; then exit 1; fi
 [[ ! -s $tmp/out ]]
 [[ $(ocbox result "$other_worker") == null ]]
-for action in result destroy requests; do
+for action in result destroy requests sync-work; do
   if OPENCODE_SESSION_ID=ses_other ocbox "$action" "$worker" >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
   grep -q coordinator "$tmp/error"
   [[ ! -s $tmp/out ]]
 done
 if OPENCODE_SESSION_ID=ses_other ocbox send "$worker" 'Wrong owner' >/dev/null 2>&1; then exit 1; fi
 if OCBOX_SESSION="$other_session" ocbox result "$worker" >/dev/null 2>&1; then exit 1; fi
+if ocbox sync-work "$worker" >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
+grep -q 'restricted worker' "$tmp/error"
+request -f -K - "$url/api/session/$session/permission" --json '{"action":"skill","resources":["opencode"]}' \
+  <<<"user = opencode:$(<"$record/password")" | jq -e '.data.effect == "ask"' >/dev/null
+permission=$(ocbox requests "$worker" | jq -er 'select(length == 1) | .[0] | select(.action=="skill") | .id')
+ocbox monitor "$OPENCODE_SESSION_ID" | jq -es --arg worker "$worker" '
+  any(.[]; .worker == $worker and .activity == "permission") and
+  all(.[]; .worker == $worker or .activity != "permission")' >/dev/null
+ocbox list --threads | jq -es --arg worker "$worker" '
+  any(.[]; .worker == $worker and .activity == "permission" and (has("resources") | not))' >/dev/null
+ocbox reply "$worker" "$permission" once
+ocbox monitor "$OPENCODE_SESSION_ID" | jq -es 'all(.[]; .activity != "permission")' >/dev/null
+echo 'ok: a pending permission is visible only on its thread and clears on reply'
 request -f -K - "$url/api/session/$session/permission" --json '{"action":"edit","resources":["/workspace/other"]}' \
   <<<"user = opencode:$(<"$record/password")" | jq -e '.data.effect == "ask"' >/dev/null
 permission=$(ocbox requests "$worker" | jq -er 'select(length == 1) | .[0] | select(.action=="edit") | .id')

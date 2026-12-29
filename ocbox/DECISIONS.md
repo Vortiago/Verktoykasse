@@ -34,6 +34,20 @@ The proxy constructs each request. It never forwards arbitrary worker headers, r
 The npm registry, model and Git operations have fixed destinations. GitHub draft creation needs work approval and `draftPR: true`.
 The host supplies the repository and branch. Returning the existing pull request prevents duplicate drafts.
 
+## 30 December 2026: unattended work
+
+Atle expects routine actions in an approved sandbox to proceed without permission prompts, including loading skills.
+The first real thread waited on the `opencode` skill while its sidecar reported a busy session.
+The monitor now gives pending permissions priority over the sidecar. It exposes no command or file contents.
+
+OpenCode 2.6.7 offers `--auto` in the [CLI](https://opencode.ai/docs/cli/commands/).
+The worker image reports “Unrecognized flag” for `opencode serve --auto`, `--yolo` and `--sandbox`.
+Use [session permissions](https://opencode.ai/docs/build/plugins/server/#permissions) for `allowWork` threads with a restricted network.
+Allow reads, searches, edits, shell commands, container directories, skills and `execute`. OpenCode checks nested tools separately.
+Refuse unsupported tools immediately. Use plain text for questions and the host proxy for approved network operations.
+Keep the host, other workers and dedicated provider sessions outside the permission change.
+Check the actual worker with `bash test/test-sol.sh --allow-work`. It fails on a single permission request.
+
 ## 29 December 2026: retries
 
 The [coordinator tools](threads.ts) take ownership from the caller. A request ID identifies one task within that session.

@@ -81,3 +81,14 @@ test("follow-ups and results require both IDs and return pending requests", asyn
   assert.deepEqual(await execute("thread_result", target), { ...target, reply: null, requests: [{ id: "per_one", action: "edit" }] })
   await assert.rejects(execute("thread_result", { ...target, session: "ses_wrong" }), /could not confirm result/)
 })
+
+test("a previous reply cannot hide a pending permission", async t => {
+  const { execute } = await tools(t, `
+    case $1 in
+      result) echo '{"text":"Ready","error":null}' ;;
+      requests) echo '[{"id":"per_one","action":"skill"}]' ;;
+    esac
+  `)
+  const result = await execute("thread_result", target)
+  assert.deepEqual(result.requests, [{ id: "per_one", action: "skill" }])
+})

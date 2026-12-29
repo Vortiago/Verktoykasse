@@ -34,6 +34,7 @@ function Status(props: { worker: Worker }) {
   function colour() {
     const { text } = context.theme
     if (props.worker.activity === "failed") return text.feedback.error.base
+    if (props.worker.activity === "permission") return text.feedback.warning.base
     if (props.worker.tasks.some(task => task.status === "blocked")) return text.feedback.warning.base
     return text.muted
   }

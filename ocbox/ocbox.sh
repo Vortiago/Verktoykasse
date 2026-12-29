@@ -15,10 +15,11 @@ Usage: bash ocbox.sh build [--project NAME]
        bash ocbox.sh messages WORKER COORDINATOR_SESSION WORKER_SESSION [CURSOR]
        bash ocbox.sh send WORKER TASK | result WORKER | destroy WORKER
        bash ocbox.sh requests WORKER | reply WORKER REQUEST_ID once|reject
+       bash ocbox.sh sync-work WORKER
 
 Run build and spawn in a Git project with a reviewed .opencode/Containerfile.
-Use --project for host inference and a restricted network. Only with explicit
-approval, add --allow-work for edits and shell commands in that worker.
+Use --project for host inference and a restricted network. With explicit
+approval, add --allow-work for unattended work inside that sandbox.
 OCBOX_CONFIG selects a dedicated provider and ordinary networking instead.
 Every worker loads the task and summary sidecars. Both use the selected model.
 USAGE
@@ -206,27 +207,62 @@ session_model() {
     {model: ({$providerID,$id} + if $variant != "" then {$variant} else {} end)}'
 }
 
+ask_permissions() {
+  jq -cn '
+    [{action:"*",resource:"*",effect:"ask"},
+     {action:"read",resource:"*",effect:"allow"},
+     {action:"read",resource:"*.env*",effect:"ask"},
+     {action:"glob",resource:"*",effect:"allow"},
+     {action:"grep",resource:"*",effect:"allow"}]'
+}
+
+work_permissions() {
+  # A headless worker has nobody to answer a prompt. OpenCode checks each tool called by execute separately.
+  # Web reads use ocfleet-web through the shell. The proxy decides what can leave the worker.
+  jq -cn '
+    [{action:"*",resource:"*",effect:"deny"}]
+    + (["read","glob","grep","edit","shell","external_directory","skill","execute"]
+       | map({action:.,resource:"*",effect:"allow"}))
+    + [{action:"read",resource:"*.env*",effect:"deny"},
+       {action:"read",resource:"*.env.example",effect:"allow"}]'
+}
+
 create_session() {
-  local body selection
+  local body selection permissions
   selection=$(session_model)
-  body=$(jq -cn --arg title "$worker" --argjson selection "$selection" --argjson work "$allow_work" '
-    {title:$title, location:{directory:"/workspace"},
-     permissions:[{action:"*",resource:"*",effect:"ask"},
-                  {action:"read",resource:"*",effect:"allow"},
-                  {action:"read",resource:"*.env*",effect:"ask"},
-                  {action:"glob",resource:"*",effect:"allow"},
-                  {action:"grep",resource:"*",effect:"allow"}]}
-    | if $work then .permissions += [
-        {action:"edit",resource:"*",effect:"allow"},
-        {action:"shell",resource:"*",effect:"allow"},
-        {action:"external_directory",resource:"*",effect:"allow"}
-      ] else . end
-    + $selection')
+  if [[ $allow_work == true ]]; then
+    permissions=$(work_permissions)
+  else
+    permissions=$(ask_permissions)
+  fi
+  body=$(jq -cn --arg title "$worker" --argjson selection "$selection" --argjson permissions "$permissions" '
+    {$title, location:{directory:"/workspace"}, $permissions} + $selection')
   session=$(api session --json "$body" |
-    jq -er --argjson selection "$selection" --argjson permissions "$(jq -c .permissions <<<"$body")" '
+    jq -er --argjson selection "$selection" --argjson permissions "$permissions" '
       .data | select(.location.directory == "/workspace" and .permissions == $permissions)
       | select($selection.model == null or .model == $selection.model) | .id | select(test("^ses_[a-zA-Z0-9]+$"))') ||
     fail 'could not create an OpenCode session with the requested model and permissions in /workspace'
+}
+
+sync_work() {
+  local expected current
+  if [[ ! -f $record/route.json ]] || ! jq -e '.allowWork == true' "$record/metadata.json" >/dev/null; then
+    fail 'only a restricted worker launched with --allow-work can update its work permissions'
+  fi
+  expected=$(work_permissions)
+  current=$(api "session/$session" | jq -ec --arg id "$session" '.data | select(.id == $id) | .permissions')
+  if [[ $current != "$expected" ]]; then
+    # Only replace the two known launcher policies. Leave custom restrictions intact.
+    jq -e --argjson ask "$(ask_permissions)" '
+      ($ask + (["edit","shell","external_directory"] | map({action:.,resource:"*",effect:"allow"}))) as $previous
+      | . == $previous or . == ($previous + [{action:"skill",resource:"*",effect:"allow"}])
+    ' <<<"$current" >/dev/null ||
+      fail 'the thread has custom permissions, leaving them unchanged'
+    api "session/$session" --request PATCH --json "{\"permissions\":$expected}"
+  fi
+  api "session/$session" | jq -ec --argjson expected "$expected" '
+    .data | select(.permissions == $expected) | {session:.id,allowWork:true}' ||
+    fail 'could not verify worker permissions'
 }
 
 send_task() {
@@ -365,6 +401,13 @@ requests() {
     jq -ec --arg session "$session" '[.data[] | select(.sessionID == $session) | {id,action,resources}]'
 }
 
+waiting_for_permission() {
+  local record=$1 container=$2 session=$3 endpoint
+  endpoint=$(worker_endpoint) || return 1
+  api "session/$session/permission" --max-time 1 |
+    jq -e --arg session "$session" 'any(.data[]; .sessionID == $session)' >/dev/null
+}
+
 reply() {
   [[ $1 =~ ^per_[a-zA-Z0-9]+$ && ( $2 == once || $2 == reject ) ]] || fail 'expected REQUEST_ID and once or reject'
   api "session/$session/permission/$1/reply" --json "$(jq -cn --arg decision "$2" '{$decision}')"
@@ -426,6 +469,9 @@ monitor() {
     status=$(container_status "$id")
     fields=(--argjson meta "$meta" --arg status "$status")
     if [[ $1 == --threads ]]; then fields+=(--arg coordinator "$owner"); fi
+    if [[ $status == running ]] && waiting_for_permission "$dir" "$id" "$session" 2>/dev/null; then
+      fields+=(--argjson waitingForPermission true)
+    fi
     jq -Rsc "${fields[@]}" -f "$here/monitor.jq" \
       < <(if [[ $status == running ]]; then sidecar_files "$id" "$session" "${folders[@]}"; fi)
   done
@@ -477,7 +523,7 @@ case ${1:-} in
     exit 0 ;;
   messages) [[ $# == 4 || ($# == 5 && -n $5) ]] || fail 'expected messages WORKER COORDINATOR_SESSION WORKER_SESSION [CURSOR]' ;;
   send) [[ $# == 3 ]] || fail 'expected send WORKER TASK' ;;
-  result|destroy|requests) [[ $# == 2 ]] || fail "expected $1 WORKER" ;;
+  result|destroy|requests|sync-work) [[ $# == 2 ]] || fail "expected $1 WORKER" ;;
   reply) [[ $# == 4 ]] || fail 'expected reply WORKER REQUEST_ID once|reject' ;;
   *) usage >&2; exit 1 ;;
 esac
@@ -503,7 +549,7 @@ case $action in
   list) list_workers ;;
   messages) messages "$@" ;;
   destroy) select_owned_worker "$1"; remove_worker ;;
-  send|result|requests|reply)
+  send|result|requests|reply|sync-work)
     select_owned_worker "$1"
     endpoint=$(worker_endpoint)
     case $action in
@@ -511,6 +557,7 @@ case $action in
       result) result ;;
       requests) requests ;;
       reply) reply "$2" "$3" ;;
+      sync-work) sync_work ;;
     esac
     ;;
 esac

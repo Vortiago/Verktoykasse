@@ -1,7 +1,8 @@
 # ocfleet
 
 Delegate a task from the OpenCode terminal to a full OpenCode session in rootless Podman.
-Each thread starts on its own branch from committed `HEAD`. Your checkout stays on the host.
+The launcher copies the current commit and its files into a private Git repository at `/workspace` on a new branch.
+Your checkout, uncommitted changes and earlier commits stay on the host.
 
 ## Attach a project
 
@@ -39,7 +40,7 @@ bash "$launcher" build --project Demo
 > @ocfleet Start a Demo thread with GPT-6.2 Sol at medium effort. Summarise README.md and show me the reply.
 
 The coordinator uses `spawn_thread`, `thread_result` and `send_thread`. Reuse the same request ID for a retry.
-Open **Workers** or type `/workers` to see your threads. Ask the coordinator for updates. Threads cannot wake an idle coordinator.
+Open **Workers** or type `/workers` to see progress and permission waits. Threads cannot wake an idle coordinator.
 
 The launcher also works directly:
 
@@ -57,7 +58,10 @@ For `null`, check again without resending. Use `reply WORKER REQUEST_ID once|rej
 
 Profiled workers reach the host proxy only. The host keeps provider and GitHub credentials.
 The task list and summary use extra calls to the selected model.
-To allow edits and shell commands inside one worker, approve `allowWork` or add `--allow-work` before `--`.
+For unattended work in one sandbox, approve `allowWork` or add `--allow-work` before `--`.
+OpenCode allows local file operations, shell commands, skills and `execute` in that thread.
+It refuses unsupported tools immediately. The thread asks questions in plain text.
+To apply these rules to an older work thread, use `sync-work WORKER`. This preserves custom rules.
 
 - With `repository`, Git can fetch branches. Each commit triggers a push to the assigned `ocfleet/…` branch. Check push failures before removing the worker.
 - With `draftPR: true`, host `gh` and work approval, `ocfleet-web draft TITLE < BODY_FILE` opens one draft for that branch.

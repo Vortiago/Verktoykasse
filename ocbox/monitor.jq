@@ -1,6 +1,7 @@
 # Only the host record identifies the worker. Sidecars contribute display fields.
 def activity($state):
-  if $state.id != $meta.session then "unknown"
+  if $ARGS.named.waitingForPermission then "permission"
+  elif $state.id != $meta.session then "unknown"
   elif ($state.busySince | type) == "number" then "busy"
   elif ($state.idleSince | type) != "number" then "unknown"
   elif $state.outcome == "succeeded" or $state.outcome == "failed" or $state.outcome == "interrupted" then $state.outcome

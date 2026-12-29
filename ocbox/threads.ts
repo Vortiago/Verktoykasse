@@ -62,7 +62,7 @@ export async function registerThreads(ctx: Plugin.Context, launcher: string) {
           model: { type: "string", pattern: modelPattern, description: "Approved openai/model#effort" },
           requestID: { type: "string", pattern: projectPattern, description: "Stable task name within this coordinator" },
           task: message,
-          allowWork: { type: "boolean", description: "Only with explicit user approval for edits and shell in this container" },
+          allowWork: { type: "boolean", description: "Run edits, shell, skills and execute unattended in this restricted worker with user approval" },
         },
       },
       async execute(input, call) {
@@ -114,8 +114,10 @@ export async function registerThreads(ctx: Plugin.Context, launcher: string) {
         check(worker, workerPattern, "worker")
         check(session, sessionPattern, "worker session")
         await assertPermission(ctx, call, "thread_result", worker, { session })
-        const reply = await invoke(launcher, call, session, ["result", worker])
-        const requests = reply === null ? await invoke(launcher, call, session, ["requests", worker]) : []
+        const [reply, requests] = await Promise.all([
+          invoke(launcher, call, session, ["result", worker]),
+          invoke(launcher, call, session, ["requests", worker]),
+        ])
         return { content: JSON.stringify({ worker, session, reply, requests }) }
       },
     })

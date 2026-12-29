@@ -28,6 +28,13 @@ test("blocked tasks stay open even when the worker has replied", () => {
   assert.equal(progress(entry), "Replied · 1/2 · blocked")
 })
 
+test("a permission wait takes priority over task progress", () => {
+  const [entry] = parseWorkers(rows({ ...worker, activity: "permission", tasks: [
+    { status: "in_progress", subject: "Investigate" },
+  ] }))
+  assert.equal(progress(entry), "Waiting for permission · 0/1")
+})
+
 test("invalid rows and terminal controls do not spoil another worker", () => {
   const entries = parseWorkers(`invalid\n${rows(null, {}, { ...worker, worker: [worker.worker] }, {
     ...worker, headline: "Build\u001b\nreport", pitch: "First\nSecond\u0007",

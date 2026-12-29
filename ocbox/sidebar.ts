@@ -11,6 +11,7 @@ const readTimeoutMs = 2 * refreshMs
 
 const activity = {
   busy: "Working", idle: "Idle", succeeded: "Replied", failed: "Failed", interrupted: "Interrupted",
+  permission: "Waiting for permission",
 }
 export const taskLabels = {
   pending: "Pending", in_progress: "In progress", waiting: "Waiting", blocked: "Blocked", completed: "Done",
