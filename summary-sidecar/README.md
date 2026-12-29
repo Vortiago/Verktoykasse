@@ -76,7 +76,7 @@ at a time and combines changes that arrive during a check.
 
 ## Slow or failed checks
 
-Each check has nine minutes, including time in the model queue.
+Each check has 15 minutes, including time in the model queue.
 The sidecar sends at most one request per check. An automatic retry
 would send a slow request to the back of the queue.
 

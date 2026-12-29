@@ -22,8 +22,8 @@ const EVENTS = [
   "session.revert.committed",
 ] as const
 
-// Match the task list's nine-minute wait. A retry loses the request's place in the queue.
-const TIMEOUT_MINUTES = 9
+// Allow for long queues on a shared local model server. A retry loses the request's place.
+const TIMEOUT_MINUTES = 15
 const PROBLEMS = {
   timeout: `Summary update timed out after ${TIMEOUT_MINUTES} minutes.`,
   read: "Could not read the conversation.",
