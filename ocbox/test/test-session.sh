@@ -49,14 +49,24 @@ request -f -K - "$url/api/session/$session" <<<"user = opencode:$(<"$record/pass
   jq -e --arg id "$session" '.data | .id == $id and .location.directory == "/workspace"
     and .model.providerID == "fixture" and .model.id == "echo"
     and any(.permissions[]; .action == "*" and .effect == "ask")' >/dev/null
-for target in "$worker" "$other_worker"; do
+
+start_provider() {
+  local target=$1 item=$2 first_token=$3
   podman exec "$target" jq -e '(.providers | keys) == ["fixture"]
     and (.plugins | map(.package)) == ["/opt/ocbox/tasklist-sidecar","/opt/ocbox/summary-sidecar"]
     and all(.plugins[]; .options.model == "fixture/echo")' /home/worker/.config/opencode/opencode.json >/dev/null
-  podman exec -d "$target" node -e "$(cat "$here/model.cjs")" >/dev/null
+  podman exec -d "$target" node -e "$(cat "$here/model.cjs")" "$item" "$first_token" >/dev/null
   podman exec "$target" curl -fs --retry 5 --retry-connrefused --retry-delay 1 \
     --max-time 3 http://127.0.0.1:7812/ >/dev/null || { echo 'test provider did not start' >&2; exit 1; }
-done
+}
+start_provider "$worker" token blue-607
+start_provider "$other_worker" 'yellow token' yellow-812
+
+# Both sidecars make tool-free requests. Their wording can change independently of this fixture.
+podman exec "$worker" curl -fsS --max-time 3 http://127.0.0.1:7812/v1/chat/completions \
+  --json '{"model":"echo","messages":[{"role":"user","content":"Unrelated wording"}]}' |
+  jq -e '.choices[0].message.content | fromjson | .headline == "Checking the token"
+    and .changes[0].subject == "Check the token"' >/dev/null
 
 send_prompt() {
   ocbox send "$1" "Reply with the token: $3" | jq -e --arg id "$2" '.sessionID == $id' >/dev/null

@@ -14,5 +14,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["sidebar.ts", "tui.tsx", "test/sidebar.test.ts"]
+  "include": ["index.ts", "sidebar.ts", "tui.tsx", "test/sidebar.test.ts"]
 }

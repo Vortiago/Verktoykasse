@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the rendered sidebar in a private OpenCode session with no workers.
+# One plugin entry provides the coordinator skill and sidebar in a private OpenCode session.
 set -euo pipefail
 plugin=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
@@ -32,9 +32,18 @@ expect_text() {
 }
 
 mkdir -p .config/opencode
-jq -n --arg plugin "$plugin" '{plugins:[$plugin],highlights:false}' >.config/opencode/cli.json
+jq -n --arg plugin "$plugin" '{plugins:[$plugin]}' >.config/opencode/opencode.json
+echo '{"highlights":false}' >.config/opencode/cli.json
 body=$(jq -cn --arg directory "$tmp" '{title:"Sidebar test",location:{$directory}}')
 session=$(isolated opencode api --standalone post /api/session --data "$body" | jq -er .data.id)
+# Activation waits for plugin setup. A cold skill listing can still be empty.
+isolated opencode api --standalone post "/api/experimental/session/$session/skill" --data '{"id":"ocfleet","resume":false}'
+isolated opencode api --standalone get "/api/session/$session/message" | jq -e --arg launcher "$plugin/ocbox.sh" '
+  .data | length == 1 and (.[0] | .type == "skill" and .skill == "ocfleet"
+    and (.text | contains("bash \($launcher | @sh)") and contains("monitor \"$OPENCODE_SESSION_ID\"")
+      and contains("spawn ") and contains("send ") and contains("result ") and contains("messages ")))' >/dev/null
+[[ ! -e .config/opencode/skills/ocfleet ]]
+echo 'ok: the plugin supplies the ocfleet skill and the local launcher without a separate install'
 terminal new-session -d -s ocbox -x 160 -y 40 opencode --standalone --session "$session"
 expect_text 'Workers · 0 +/workers'
 terminal send-keys -t ocbox -l /workers

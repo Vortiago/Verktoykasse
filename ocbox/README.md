@@ -72,10 +72,30 @@ Naming areas is a future feature. Renaming an area must preserve thread ownershi
 `send`, `result` and `destroy` select a worker by name without checking which session called them.
 Check the owner with `list --threads` before using those commands.
 
-## Watch workers in the coordinator
+### Planned: tools and two-way messages
 
-The [OpenCode TUI plugin](https://opencode.ai/docs/cli/plugins/) runs on the same machine as the launcher.
-Add the absolute path of this directory to `plugins` in `~/.config/opencode/cli.json`. Keep the other entries.
+The coordinator should have the same tools on the host and in a container.
+Start with [native OpenCode tools](https://opencode.ai/docs/build/plugins/server#tools).
+The CLI can remain a client. A [Model Context Protocol (MCP) server](https://opencode.ai/docs/mcp-servers) could expose the same operations to containers.
+
+```mermaid
+flowchart TB
+    A["Coordinator A<br/>Dashboard"] <-->|messages| B["Coordinator B<br/>Host agent"]
+    A <--> View["Thread: conversation view"]
+    A <--> Search["Thread: search"]
+    B <--> Health["Thread: health checks"]
+```
+
+- `spawn_thread` requests a worker for an approved project. The host chooses the image, starts Podman and records the caller as owner.
+- `send_message` lets either side start a conversation. Replies identify the original message. The recipient can receive a question while idle.
+- Sibling threads exchange messages through their shared coordinator. For example, **Search** can ask **Conversation view** which fields it needs.
+- Coordinators can exchange messages without gaining control of each other's threads. A container receives no Podman socket or credentials for other sessions.
+
+## Install the coordinator skill and sidebar
+
+Use the local Verktoykasse checkout on the machine running OpenCode and Podman.
+Add this directory's absolute path to `plugins` in `~/.config/opencode/opencode.jsonc`. Keep the other entries.
+If you already enabled the sidebar in `cli.json`, move its entry here.
 
 ```json
 {
@@ -83,7 +103,19 @@ Add the absolute path of this directory to `plugins` in `~/.config/opencode/cli.
 }
 ```
 
-Ask the coordinator to run `ocbox.sh` with Bash. The launcher records the calling session's `OPENCODE_SESSION_ID` on the host.
+One [OpenCode plugin](https://opencode.ai/docs/build/plugins) provides both parts.
+The server registers the [ocfleet skill](skills/ocfleet/SKILL.md) with the local launcher path. The terminal shows the sidebar.
+Removing the plugin removes its skill. An existing skill named `ocfleet` takes precedence.
+
+Try **`@ocfleet Show my threads and read the latest reply.`** For new tasks, [configure a worker model](#send-a-task).
+
+The skill teaches the coordinator which commands to run. The launcher talks directly to each worker's OpenCode server.
+Workers can ask questions in plain text. The coordinator reads the reply with `result` and answers with `send` in the same thread.
+The coordinator must check for replies. Workers cannot wake an idle coordinator.
+
+## Watch workers in the coordinator
+
+The launcher records the calling session's `OPENCODE_SESSION_ID` on the host.
 The sidebar lists only workers that this session started. It shows **Workers · 0** when the list is empty.
 It checks again five seconds after each read.
 Click the heading to see all workers for this session. Click a worker to see its details first.
@@ -203,5 +235,5 @@ ocbox destroy "$worker"
 From this directory, run `bash test/run.sh`. The tests build the image and run ShellCheck and the sidebar tests inside it.
 They start real OpenCode servers and both sidecars with a loopback test provider. No model account is required.
 They check coordinator links, live messages, earlier pages and isolation between workers.
-With OpenCode and tmux on the host, the suite also checks the empty sidebar and `/workers` in a private terminal.
+With OpenCode and tmux on the host, the suite loads `@ocfleet` and checks the sidebar and `/workers` from one plugin entry.
 For the TUI type check, run `npm install --ignore-scripts --no-package-lock` and `npm run check` in this directory.
