@@ -14,10 +14,8 @@ export interface ReviewStatus {
 export interface Status {
   /** `misconfigured` when the options are wrong, so every call that needs a review asks the user. */
   mode: "log" | "enforce" | "misconfigured"
-  model?: string
-  fallbackModel?: string | null
-  quickPass?: boolean
-  quickVariant?: string
+  quickModel?: string | null
+  fullModel?: string
   attended?: boolean
   reviews?: ReviewStatus[]
 }
@@ -38,8 +36,7 @@ export const AutoMode = {
       output: {
         type: "object",
         properties: {
-          mode: text, model: text, quickPass: { type: "boolean" }, quickVariant: text, attended: { type: "boolean" },
-          fallbackModel: { anyOf: [text, { type: "null" }] },
+          mode: text, quickModel: { anyOf: [text, { type: "null" }] }, fullModel: text, attended: { type: "boolean" },
           reviews: { type: "array", items: review },
         },
         required: ["mode"],

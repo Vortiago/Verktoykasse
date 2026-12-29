@@ -9,7 +9,7 @@ const evidence: Evidence = {
   directory: "/project", remotes: [], userMessages: [], instructions: [], recentToolCalls: [],
   action: { action: "shell", resources: ["node example.js"] },
 }
-const settings = { model: "test/main", fallbackModel: null, timeoutMs: 1_000, quickPass: true }
+const settings = { quickModel: "test/main#low", fullModel: "test/main#medium", timeoutMs: 1_000 }
 const allow = JSON.stringify({ outcome: "allow", risk: "low", authorization: "high", reason: "Routine." })
 
 test("in-flight reviews remain visible when another call finishes first", async () => {
@@ -51,10 +51,10 @@ test("an intentional full review explains why it skipped the quick pass", async 
   }
 })
 
-test("a retry stays within full review while running and after both models refuse", async () => {
+test("a refusal shows only Quick and Full during review and after asking the user", async () => {
   const activity = reviewActivity()
   const entry = activity.start("s", "shell", Date.now())
-  const options = { ...settings, quickPass: false, fallbackModel: "test/backup", trace: entry.trace }
+  const options = { ...settings, trace: entry.trace }
   const running: ReviewStatus[] = []
   const result = await review(evidence, options, async () => {
     running.push(activity.list("s")[0])
@@ -62,11 +62,12 @@ test("a retry stays within full review while running and after both models refus
   })
   entry.finish(result, "ask", 9)
   const [finished] = activity.list("s")
-  assert.deepEqual(running.map(({ passes }) => passes), ["Full", "Full"])
+  assert.deepEqual(running.map(({ passes }) => passes), ["Quick", "Quick → Full"])
   assert.equal(running[0].detail, "")
-  assert.match(running[1].detail, /Retry after refusal: test\/backup/)
-  assert.equal(finished.passes, "Full")
-  assert.match(finished.detail, /Both models refused/)
+  assert.match(running[1].detail, /Quick pass: refusal/)
+  assert.equal(finished.passes, "Quick → Full")
+  assert.match(finished.detail, /Full review refused/)
+  assert.doesNotMatch(finished.detail, /retry|fallback/i)
 })
 
 test("a review failure never puts a provider error in the dialog", async () => {

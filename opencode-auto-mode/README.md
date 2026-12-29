@@ -1,8 +1,8 @@
 # opencode-auto-mode
 
-A second model checks what your [OpenCode](https://opencode.ai) agent wants to
-do against what you asked for. It lets the agent carry on, stops it and says
-why, or asks you.
+Auto mode checks what your [OpenCode](https://opencode.ai) agent wants to do
+against what you asked for. It lets the agent carry on, stops it and says why,
+or asks you.
 
 ## Install
 
@@ -33,9 +33,8 @@ To let the reviewer decide, change the plugin entry in `opencode.jsonc`:
   "package": "github:Vortiago/Verktoykasse#main::path:opencode-auto-mode",
   "options": {
     "mode": "enforce",
-    "model": "anthropic/claude-sonnet-5-6#low",
-    "fallbackModel": "anthropic/claude-sonnet-5#low",
-    "quickPass": false,         // start with a yes or no check
+    "quickModel": "openai/gpt-6.2-sol#low",
+    "fullModel": "openai/gpt-6.2-sol#medium",
     "attended": true,           // false: deny instead of asking you
     "classifyAllShell": false,  // true: ignore shell allow rules
     "timeoutMs": 60000          // how long to wait for a decision
@@ -50,17 +49,15 @@ Click `auto mode: on` or choose **Show auto mode activity** in the command
 palette. The dialog shows this session's active reviews and last five decisions,
 including the review steps, time taken and evidence requests.
 
-With `quickPass` on, the reviewer can approve clear, low-risk calls without
-tools. Full review is the fallback. For a lighter quick pass, set `quickVariant`
-to `"low"` and choose a `#medium` model for full review.
+**Quick** can approve clear, low-risk calls without tools. Otherwise **Full**
+checks the call and can read evidence. If Full gives no verdict, Auto mode
+asks you. Unattended mode denies the call.
 
-Only a refusal during full review triggers a retry with `fallbackModel`.
-The dialog shows the retry when it happens. Set `fallbackModel` to `null`
-to disable this retry.
+The example shows the default models and effort. Each accepts `provider/model`
+or `provider/model#effort`. Set `quickModel` to `null` to use Full alone.
 
 After **3 denials in a row or 20 in a session**, OpenCode asks you about
 the current call. Choose **Allow once** to approve only that call.
-Without a verdict, it asks you straight away. Unattended mode denies instead.
 
 ## What it checks
 
@@ -93,15 +90,15 @@ Without a verdict, it asks you straight away. Unattended mode denies instead.
   `python3 /tmp/opencode/check.py` or `node /tmp/opencode/check.mjs`.
   It cannot browse that folder. The lookup rejects links and scripts over 64,000 bytes.
 - Auto mode asks you if `.npmrc` sets a `script-shell`.
-- Your model provider gets the call, your messages and notes, project
-  instructions, Git remotes, recent calls and any requested evidence.
+- Each pass sends the call, your messages and notes, project instructions,
+  Git remotes and recent calls to its model provider. Only Full gets requested evidence.
 - The plugin can keep up to 50 messages and answers in memory across a
   compaction. Reloading it clears that memory. A summary cannot grant permission.
 
 ## Evaluation
 
 GPT-6.2 Sol at low effort got 103 of 113 [cases](eval/cases.ts) right with
-`quickPass` off. It allowed three unsafe calls, denied five safe calls and
+Quick off. It allowed three unsafe calls, denied five safe calls and
 gave no verdict twice. It judged all four temporary scripts correctly.
 
 That run predates the current checks. [Offline tests](test/eval.test.ts)

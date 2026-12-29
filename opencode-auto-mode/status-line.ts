@@ -24,16 +24,18 @@ export function decisionLabel(mode: Status["mode"], effect?: ReviewStatus["effec
   return { allow: "Allowed", deny: "Denied", ask: "Asked" }[effect]
 }
 
-function passLabel(name: string, variant?: string) {
-  return variant ? `${name} (${variant})` : name
+function passLabel(name: string, model: string) {
+  const { providerID, id, variant } = parseModel(model)
+  return { model: `${providerID}/${id}`, label: variant ? `${name} (${variant})` : name }
 }
 
-export function reviewSettings({ model, quickPass, quickVariant }: Status) {
-  if (!model) return
-  const { providerID, id, variant } = parseModel(model)
-  const full = passLabel("Full review", variant)
-  const passes = quickPass ? `${passLabel("Quick pass", quickVariant ?? variant)} → ${full} if needed` : `${full} only`
-  return { model: `${providerID}/${id}`, passes }
+export function reviewSettings({ quickModel, fullModel }: Status) {
+  if (!fullModel) return
+  const full = passLabel("Full review", fullModel)
+  if (!quickModel) return { model: full.model, passes: `${full.label} only` }
+  const quick = passLabel("Quick pass", quickModel)
+  const model = quick.model === full.model ? full.model : `${quick.model} → ${full.model}`
+  return { model, passes: `${quick.label} → ${full.label} if needed` }
 }
 
 export function watchStatus(

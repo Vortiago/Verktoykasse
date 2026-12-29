@@ -63,11 +63,11 @@ export default {
     const { decide, onEvent, activity } = await createDecider(host, options, project)
     await installHooks(host, options, decide)
     await host.command.transform((editor) => editor.add(setupCommand(host)))
-    const { mode, model, quickPass, quickVariant, fallbackModel, attended } = options
+    const { mode, quickModel, fullModel, attended } = options
     await host.rpc.register(AutoMode, {
       status: async (input) => {
         const { sessionID } = input as { sessionID?: string }
-        const settings = { mode, model, quickPass, ...(quickVariant && { quickVariant }), fallbackModel, attended }
+        const settings = { mode, quickModel, fullModel, attended }
         return sessionID ? { ...settings, reviews: activity.list(sessionID) } : settings
       },
     })
@@ -244,7 +244,7 @@ async function createDecider(host: Host, options: Options, project: Project) {
     current.finish(result, decision.effect, ms)
     appendLog({
       mode: options.mode,
-      model: options.model,
+      model: options.fullModel,
       sessionID: event.sessionID,
       action: event.action,
       resources: event.resources,
