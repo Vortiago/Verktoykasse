@@ -22,8 +22,14 @@ const EVENTS = [
   "session.revert.committed",
 ] as const
 
-// A shared local model can have other requests ahead of this one.
-const TIMEOUT_MS = 180_000
+// Match the task list's nine-minute wait. A retry loses the request's place in the queue.
+const TIMEOUT_MINUTES = 9
+const PROBLEMS = {
+  timeout: `Summary update timed out after ${TIMEOUT_MINUTES} minutes.`,
+  read: "Could not read the conversation.",
+  model: "The summary model request failed.",
+  save: "Could not save the summary.",
+}
 // JavaScript limits dates to 100 million days from the Unix epoch.
 const MAX_DATE_MS = 8_640_000_000_000_000
 const DEFAULTS = { model: "koishi/current", effort: "low" }
@@ -66,6 +72,27 @@ function cachedSummary(saved?: SummaryTimes & { data: Summary }) {
   }
 }
 
+function warning(problem: unknown) {
+  // The parser can quote the model reply. Only show fixed messages.
+  const reason = Object.values(PROBLEMS).find(message => message === problem)
+  return `${reason ?? "Invalid summary."} Refresh to try again.`
+}
+
+// An operation can ignore cancellation. Release the Refresh button even if its promise never settles.
+async function runRequest<T>(signal: AbortSignal, problem: string, request: () => Promise<T>) {
+  signal.throwIfAborted()
+  const cancelled = Promise.withResolvers<never>()
+  const cancel = () => cancelled.reject(signal.reason)
+  signal.addEventListener("abort", cancel)
+  try {
+    return await Promise.race([request(), cancelled.promise])
+  } catch (cause) {
+    throw new Error(problem, { cause })
+  } finally {
+    signal.removeEventListener("abort", cancel)
+  }
+}
+
 export default Plugin.define({
   id: "summary-sidecar",
   async setup(ctx) {
@@ -76,7 +103,7 @@ export default Plugin.define({
     const store = createFileStore(join(homedir(), ".opencode", "summary-sidecar"))
     const active = new Map<string, Promise<void>>()
     const loaded = new Map<string, ReturnType<typeof cachedSummary>>()
-    const failed = new Set<string>()
+    const problems = new Map<string, string>()
     const pending = new Map<string, { messages: Message[], hasRequest: boolean }>()
 
     const host: Host = {
@@ -84,12 +111,17 @@ export default Plugin.define({
       load(sessionID) {
         const saved = store.load(sessionID)
         loaded.set(sessionID, cachedSummary(saved))
-        return saved
+        return saved && !Array.isArray(saved.seen) ? { ...saved, seen: [] } : saved
       },
-      async readMessages(sessionID) {
+      async readMessages(sessionID, stop = signal) {
         const next = pending.get(sessionID)
         pending.delete(sessionID)
-        return next?.messages ?? toMessages(await ctx.session.context({ sessionID }))
+        if (next) return next.messages
+        return runRequest(stop, PROBLEMS.read, async () => {
+          const infos = await ctx.session.context({ sessionID }, { signal: stop })
+          stop.throwIfAborted()
+          return toMessages(infos)
+        })
       },
       save(sessionID, state) {
         // A new user request can change the goal while the model is still writing the old pitch.
@@ -99,32 +131,37 @@ export default Plugin.define({
         const updatedAt = isDeepStrictEqual(previous?.summary, state.data) ? previous?.updatedAt : checkedAt
         // Only data goes into the model prompt. Dates must never count as evidence for measurements.
         const saved = { ...state, updatedAt, checkedAt }
-        store.save(sessionID, saved)
+        try {
+          store.save(sessionID, saved)
+        } catch (cause) {
+          throw new Error(PROBLEMS.save, { cause })
+        }
       },
-      async generate(prompt, forgotten) {
-        const result = await ctx.experimental.generate.text(
-          { prompt, model: { ...model, variant: effort } },
-          { signal: AbortSignal.any([signal, forgotten, AbortSignal.timeout(TIMEOUT_MS)]) },
-        )
+      async generate(prompt, signal) {
+        const result = await runRequest(signal, PROBLEMS.model, () =>
+          ctx.experimental.generate.text({ prompt, model: { ...model, variant: effort } }, { signal }))
         return result.text
       },
       log(sessionID, entry) {
-        // Parser errors can quote the model reply. Keep those out of the UI and logs.
-        if (entry.problem) failed.add(sessionID)
-        else failed.delete(sessionID)
+        if ("problem" in entry) problems.set(sessionID, warning(entry.problem))
+        else if ("report" in entry) problems.delete(sessionID)
       },
       canRemind: async () => false,
       remind: async () => false,
     }
-    const sidecar = createSidecar({ job: summaryJob, host, signal, retryDelaysMs: [] })
+    const sidecar = createSidecar({
+      job: summaryJob, host, signal, retryDelaysMs: [],
+      timeout: { ms: TIMEOUT_MINUTES * 60_000, problem: PROBLEMS.timeout },
+    })
     const rpc = await ctx.rpc.register(SummarySidecar, {
       async get(input) {
         const { sessionID } = input as { sessionID: string }
         if (!(await follows(ctx, sessionID))) return {}
+        const problem = problems.get(sessionID)
         return {
           busy: active.has(sessionID), model: `${model.providerID}/${model.id}`,
           ...(effort ? { effort } : {}), ...cachedSummary(store.load(sessionID)),
-          ...(failed.has(sessionID) ? { problem: "Could not update the summary. Refresh to try again." } : {}),
+          ...(problem ? { problem } : {}),
         }
       },
       async refresh(input) {
@@ -149,7 +186,7 @@ export default Plugin.define({
 
     function invalidate(sessionID: string, event: string) {
       forget(sessionID)
-      failed.delete(sessionID)
+      problems.delete(sessionID)
       if (event === "session.deleted" || event === "session.revert.committed") {
         try {
           store.removeState(sessionID)
@@ -187,10 +224,19 @@ export default Plugin.define({
           continue
         }
         if (!(await follows(ctx, sessionID)) || signal.aborted) continue
-        const infos = await ctx.session.context({ sessionID }).catch(report)
-        if (!infos || signal.aborted) continue
         const delivered = event.type === "session.inbox.delivered"
-        const messages = delivered ? atDelivery(infos, event.data.inboxID) : atTurnEnd(infos, event.created)
+        let messages
+        try {
+          const infos = await ctx.session.context({ sessionID })
+          if (signal.aborted) return
+          messages = delivered ? atDelivery(infos, event.data.inboxID) : atTurnEnd(infos, event.created)
+        } catch {
+          if (signal.aborted) return
+          forget(sessionID)
+          problems.set(sessionID, warning(PROBLEMS.read))
+          notify(sessionID)
+          continue
+        }
         if (!messages) continue
         const hasRequest = delivered || pending.get(sessionID)?.hasRequest === true
         pending.set(sessionID, { messages, hasRequest })

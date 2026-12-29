@@ -74,6 +74,18 @@ Tool calls, timers, compaction, task reminders and opening a session do
 not trigger checks. Subagents have no summary. Each session runs one check
 at a time and combines changes that arrive during a check.
 
+## Slow or failed checks
+
+Each check has nine minutes, including time in the model queue.
+The sidecar sends at most one request per check. An automatic retry
+would send a slow request to the back of the queue.
+
+If a check fails, the dialog keeps the last valid summary and both times.
+It reports a timeout, a failed model request, an invalid summary or a
+problem reading the conversation or saving the summary. Click **Refresh**
+to try again, or wait for the next automatic check. A successful check
+clears the warning.
+
 ## What the model sees
 
 Each check sends the saved summary and a bounded excerpt of the conversation
@@ -84,8 +96,7 @@ and tool inputs. The sidecar writes nothing to the conversation.
 One reply updates the headline, pitch and results together. The model can
 keep an accurate pitch that follows the format and voice. Each check asks
 the model to rewrite first-person narration and progress reports, even
-when the facts stay the same. If the check fails, the last valid summary
-stays visible. Click **Refresh** to try again.
+when the facts stay the same.
 
 The server saves the summary, both times and the IDs of messages it has read in
 `~/.opencode/summary-sidecar/<sessionID>.json`. It removes that file when
