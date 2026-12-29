@@ -1,7 +1,6 @@
-// canonical source: sidecar-core/sidecar.js@72c0517 sha256:48c1e18e0cfe5b22b2df4a7e6c9deef2a823ebae729121fe7e64047dc23322c6 - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/sidecar.js@c1278a4 sha256:55c3af9839f97e716d976457e246fb20b569438f30e13a3465dee6c277c33208 - @generated vendored copy, do not edit here
 // The loop every sidecar shares: when to look at a conversation, what is new in it, and when to
 // speak up. A job says what to do with the text. A host connects the loop to one tool.
-import timers from "node:timers/promises";
 import { parseJsonReply } from "./json-reply.js";
 import { splitUnread, takeBatch } from "./transcript.js";
 
@@ -33,6 +32,7 @@ import { splitUnread, takeBatch } from "./transcript.js";
  * @property {(sessionID: string) => SavedState | undefined} load
  * @property {(sessionID: string, state: SavedState) => void} save
  * @property {(sessionID: string, entry: Record<string, unknown>) => void} log
+ * @property {(ms: number, signal: AbortSignal) => Promise<void>} [sleep] For a tool without timers. An abort ends the wait early.
  * @property {(sessionID: string) => Promise<boolean>} [canRemind] Without it, the sidecar never speaks up.
  * @property {(sessionID: string, text: string) => Promise<boolean>} [remind] False if activity prevented submission.
  */
@@ -68,6 +68,7 @@ const RETRY_DELAYS_MS = [2_000, 10_000];
 export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_MS, timeout }) {
   /** @type {Map<string, Run>} */
   const runs = new Map();
+  const sleep = host.sleep ?? sleepOnTimer;
 
   /** @param {string} sessionID */
   function runFor(sessionID) {
@@ -127,12 +128,28 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
   /** A new trigger gets a fresh deadline. Retries share the original deadline.
    * @param {string} sessionID @param {Run} run @param {Run["request"]} request */
   async function lookWithRetries(sessionID, run, request) {
-    const turn = run.turn;
-    const startedAt = Date.now();
+    const finished = new AbortController();
     const signals = [run.controller.signal];
     if (signal) signals.push(signal);
-    if (timeout) signals.push(AbortSignal.timeout(timeout.ms));
-    const stop = AbortSignal.any(signals);
+    if (timeout) signals.push(host.sleep ? deadline(timeout.ms, finished.signal) : AbortSignal.timeout(timeout.ms));
+    try {
+      await attemptLooks(sessionID, run, request, AbortSignal.any(signals));
+    } finally {
+      finished.abort();
+    }
+  }
+
+  /** @param {number} ms @param {AbortSignal} finished */
+  function deadline(ms, finished) {
+    const expired = new AbortController();
+    void sleep(ms, finished).then(() => finished.aborted || expired.abort());
+    return expired.signal;
+  }
+
+  /** @param {string} sessionID @param {Run} run @param {Run["request"]} request @param {AbortSignal} stop */
+  async function attemptLooks(sessionID, run, request, stop) {
+    const turn = run.turn;
+    const startedAt = Date.now();
     for (let attempt = 0; isCurrentRun(sessionID, run); attempt++) {
       const attemptedAt = Date.now();
       try {
@@ -295,8 +312,19 @@ function onlyReminders(messages) {
   return true;
 }
 
-/** An abort ends the wait early. @param {number} ms @param {AbortSignal} [signal] */
-const sleep = (ms, signal) => timers.setTimeout(ms, undefined, { signal }).catch(() => {});
+/** @param {number} ms @param {AbortSignal} signal @returns {Promise<void>} */
+function sleepOnTimer(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const timer = setTimeout(finish, ms);
+    signal.addEventListener("abort", finish, { once: true });
+    function finish() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    }
+  });
+}
 
 /** @param {unknown} error */
 function errorText(error) {
