@@ -14,6 +14,13 @@ It starts in `log` mode. `~/.opencode/auto-mode/log.jsonl` shows what the
 reviewer would allow or stop, why, which model decided and how long it took.
 Calls that skip review leave no entry.
 
+For a failed read, check `fileRequests` in the local log. Each entry gives
+the review step (starting at 1), path, status and any failure reason.
+This field hides known secret paths and unrelated absolute paths.
+`private-text` gives the line number without the matching text.
+`too-large` gives the size and limit in bytes.
+Keep the log private because it includes commands.
+
 Run `/auto-mode-setup` to tell the reviewer which servers are yours and what
 you usually do there. It drafts your notes in `~/.config/opencode/auto-mode.md`.
 
