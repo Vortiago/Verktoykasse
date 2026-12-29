@@ -12,7 +12,7 @@ import { MAX_USER_MESSAGE_CHARS, sessionHistory, type SessionEvidence } from "./
 import { checkHooks } from "./hooks.ts"
 import type { Host, PermissionEvent, SessionEvent, ToolEvent } from "./host.ts"
 import { inspector } from "./inspect.ts"
-import { appendLog } from "./log.ts"
+import { appendLog, fileLog } from "./log.ts"
 import { namesNotes, readNotes, setupCommand } from "./notes.ts"
 import { resolveOptions, type Options } from "./options.ts"
 import { describeProject, type Project } from "./project.ts"
@@ -225,7 +225,8 @@ async function createDecider(host: Host, options: Options, project: Project) {
       }),
     }))
     const evidence = session.then((found) => evidenceFor(event, checks, found, project))
-    const inspect: Inspect = async (request) => (await session).inspect(request)
+    const files = fileLog(current.trace)
+    const inspect: Inspect = async (request) => files.inspect(await session, request)
     const result = await review(evidence, { ...options, inspect, trace: current.trace }, host.experimental.generate.text, deadline)
     const rootID = await session.then(
       (found) => found.rootID,
@@ -244,6 +245,7 @@ async function createDecider(host: Host, options: Options, project: Project) {
       configured: event.effect,
       ...decision,
       ...result,
+      fileRequests: files.snapshot(),
       ms,
     })
     return decision

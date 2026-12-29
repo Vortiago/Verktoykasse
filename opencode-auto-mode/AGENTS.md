@@ -31,6 +31,10 @@ behaviour changes or the user asks. Record the answer here for the next change.
 - Let the reviewer choose which files to read. A command can run below
   [the npm project root](https://docs.npmjs.com/cli/v11/commands/npm-prefix/).
   A required manifest path can be wrong. Check each path separately.
+- For an unavailable file, check [`fileRequests`](log.ts) in the local review log.
+  Match `step` to `steps[step - 1]`. A later read can fail after a successful
+  script read. A [privacy match](test/plugin.test.ts) identifies a line to
+  check locally. It does not prove the file contains a credential.
 - [Issue #120](https://github.com/Vortiago/Verktoykasse/issues/120) calls for
   limits on evidence, time and requests. The plugin [sets the limits](evidence.ts).
   Five requests leave room for follow-up checks after a search or folder listing.

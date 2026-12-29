@@ -26,6 +26,7 @@ before(() => {
   writeFileSync(join(directory, "private/internal.txt"), "private")
   writeFileSync(join(directory, "src/run.ts"), "run()\n")
   writeFileSync(join(directory, "binary"), "\0data")
+  writeFileSync(join(directory, "binary-token"), "token=\0")
   writeFileSync(join(directory, "large"), "z".repeat(1_100_000))
   writeFileSync(join(directory, "accidental.txt"), "API_TOKEN=fixture")
   for (const path of ["ask.txt", "blocked.txt", ".env", ".yarnrc.yml", "credentials.toml", "opencode.jsonc", "../outside"]) {
@@ -48,16 +49,28 @@ test("reads a requested text file and lists only visible entries the reviewer ca
 })
 
 test("a file request cannot expand access, cross a link or read a credential", async () => {
-  for (const path of [
-    "../outside", "/etc/hosts", "C:\\Users\\me\\file", "\\\\server\\file", "src/../../outside", "parent/outside",
-    "link", "alias/run.ts", "hardlink", "binary", "large", ".env", ".yarnrc.yml", "credentials.toml", "opencode.jsonc",
-    "ask.txt", "./ask.txt", "blocked.txt", "accidental.txt", "private/internal.txt",
+  for (const [reason, paths] of [
+    ["outside-project", ["../outside", "/etc/hosts", "src/../../outside"]],
+    ["invalid-path", ["C:\\Users\\me\\file", "\\\\server\\file"]],
+    ["link-or-alias", ["parent/outside", "link", "alias/run.ts"]],
+    ["multiple-links", ["hardlink"]],
+    ["binary", ["binary", "binary-token"]],
+    ["too-large", ["large"]],
+    ["secret-path", [".env", ".yarnrc.yml", "credentials.toml"]],
+    ["protected-path", ["opencode.jsonc", "./ask.txt", ".internal"]],
+    ["permission", ["ask.txt", "blocked.txt", "private/internal.txt"]],
+    ["private-text", ["accidental.txt"]],
+    ["not-file", ["src"]],
+    ["missing", ["unknown.txt"]],
   ]) {
-    await assert.rejects(read(path), /unavailable/, path)
+    for (const path of paths) {
+      await assert.rejects(read(path), { reason, message: "requested project evidence is unavailable" }, path)
+    }
   }
   for (const path of ["..", "parent", "private", "/"]) {
     await assert.rejects(inspect({ tool: "list_files", path }), /unavailable/, path)
   }
+  await assert.rejects(inspect({ tool: "list_files", path: "src/run.ts" }), { reason: "not-directory" })
   const { inspect: unknown } = inspector({ directory, rules: null, messages: [], userMessages: [] })
   await assert.rejects(unknown({ tool: "read_file", path: "src/run.ts" }), /unavailable/)
 })
@@ -143,7 +156,7 @@ test("temporary scripts respect read, glob and external directory permissions", 
     ["read", path], ["glob", folder], ["read", "/tmp/opencode"], ["external_directory", `${folder}/*`],
   ]) {
     for (const effect of ["ask", "deny"] as const) {
-      await assert.rejects(lookup([...rules, { action, resource, effect }]), /unavailable/)
+      await assert.rejects(lookup([...rules, { action, resource, effect }]), { reason: "permission", message: /unavailable/ })
     }
   }
 })
@@ -155,7 +168,9 @@ test("temporary scripts fit by byte count and the reviewer gets the whole file",
   writeFileSync(path, script)
   assert.equal(await inspect({ tool: "read_file", path }), script)
   writeFileSync(path, `${script}\n`)
-  await assert.rejects(inspect({ tool: "read_file", path }), /64,000 bytes/)
+  await assert.rejects(inspect({ tool: "read_file", path }), {
+    message: /64,000 bytes/, reason: "too-large", details: { bytes: 64_001, limit: 64_000 },
+  })
 })
 
 test("temporary scripts cannot expose links, private text, binary data or incomplete code", linux, async (t) => {
@@ -173,9 +188,14 @@ test("temporary scripts cannot expose links, private text, binary data or incomp
   writeFileSync(join(folder, "late-secret.py"), `${" ".repeat(32_841)}API_TOKEN=sample`)
   const lookup = (path: string) => forCommand(`python3 ${path}`).inspect({ tool: "read_file", path })
   assert.equal(await lookup(join(folder, "run.py")), "print(1)")
-  for (const name of ["link.py", "alias/run.py", "hard.py", "pipe.py", "private.py", "binary.py", "invalid.py", "large.py", "late-secret.py"]) {
-    await assert.rejects(lookup(join(folder, name)), /unavailable/, name)
+  for (const [name, reason] of [
+    ["link.py", "link-or-alias"], ["alias/run.py", "link-or-alias"], ["hard.py", "multiple-links"],
+    ["pipe.py", "not-file"], ["binary.py", "binary"], ["invalid.py", "invalid-utf8"],
+    ["large.py", "too-large"], ["late-secret.py", "private-text"],
+  ]) {
+    await assert.rejects(lookup(join(folder, name)), { reason, message: /unavailable/ }, name)
   }
+  await assert.rejects(lookup(join(folder, "private.py")), { reason: "private-text", details: { line: 1 }, message: /unavailable/ })
 })
 
 const completed = (id: string, command: string, text: string, workdir?: string) => ({

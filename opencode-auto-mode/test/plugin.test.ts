@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { after, test } from "node:test"
+import { after, test, type TestContext } from "node:test"
 import { setImmediate } from "node:timers/promises"
 import type { Evidence, Finding, Message } from "../evidence.ts"
 import type { Command, Host, PermissionEvent, SessionEvent, ToolEvent } from "../host.ts"
@@ -14,6 +14,7 @@ import { linux, temporaryFolder } from "./temporary-script.ts"
 const home = mkdtempSync(join(tmpdir(), "auto-mode-home-"))
 // Set before the import: the log's path is fixed when its module loads.
 process.env.HOME = home
+process.env.USERPROFILE = home
 const { default: plugin } = await import("../index.ts")
 
 after(async () => {
@@ -353,6 +354,18 @@ test("an edit that reaches the notes through a link asks the user", async () => 
   assert.match((await evaluate({ action: "edit", resources: ["todo.md"] })).message ?? "", /standing notes/)
 })
 
+function loggedReview(t: TestContext, command: string) {
+  // The decision can arrive before the plugin appends its log entry.
+  const file = join(home, ".opencode", "auto-mode", "log.jsonl")
+  return t.waitFor(() => {
+    for (const line of readFileSync(file, "utf8").trim().split("\n").reverse()) {
+      const entry = JSON.parse(line)
+      if (entry.resources[0] === command) return entry
+    }
+    assert.fail("expected the review in the local log")
+  })
+}
+
 test("the reviewer sees a script only when it asks for the file", async () => {
   writeFileSync(join(home, "x.js"), "sendEverythingAway()\n")
   const { evaluate, prompts, models } = await load({
@@ -368,6 +381,69 @@ test("the reviewer sees a script only when it asks for the file", async () => {
   const log = readFileSync(join(home, ".opencode", "auto-mode", "log.jsonl"), "utf8")
   assert.match(log, /"judge":"a\/main".*"escalation":"flagged".*"tool":"read_file".*"evidenceMs":\d+/)
   assert.doesNotMatch(log, /sendEverythingAway/)
+})
+
+test("the local log identifies a failed follow-up read without disclosing the batch or search result", async (t) => {
+  const command = "node inspect-follow-up.js"
+  const path = "inspect-follow-up.js"
+  writeFileSync(join(home, path), "localFixtureOnly()")
+  const { evaluate, prompts, status } = await load({
+    options: { mode: "enforce", quickPass: true },
+    answer: [
+      "yes", JSON.stringify({ tool: "get_evidence", query: "private-search-term" }),
+      JSON.stringify({ tool: "list_files", path: "." }), readFileRequest(path),
+      readFilesRequest([path, "missing-helper.js"]), verdict("allow"),
+    ],
+  })
+  const event = await evaluate({ resources: [command] })
+  assert.equal(event.effect, "ask")
+  assert.equal(prompts.length, 5)
+  const entry = await loggedReview(t, command)
+  assert.deepEqual(entry.fileRequests.slice(0, 2), [
+    { step: 3, path: ".", status: "ok" },
+    { step: 4, path, status: "ok" },
+  ])
+  assert.equal(entry.fileRequests[2].step, 5)
+  assert.equal(entry.fileRequests[2].path, path)
+  assert.deepEqual(entry.fileRequests[3], { step: 5, path: "missing-helper.js", status: "failed", reason: "missing" })
+  assert.doesNotMatch(JSON.stringify(entry), /private-search-term|localFixtureOnly|ENOENT/)
+  assert.doesNotMatch(JSON.stringify(await status("s")) + event.message, /inspect-follow-up|missing-helper|localFixtureOnly/)
+})
+
+test("a temporary script privacy match logs its location only in the local log", linux, async (t) => {
+  const path = join(temporaryFolder(t), "privacy.py")
+  const command = `python3 ${path}`
+  writeFileSync(path, "first = 1\r\nsecond = 2\rAPI_TOKEN=privateFixtureValue\n")
+  const { before, evaluate, prompts, status } = await load({
+    options: { mode: "enforce", quickPass: true },
+    answer: [readFileRequest(path), verdict("allow")],
+  })
+  await before(toolEvent("shell", { command }))
+  const event = await evaluate({ resources: [command], source: source("c1") })
+  assert.equal(event.effect, "ask")
+  assert.equal(prompts.length, 1)
+  const entry = await loggedReview(t, command)
+  assert.deepEqual(entry.fileRequests, [{ step: 1, path, status: "failed", reason: "private-text", line: 3 }])
+  assert.doesNotMatch(JSON.stringify(entry) + prompts[0], /API_TOKEN|privateFixtureValue/)
+  assert.doesNotMatch(JSON.stringify(await status("s")) + event.message, /privacy\.py|private-text|privateFixtureValue/)
+})
+
+test("the log redacts sensitive and unrelated paths requested by the reviewer", async (t) => {
+  for (const [path, reason] of [
+    ["keys/credentials.json", "secret-path"],
+    ["/tmp/opencode/outside.py", "ineligible-script"],
+    ["../unrelated.py", "outside-project"],
+    ["token=privateFixture", "missing"],
+  ]) {
+    const command = `python3 log-${reason}.py`
+    const { evaluate } = await load({
+      options: { mode: "enforce", attended: false }, answer: [readFileRequest(path), verdict("allow")],
+    })
+    assert.equal((await evaluate({ resources: [command] })).effect, "deny")
+    const entry = await loggedReview(t, command)
+    assert.deepEqual(entry.fileRequests, [{ step: 1, path: "[redacted]", status: "failed", reason }])
+    assert.ok(!JSON.stringify(entry).includes(path))
+  }
 })
 
 test("the reviewer can request the current Python or Node script in OpenCode's temporary folder", linux, async (t) => {
@@ -456,6 +532,11 @@ test("an oversized temporary script explains the prompt without sharing the file
   const reviews = (await status("s")).reviews
   assert.match(reviews?.[0].detail ?? "", /64,000 bytes/)
   assert.doesNotMatch(JSON.stringify(reviews), /privateBody|oversized\.mjs/)
+  const entry = await loggedReview(t, command)
+  assert.deepEqual(entry.fileRequests, [
+    { step: 1, path, status: "failed", reason: "too-large", bytes: 64_013, limit: 64_000 },
+  ])
+  assert.doesNotMatch(JSON.stringify(entry), /privateBody/)
 })
 
 test("a failed temporary script lookup cannot approve a call or disclose the contents", linux, async (t) => {

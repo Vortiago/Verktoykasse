@@ -4,7 +4,7 @@ import { lstat, open, opendir, readlink, realpath } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, sep } from "node:path"
 import { absolute, commandsIn } from "./commands.ts"
 import { clip, MAX_ACTION_CHARS, MAX_ARGUMENT_CHARS, previewInputs, priorInputs, toolPart, type Inspect, type Message, type PriorInput } from "./evidence.ts"
-import { readShownFile } from "./files.ts"
+import { fileFailure, FileUnavailable, readShownFile } from "./files.ts"
 import { mayPushSecret } from "./git-files.ts"
 import type { ToolSource } from "./host.ts"
 import { hidesAnotherCommand } from "./read-only.ts"
@@ -40,41 +40,58 @@ const MAX_RESULT_CHARS = 64_000
 const MAX_SEARCH_CHARS = 256_000
 const PRIVATE_TEXT = /\0|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|secret|token|api[_-]?key)["']?\s*[:=]\s*\S|bearer\s+\S|:\/\/[^/\s]+:[^/\s]+@/i
 
-export class ScriptTooLarge extends Error {
-  constructor() {
-    super(`temporary script unavailable: exceeds ${MAX_SCRIPT_BYTES.toLocaleString("en-GB")} bytes`)
+export class ScriptTooLarge extends FileUnavailable {
+  constructor(bytes: number) {
+    super("too-large", { bytes, limit: MAX_SCRIPT_BYTES })
+    this.message = `temporary script unavailable: exceeds ${MAX_SCRIPT_BYTES.toLocaleString("en-GB")} bytes`
   }
+}
+
+function checkText(text: string) {
+  const match = PRIVATE_TEXT.exec(text)
+  if (!match) return
+  if (text.includes("\0")) throw new FileUnavailable("binary")
+  let line = 1
+  for (let i = 0; i < match.index; i++) {
+    if (text[i] === "\n" || (text[i] === "\r" && text[i + 1] !== "\n")) line++
+  }
+  throw new FileUnavailable("private-text", { line })
+}
+
+function checkFile(file: { isFile(): boolean; nlink: number }) {
+  if (!file.isFile()) throw new FileUnavailable("not-file")
+  if (file.nlink !== 1) throw new FileUnavailable("multiple-links")
 }
 
 export function inspector(context: Context) {
   const calls = priorInputs(context.messages, context.source)
   const { recentToolCalls, originalInput } = sharedInputs(calls, context)
-  const temporaryScript = temporaryScriptFor(context)
+  const script = temporaryScriptFor(context)
+  const temporaryScript = script?.blocked ? undefined : script?.path
   const inspect: Inspect = async (request) => {
     if (request.tool === "get_evidence") {
       if ("inputRef" in request) return originalInput(request.inputRef)
       return sessionMatches(context.userMessages, priorResults(context), request.query)
     }
     try {
-      if (request.tool === "read_file" && temporaryScript && request.path === temporaryScript) {
-        return await readTemporaryScript(temporaryScript)
+      if (request.tool === "read_file" && script && request.path === script.path) {
+        if (script.blocked) throw new FileUnavailable(script.blocked)
+        return await readTemporaryScript(script.path)
       }
       const root = await realpath(context.directory)
       const path = request.path
       const hooks = request.tool === "read_file" ? context.hooks : undefined
-      if (!visible(path, root, context.rules, hooks)) throw new Error()
+      const blocked = pathProblem(path, root, context.rules, hooks)
+      if (blocked) throw new FileUnavailable(blocked)
       const target = join(root, path)
-      if (await realpath(target) !== target) throw new Error()
+      if (await realpath(target) !== target) throw new FileUnavailable("link-or-alias")
       if (request.tool === "list_files") return await listing(target, path, root, context.rules)
-      const file = await lstat(target)
-      if (!file.isFile() || file.nlink !== 1) throw new Error()
+      checkFile(await lstat(target))
       const text = await readShownFile(target)
-      if (PRIVATE_TEXT.test(text)) throw new Error()
+      checkText(text)
       return clip(text, MAX_CHARS)
     } catch (error) {
-      if (error instanceof ScriptTooLarge) throw error
-      // Neither a file's existence nor its absolute path belongs in a failed lookup.
-      throw new Error("requested project evidence is unavailable")
+      throw fileFailure(error)
     }
   }
   return { recentToolCalls, temporaryScript, ...shellEvidence(context, calls), inspect }
@@ -86,10 +103,12 @@ export function shellEvidence({ shell, directory, workdir }: Pick<Context, "shel
 }
 
 function temporaryScriptFor({ command, rules }: Context) {
-  if (process.platform !== "linux" || !rules || !command) return
+  if (process.platform !== "linux" || !command) return
   const path = literalScriptPath(command)
-  if (!path || ruleFor("external_directory", join(dirname(path), "*"), rules)?.effect !== "allow") return
-  if (visible(path.slice(1), "/", rules)) return path
+  if (!path) return
+  const allowed = rules && ruleFor("external_directory", join(dirname(path), "*"), rules)?.effect === "allow"
+  const blocked = allowed ? pathProblem(path.slice(1), "/", rules) : "permission"
+  return { path, blocked }
 }
 
 function literalScriptPath(command: string) {
@@ -107,32 +126,45 @@ function literalScriptPath(command: string) {
 }
 
 async function readTemporaryScript(path: string): Promise<string> {
-  if (await realpath(path) !== path) throw new Error()
+  if (await realpath(path) !== path) throw new FileUnavailable("link-or-alias")
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     // A parent folder in /tmp can change between realpath and open. Check the file we actually opened.
-    if (await readlink(`/proc/self/fd/${file.fd}`) !== path) throw new Error()
+    if (await readlink(`/proc/self/fd/${file.fd}`) !== path) throw new FileUnavailable("changed")
     const info = await file.stat()
-    if (!info.isFile() || info.nlink !== 1) throw new Error()
-    if (info.size > MAX_SCRIPT_BYTES) throw new ScriptTooLarge()
+    checkFile(info)
+    if (info.size > MAX_SCRIPT_BYTES) throw new ScriptTooLarge(info.size)
     const bytes = Buffer.alloc(info.size + 1)
     const { bytesRead } = await file.read(bytes)
-    if (bytesRead !== info.size) throw new Error()
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytesRead))
-    if (PRIVATE_TEXT.test(text)) throw new Error()
+    if (bytesRead !== info.size) throw new FileUnavailable("changed")
+    const text = decodeScript(bytes.subarray(0, bytesRead))
+    checkText(text)
     return text
   } finally {
     await file.close()
   }
 }
 
-function visible(path: string, root: string, rules: Context["rules"], hooks?: readonly string[]): boolean {
-  if (!rules || !path || /^[~/]|[\\:\0]/.test(path)) return false
+function decodeScript(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+  } catch {
+    throw new FileUnavailable("invalid-utf8")
+  }
+}
+
+function pathProblem(path: string, root: string, rules: Context["rules"], hooks?: readonly string[]): FileUnavailable["reason"] | undefined {
+  if (!rules) return "permission"
+  if (path.startsWith(SCRIPT_FOLDER)) return "ineligible-script"
+  if (/^[~/]/.test(path)) return "outside-project"
+  if (!path || /[\\:\0]/.test(path)) return "invalid-path"
   const parts = path.split("/")
-  if (parts.includes("..") || parts.includes("") || isSecretPath(path)) return false
+  if (parts.includes("..")) return "outside-project"
+  if (parts.includes("")) return "invalid-path"
+  if (isSecretPath(path)) return "secret-path"
   const hidden = path !== "." && parts.some((part) => part.startsWith("."))
-  if ((hidden || isProtected(path)) && !hooks?.includes(path)) return false
-  return permitted(path, root, rules, ["read", "glob"])
+  if ((hidden || isProtected(path)) && !hooks?.includes(path)) return "protected-path"
+  if (!permitted(path, root, rules, ["read", "glob"])) return "permission"
 }
 
 function permitted(path: string, root: string, rules: readonly Rule[], actions: string[]): boolean {
@@ -207,9 +239,14 @@ async function listing(target: string, path: string, root: string, rules: Contex
       break
     }
     const child = path === "." ? entry.name : `${path}/${entry.name}`
-    if (!visible(child, root, rules) || entry.isSymbolicLink()) continue
+    if (pathProblem(child, root, rules) || entry.isSymbolicLink()) continue
     if (entry.isDirectory()) names.push(`${entry.name}/`)
-    if (entry.isFile() && (await lstat(join(target, entry.name))).nlink === 1) names.push(entry.name)
+    if (!entry.isFile()) continue
+    const file = await lstat(join(target, entry.name)).catch((error) => {
+      if (error.code === "ENOENT") throw new FileUnavailable("changed")
+      throw error
+    })
+    if (file.nlink === 1) names.push(entry.name)
   }
   return clip(names.join("\n"), MAX_CHARS)
 }
@@ -252,10 +289,10 @@ function canShareResult(input: unknown, directory: string, rules: readonly Rule[
   const calls = commandsIn(command)
   if (calls.length !== 1 || calls[0].folder) return false
   const folder = relative(directory, absolute(workdir, directory)).split(sep).join("/")
-  if (folder && !visible(folder, directory, rules)) return false
+  if (folder && pathProblem(folder, directory, rules)) return false
   const names = calls[0].words.flatMap((word) => word.split(/[=:]/)).filter(Boolean)
   return names.length <= MAX_ENTRIES && names.every((name) =>
-    visible(name, directory, rules) && (!folder || visible(`${folder}/${name}`, directory, rules)),
+    !pathProblem(name, directory, rules) && (!folder || !pathProblem(`${folder}/${name}`, directory, rules)),
   )
 }
 
