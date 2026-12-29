@@ -214,6 +214,25 @@ test("clicking opens cached details once and a lost reviewer closes them", async
   app.watch.dispose()
 })
 
+test("only an open dialog asks for history and closing it stops those reads", async () => {
+  const app = connect()
+  app.reply(async () => ({ ...idle, historyEnabled: true }))
+  app.update()
+  await settle()
+  const options = { location: { directory: "/project" } }
+  const details = [{ sessionID: "current", includeHistory: true }, options]
+  assert.deepEqual(app.calls.at(-1), [{ sessionID: "current" }, options])
+  app.watch.open(() => "Review")
+  await settle()
+  assert.deepEqual(app.calls.at(-1), details)
+  app.update()
+  assert.deepEqual(app.calls.at(-1), details)
+  app.dismiss()
+  app.update()
+  assert.deepEqual(app.calls.at(-1), [{ sessionID: "current" }, options])
+  app.watch.dispose()
+})
+
 test("a session switch cannot close another plugin's dialog", async () => {
   const app = connect()
   await settle()

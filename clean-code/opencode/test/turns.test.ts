@@ -36,10 +36,26 @@ async function host(t: TestContext, options = {}) {
   const calls: Parameters<Generate>[0][] = []
   const notes: { text: string, id: string, delivery: string, metadata: object }[] = []
   const updates: object[] = []
-  let status: (input: { sessionID?: string }) => Promise<Status>
+  const saved = new Map<string, unknown>()
+  const storageCalls: string[] = []
+  let status: (input: { sessionID?: string, includeHistory?: boolean }) => Promise<Status>
   let answer = async () => ({ findings: [finding] })
   const ctx = {
     options, location: { directory }, tool: { hook },
+    storage: {
+      async get(key: string) {
+        storageCalls.push("get")
+        return saved.get(key)
+      },
+      async set(key: string, value: unknown) {
+        storageCalls.push("set")
+        saved.set(key, structuredClone(value))
+      },
+      async remove(key: string) {
+        storageCalls.push("remove")
+        saved.delete(key)
+      },
+    },
     rpc: {
       async register(contract: { id: string }, methods: { status: typeof status }) {
         assert.equal(contract.id, "clean-code-review")
@@ -61,8 +77,9 @@ async function host(t: TestContext, options = {}) {
   const dispatch = await followTurns(ctx as unknown as Context, controller.signal)
   const run = async (name: string, event: object = {}) => hooks.get(name)!(Object.assign(event, { sessionID }))
   return {
-    ctx, session, calls, notes, directory, controller, run, updates,
-    status: (id = sessionID) => status({ sessionID: id }),
+    ctx, session, calls, notes, directory, controller, run, updates, saved, storageCalls,
+    status: (id = sessionID) => status({ sessionID: id, includeHistory: true }),
+    footer: () => status({ sessionID }),
     reply: (fn: typeof answer) => { answer = fn },
     async prompt(messageID = "msg_request", source?: string) {
       const metadata = { source }
@@ -123,6 +140,116 @@ test("the status follows a review and exposes only the findings queued for Build
   assert.deepEqual(await app.status(), completed)
   await app.prompt("msg_second")
   assert.equal((await app.status()).state, "idle")
+})
+
+test("disabled history neither reads nor writes storage, even when earlier results exist", async t => {
+  for (const options of [{}, { history: false }]) {
+    const app = await host(t, options)
+    await app.prompt()
+    await app.write()
+    await app.idle()
+    await app.emit()
+    assert.equal((await app.status()).state, "findings")
+    await app.prompt("msg_next")
+    assert.equal((await app.status()).history, undefined)
+    await app.emit("session.deleted")
+    assert.deepEqual(app.storageCalls, [])
+  }
+})
+
+test("history survives a new request and stores only the outcome and counts of a multi-call review", async t => {
+  const app = await host(t, { history: true, model: "provider/model#low" })
+  let calls = 0
+  app.ctx.experimental.generate.text = async () => {
+    const answer = ++calls === 1 ? { lookups: [{ symbol: "show" }] } : { findings: [finding] }
+    return { text: JSON.stringify(answer) }
+  }
+  await app.prompt()
+  await app.write()
+  assert.deepEqual((await app.status()).history, [])
+  await app.idle()
+  const start = Date.now()
+  await Promise.all([app.emit(), app.emit()])
+  const completed = await app.status()
+  await app.prompt("msg_next")
+  const next = await app.status()
+  assert.equal(next.state, "idle")
+  assert.equal(next.history?.length, 1)
+  const entry = next.history[0]
+  assert.ok(entry.finishedAt >= start && entry.finishedAt <= Date.now())
+  assert.deepEqual(entry, {
+    finishedAt: entry.finishedAt, durationMs: Math.round(completed.durationMs), model: "provider/model#low",
+    state: "findings", findingCount: 1, modelCalls: 2,
+  })
+  assert.deepEqual([...app.saved.values()], [[entry]])
+  assert.doesNotMatch(JSON.stringify([...app.saved]), /time\.js|Dead code|unused|msg_request|review-host-|ses_root/)
+  assert.equal(calls, 2)
+  assert.equal(app.notes.length, 1)
+})
+
+test("the footer leaves history in storage until the eligible session opens its dialog", async t => {
+  const app = await host(t, { history: true })
+  const status = await app.footer()
+  assert.equal(status.historyEnabled, true)
+  assert.equal(status.history, undefined)
+  assert.deepEqual(await app.status("ses_other"), {})
+  app.session.agent = "plan"
+  assert.deepEqual(await app.status(), {})
+  assert.deepEqual(app.storageCalls, [])
+})
+
+test("a session that leaves Build during a history read cannot see the result", async t => {
+  const app = await host(t, { history: true })
+  app.ctx.storage.get = async () => {
+    app.session.agent = "plan"
+    return []
+  }
+  assert.deepEqual(await app.status(), {})
+})
+
+test("a stalled history read cannot hide the live status", { timeout: 3_000 }, async t => {
+  const app = await host(t, { history: true })
+  app.ctx.storage.get = async () => new Promise(() => {})
+  const status = await app.status()
+  assert.equal(status.state, "idle")
+  assert.equal(status.historyUnavailable, true)
+})
+
+test("deleting a session removes its stored history", async t => {
+  const app = await host(t, { history: true })
+  await app.prompt()
+  await app.write("one()")
+  await app.idle()
+  await app.emit()
+  assert.equal((await app.status()).history?.length, 1)
+  await app.emit("session.deleted")
+  assert.deepEqual((await app.status()).history, [])
+  assert.equal(app.saved.size, 0)
+})
+
+test("a cancelled model review is recorded once and a replaced pending edit leaves no history", async t => {
+  const app = await host(t, { history: true })
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  app.reply(async () => {
+    started.resolve()
+    await release.promise
+    return { findings: [finding] }
+  })
+  await app.prompt()
+  await app.write()
+  await app.prompt("msg_replacement")
+  await app.write(`${code.replaceAll("show", "display")}\ndisplay(9)`)
+  await app.idle()
+  const reviewing = app.emit()
+  await started.promise
+  assert.deepEqual((await app.status()).history, [])
+  await app.prompt("msg_next")
+  release.resolve()
+  await reviewing
+  const { history } = await app.status()
+  assert.deepEqual(history?.map(item => [item.state, item.modelCalls, item.findingCount]), [["cancelled", 1, 0]])
+  assert.deepEqual(app.notes, [])
 })
 
 test("only a successful tracked edit marks the current request pending, once", async t => {
@@ -268,7 +395,7 @@ test("a null lookup is an invalid answer", async t => {
 
 for (const state of ["clean", "local", "timeout", "invalid", "failed", "cancelled"]) {
   test(`status reports ${state} without sending a note`, async t => {
-    const app = await host(t, state === "timeout" ? { timeoutMs: 10 } : {})
+    const app = await host(t, { history: true, timeoutMs: state === "timeout" ? 10 : undefined })
     app.reply(async () => {
       if (state === "timeout") return new Promise(() => {})
       if (state === "failed") throw new Error("private provider error")
@@ -284,12 +411,17 @@ for (const state of ["clean", "local", "timeout", "invalid", "failed", "cancelle
     assert.equal(result.state, state)
     assert.doesNotMatch(JSON.stringify(result), /private provider error|wrong line/)
     assert.equal(app.calls.length, state === "local" ? 0 : 1)
+    assert.equal(result.history?.length, 1)
+    assert.equal(result.history[0].state, state)
+    assert.equal(result.history[0].modelCalls, app.calls.length)
+    assert.equal(result.history[0].findingCount, 0)
+    assert.equal(result.history[0].model, "local/session#high")
     assert.deepEqual(app.notes, [])
   })
 }
 
 test("a model failure still shows a measured finding and the failure", async t => {
-  const app = await host(t)
+  const app = await host(t, { history: true })
   app.reply(async () => { throw new Error("unavailable") })
   await app.prompt()
   await app.write(`${code}\n${"// Too long.\n".repeat(5)}`)
@@ -298,6 +430,8 @@ test("a model failure still shows a measured finding and the failure", async t =
   const result = await app.status()
   assert.equal(result.state, "failed")
   assert.equal(result.findings[0].rule, "Comment length")
+  assert.equal(result.history?.[0].state, "failed")
+  assert.equal(result.history?.[0].findingCount, 1)
   assert.equal(app.notes.length, 1)
 })
 
@@ -315,18 +449,25 @@ test("a clean model reply cannot hide a measured finding", async t => {
 })
 
 test("a failed baseline reports the skipped review even when the code changes", async t => {
-  const app = await host(t)
-  app.ctx.session.context = async () => { throw new Error("session unavailable") }
+  const app = await host(t, { history: true })
+  const clock = t.mock.method(performance, "now", () => 500)
+  app.ctx.session.context = async () => {
+    clock.mock.mockImplementation(() => 2_000)
+    throw new Error("session unavailable")
+  }
   await app.prompt()
   await app.write()
   await app.idle()
   await app.emit()
-  assert.equal((await app.status()).state, "baseline")
+  const status = await app.status()
+  assert.equal(status.state, "baseline")
+  assert.equal(status.history?.[0].modelCalls, 0)
+  assert.equal(status.history?.[0].durationMs, 1_500)
   assert.equal(app.calls.length, 0)
 })
 
 test("an earlier delivery cannot overwrite the next request's result", async t => {
-  const app = await host(t)
+  const app = await host(t, { history: true })
   const queued = Promise.withResolvers<void>()
   const done = Promise.withResolvers<void>()
   app.ctx.session.synthetic = async () => {
@@ -344,18 +485,62 @@ test("an earlier delivery cannot overwrite the next request's result", async t =
   await app.emit()
   done.resolve()
   await pending
-  assert.equal((await app.status()).state, "local")
+  const status = await app.status()
+  assert.equal(status.state, "local")
+  assert.deepEqual(status.history?.map(row => [row.state, row.findingCount]), [["findings", 1], ["local", 0]])
+})
+
+for (const event of ["session.deleted", "reload"]) {
+  test(`a late delivery cannot write history after ${event}`, async t => {
+    const app = await host(t, { history: true })
+    const queued = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    app.ctx.session.synthetic = async () => {
+      queued.resolve()
+      await release.promise
+    }
+    await app.prompt()
+    await app.write()
+    await app.idle()
+    const pending = app.emit()
+    await queued.promise
+    if (event === "reload") app.controller.abort()
+    else await app.emit(event)
+    release.resolve()
+    await pending
+    await new Promise(resolve => setImmediate(resolve))
+    assert.ok(!app.storageCalls.includes("set"))
+  })
+}
+
+test("revoking permissions clears live details but records the cancelled model call", async t => {
+  const app = await host(t, { history: true })
+  app.reply(async () => {
+    await app.emit("session.permissions")
+    return { findings: [finding] }
+  })
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  await app.emit()
+  const result = await app.status()
+  assert.equal(result.state, "idle")
+  assert.deepEqual(result.files, [])
+  assert.deepEqual(result.history?.map(row => [row.state, row.modelCalls]), [["cancelled", 1]])
+  assert.deepEqual(app.notes, [])
 })
 
 test("a failed delivery cannot claim that Build received findings", async t => {
-  const app = await host(t)
+  const app = await host(t, { history: true })
   app.ctx.session.synthetic = async () => { throw new Error("delivery failed") }
   await app.prompt()
   await app.write()
   await app.idle()
   await app.emit()
-  assert.equal((await app.status()).state, "failed")
-  assert.deepEqual((await app.status()).findings, [])
+  const status = await app.status()
+  assert.equal(status.state, "failed")
+  assert.deepEqual(status.findings, [])
+  assert.equal(status.history?.[0].findingCount, 0)
 })
 
 test("a real Build request gets one queued synthetic note and the follow-up edit gets none", async t => {

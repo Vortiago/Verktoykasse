@@ -48,12 +48,16 @@ function model(findings: typeof FINDING[], lookups: Lookup[] =
   return { main, reviews, reply, started: started.promise, release: release.resolve, done: done.promise }
 }
 
-function withReviewer(plugin: string) {
-  return { plugins: [{ package: plugin, options: { model: "fixture/review#low" } }] }
+function withReviewer(plugin: string, options: { history?: boolean } = {}) {
+  return { plugins: [{ package: plugin, options: { model: "fixture/review#low", ...options } }] }
 }
 
-function reviewTerminal(t: TestContext, reply: Reply) {
-  return isolated(t, withReviewer, reply, async (home, env) => terminal(t, home, env))
+function withHistory(plugin: string) {
+  return withReviewer(plugin, { history: true })
+}
+
+function reviewTerminal(t: TestContext, reply: Reply, configure = withReviewer) {
+  return isolated(t, configure, reply, async (home, env) => terminal(t, home, env))
 }
 
 test("OpenCode loads each rule once, reviews after idle and queues one follow-up for Build", async t => {
@@ -109,6 +113,43 @@ test("a permission plugin loaded later can withhold a search without waiting for
   assert.deepEqual(await api(`${path}/permission`), [])
 })
 
+test("OpenCode keeps review counts across a location reload without restoring files or notes", async t => {
+  const mock = model([FINDING])
+  const { api, path, home, idle, until, reload } = await openCode(t, withHistory, mock.reply)
+  const status = () => api(`rpc/clean-code-review/status?location[directory]=${encodeURIComponent(home)}`, {
+    input: { sessionID: path.split("/")[1], includeHistory: true },
+  })
+  mock.release()
+  await until(mock.done)
+  await idle()
+  const result = await status()
+  assert.equal(result.state, "findings")
+  assert.equal(result.history?.length, 1)
+  assert.equal(result.history[0].modelCalls, 2)
+  assert.equal(result.history[0].findingCount, 1)
+  await reload()
+  const reloaded = await status()
+  assert.equal(reloaded.state, "idle")
+  assert.deepEqual(reloaded.history, result.history)
+  assert.doesNotMatch(JSON.stringify(reloaded), /time\.js|unused|Dead code|fix\.js/)
+  assert.equal(mock.reviews.length, 2)
+})
+
+test("the open review dialog shows a silent result in the session history", { skip: !hasTerminal }, async t => {
+  const mock = model([])
+  t.after(() => mock.release())
+  const { host, until } = await reviewTerminal(t, mock.reply, withHistory)
+  await until(mock.started)
+  const running = await until(host.screen(/review: [1-9]\d*s/))
+  host.click(running, "review:")
+  await until(host.screen(/No reviews recorded yet/))
+  mock.release()
+  const done = await until(host.screen(/Review history \(UTC\)[\s\S]*clean[\s\S]*0 findings[\s\S]*fixture\/review#low[\s\S]*2 model calls/))
+  assert.match(done, /\d{4}-\d{2}-\d{2} \d\d:\d\d:\d\d/)
+  assert.equal(mock.reviews.length, 2)
+  assert.equal(mock.main.length, 2)
+})
+
 test("the terminal shows pending edits until Build finishes and updates the open dialog", { skip: !hasTerminal }, async t => {
   const mock = model([])
   const finish = Promise.withResolvers<void>()
@@ -123,6 +164,7 @@ test("the terminal shows pending edits until Build finishes and updates the open
   host.click(pending, "review: pending")
   const waiting = await until(host.screen(/Waiting for Build/))
   assert.match(waiting, /fixture\/review#low/)
+  assert.doesNotMatch(waiting, /Review history|No reviews recorded/)
   assert.doesNotMatch(waiting, /Files in review|Sent to Build for verification/)
   assert.equal(mock.reviews.length, 0)
   finish.resolve()

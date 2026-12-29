@@ -52,9 +52,26 @@ when Build finishes. If no eligible additions remain, the status returns to
 To leave room for Auto Mode, the status bar shows `review…` at 86 to 93
 columns and `R…` below 86 columns. Both open the same pending review.
 
-A warning can include a finding count. The plugin keeps the latest result
-in memory for up to 64 sessions per location. A new request clears the
-previous result. A plugin reload clears all results.
+A warning can include a finding count. The plugin keeps the latest details
+in memory for up to 64 sessions per location. A new request clears those
+details. A plugin reload clears them for all sessions.
+
+## Review history
+
+History is off by default. Set `"history": true` in the plugin options to
+see **Review history (UTC)** in the review dialog. The newest result appears
+first. OpenCode stores the last 20 results per Build session at that location.
+They survive new requests and plugin reloads.
+
+Each row shows the finish time, duration, outcome, selected model, model calls
+and number of findings sent to Build. A model call counts when the reviewer
+requests it, even if the request times out. A local check makes zero model
+calls. A failed baseline also shows zero calls. Pending edits alone add no row.
+
+The history omits filenames, source, prompts, replies, error details and finding
+text. Turning history off hides saved rows and stops further reads and writes.
+With history enabled, the plugin removes the rows when it receives a session
+deletion event. Recording starts when you enable it.
 
 ## Choose a reviewer
 
@@ -66,7 +83,8 @@ choose a separate reviewer, edit the entry in `plugins` in `opencode.jsonc`:
   "package": "github:Vortiago/Verktoykasse#main::path:clean-code",
   "options": {
     "model": "openai/gpt-6.2-sol#low",
-    "timeoutMs": 240000
+    "timeoutMs": 240000,
+    "history": false
   }
 }
 ```
@@ -75,6 +93,7 @@ choose a separate reviewer, edit the entry in `plugins` in `opencode.jsonc`:
 | --- | --- | --- |
 | `model` | `"session"` | `provider/model` uses that model's default variant. `provider/model#variant` selects a variant, for example `provider/model#low`. |
 | `timeoutMs` | `240000` | Time for all reviewer calls and lookups together, including time in a provider queue. |
+| `history` | `false` | Set to `true` to keep review summaries in OpenCode plugin storage. |
 
 **Choose a provider you trust with the project's source.** A fixed model
 receives code even when Build uses a different provider. The reviewer receives

@@ -3,8 +3,8 @@ import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import type { MouseEvent } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
-import type { Status } from "./rpc.ts"
-import { label, warning, watchReview } from "./status-line.ts"
+import { plain, type HistoryEntry, type Status } from "./rpc.ts"
+import { countLabel, label, warning, watchReview } from "./status-line.ts"
 
 const description: Record<Status["state"], string> = {
   idle: "Ready. Reviews start after Build finishes a request with eligible code changes.",
@@ -30,8 +30,10 @@ function click(action: () => void) {
   }
 }
 
-function plain(text: string) {
-  return text.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, "�")
+function historyLine(entry: HistoryEntry) {
+  const time = new Date(entry.finishedAt).toISOString().slice(0, 19).replace("T", " ")
+  const duration = (entry.durationMs / 1000).toFixed(1)
+  return `${time} · ${entry.state} · ${duration}s · ${countLabel(entry.findingCount, "finding")}`
 }
 
 function Details(props: { status: Status }) {
@@ -76,6 +78,27 @@ function Details(props: { status: Status }) {
             <box>
               <text fg={text().base}><strong>Files in review ({props.status.files.length})</strong></text>
               <For each={props.status.files}>{path => <text fg={text().muted}>{plain(path)}</text>}</For>
+            </box>
+          </Show>
+          <Show when={props.status.history}>
+            <box>
+              <text fg={text().base}><strong>Review history (UTC)</strong></text>
+              <Show when={props.status.historyUnavailable}>
+                <text fg={text().feedback.warning.base}>Review history may be incomplete.</text>
+              </Show>
+              <Show when={!props.status.historyUnavailable && !props.status.history?.length}>
+                <text fg={text().muted}>No reviews recorded yet.</text>
+              </Show>
+              <For each={props.status.history}>
+                {entry => (
+                  <box>
+                    <text fg={warning(entry.state) ? text().feedback.warning.base : text().base}>{historyLine(entry)}</text>
+                    <text fg={text().muted}>
+                      {plain(entry.model)} · {countLabel(entry.modelCalls, "model call")}
+                    </text>
+                  </box>
+                )}
+              </For>
             </box>
           </Show>
         </box>

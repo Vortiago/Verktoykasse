@@ -51,6 +51,13 @@ test("session is the default and an override chooses its own variant", () => {
   for (const timeoutMs of [null, 0, "5", 1.5, Infinity]) assert.throws(() => optionsFor({ timeoutMs }), /timeoutMs/)
 })
 
+test("review history needs an explicit boolean opt-in", () => {
+  assert.equal(optionsFor({}).history, false)
+  assert.equal(optionsFor({ history: false }).history, false)
+  assert.equal(optionsFor({ history: true }).history, true)
+  for (const history of ["true", "false", 1, null, {}]) assert.throws(() => optionsFor({ history }), /history/)
+})
+
 test("the reviewer gets the rules and added lines, and can search before it asks for a range", async () => {
   const search = { symbol: "show" }
   const file = { path: "caller.ts", start: 1, end: 300 }

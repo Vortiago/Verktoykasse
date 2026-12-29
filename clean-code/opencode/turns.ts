@@ -121,6 +121,7 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
   await ctx.tool.hook("execute.before", async ({ tool, input, sessionID, agent, messageID, id }) => {
     const turn = turns.get(sessionID)
     if (!turn || turn.reviewing || agent !== "build" || !["edit", "patch", "write", "shell"].includes(tool)) return
+    const started = performance.now()
     try {
       await within(turn.controller.signal, BASELINE_TIMEOUT_MS, async signal => {
         // Register after setup so that a later permission plugin can still turn an allow into an ask.
@@ -130,7 +131,7 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
       })
     } catch {
       if (turns.get(sessionID) !== turn) return
-      status.fail(sessionID, "baseline")
+      status.fail(sessionID, "baseline", started, turn.model)
       forget(sessionID)
       console.warn("clean-code-review: could not capture the baseline, skipping this turn")
     }
@@ -165,10 +166,14 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     if (signal.aborted) return
     if (!evidence.paths.size) return status.clear(sessionID)
     const model = turn.model ?? session.model
-    const finish = status.start(sessionID, model, evidence.paths)
-    turn.finish = finish
+    const run = status.start(sessionID, model, evidence.paths)
+    turn.finish = run.finish
     const { state, findings } = await review({
-      ...options, model, signal, generate: ctx.experimental.generate.text,
+      ...options, model, signal,
+      generate(input, request) {
+        run.modelCalls++
+        return ctx.experimental.generate.text(input, request)
+      },
       changes: evidence.changes, lookup: evidence.lookup,
     })
     if (signal.aborted || !await within(signal, COMPARISON_TIMEOUT_MS, evidence.current)) return
@@ -176,7 +181,7 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     if (children.data.some(({ time }) => (time.busy ?? 0) > (time.idle ?? 0))) return
     const current = await ctx.session.get({ sessionID })
     if (!eligible(current, directory) || idleAt(current, turn, created) !== idle) return
-    if (!findings.length) return finish(state)
+    if (!findings.length) return run.finish(state)
     // The note can wake Build before synthetic returns. Its own events must not cancel delivery.
     turn.finish = undefined
     try {
@@ -186,9 +191,9 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
         description: `Clean-code review: ${findings.length} to check`,
         text: note(turn.requestID, findings, evidence.location),
       })
-      finish(state, findings)
+      run.finish(state, findings)
     } catch {
-      finish("failed")
+      run.finish("failed")
       console.warn("clean-code-review: could not queue the findings")
     }
   }
@@ -197,6 +202,7 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     if (turn.reviewing || turn.idle === undefined || created < turn.idle) return
     turn.succeededAt = created
     if (turn.pending.size) return
+    const started = performance.now()
     try {
       const session = await ctx.session.get({ sessionID })
       // An older success can arrive first while the matching success waits for this lookup.
@@ -206,7 +212,7 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     } catch {
       if (!turn.controller.signal.aborted) {
         if (turn.finish) turn.finish("failed")
-        else if (turn.tracker) status.fail(sessionID, "failed")
+        else if (turn.tracker) status.fail(sessionID, "failed", started, turn.model)
         console.warn("clean-code-review: could not finish the review")
       }
     }
@@ -218,6 +224,7 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     const turn = turns.get(sessionID)
     if (event.location?.workspaceID !== ctx.location.workspaceID || (turn && event.created < turn.startedAt)) return
     if (clearsStatus.has(event.type)) status.clear(sessionID)
+    if (event.type === "session.deleted") status.removeHistory(sessionID)
     if (!turn) return
     switch (event.type) {
       case "session.inbox.cancelled":
