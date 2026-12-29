@@ -306,6 +306,16 @@ test("a second copy for the same directory takes over from one that never got it
   assert.equal(current.looks.length, 1)
 })
 
+test("an update stops a running copy from before the shared core", async () => {
+  const shared = globalThis as { [key: symbol]: Map<string, AbortController> | undefined }
+  const old = new AbortController()
+  const key = Symbol.for("tasklist-sidecar.running")
+  shared[key] = new Map([[JSON.stringify(["/work", undefined]), old]])
+  await loadPlugin("updated")
+  assert.ok(old.signal.aborted)
+  delete shared[key]
+})
+
 test("the last step of a turn leaves its look to the end of the turn", async () => {
   const opencode = await loadPlugin("steps")
   await opencode.emit("session.step.ended", { finish: "stop" })

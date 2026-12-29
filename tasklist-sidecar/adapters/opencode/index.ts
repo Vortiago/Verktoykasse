@@ -46,6 +46,7 @@ export default Plugin.define({
     const settings = readSettings(ctx.options)
     const { signal, takeOver, release } = claimLocation("tasklist-sidecar", ctx.location)
     takeOver()
+    stopLegacyCopy(ctx.location)
     const store = createFileStore(STATE_DIRECTORY)
     const problems = new Map<string, string>()
     const tasksOf = (sessionID: string) => (store.load(sessionID)?.data ?? tasklistJob.emptyData()).list.tasks
@@ -106,6 +107,15 @@ export default Plugin.define({
     return release
   },
 })
+
+/** Versions before the shared core registered the running copy here, so an update can find one that never got its cleanup. */
+function stopLegacyCopy({ directory, workspaceID }: Context["location"]) {
+  const shared = globalThis as { [key: symbol]: Map<string, AbortController> | undefined }
+  const running = shared[Symbol.for("tasklist-sidecar.running")]
+  const key = JSON.stringify([directory, workspaceID])
+  running?.get(key)?.abort()
+  running?.delete(key)
+}
 
 // A summary can lose the list, so the first model call after a compaction gets it once. It goes in as
 // the last message, because a system prompt that differs for one call breaks the prompt cache.
