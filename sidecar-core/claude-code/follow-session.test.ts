@@ -94,6 +94,21 @@ test("a reload continues after the last row that was read", async () => {
   assert.deepEqual(after.view?.data, ["user: Fix the build", "assistant: Fixed"])
 })
 
+test("a conversation that already runs is read at once, from the last compaction on", async () => {
+  const app = session()
+  app.rows.push(
+    { uuid: "1", role: "user", text: "Old request" },
+    { uuid: "2", role: "user", text: "This session is being continued from a previous conversation" },
+    { uuid: "3", role: "user", text: "New request" },
+  )
+  await app.start()
+  assert.deepEqual(app.view?.data, ["notice: This session is being continued from a previous conversation", "user: New request"])
+  const again = session({ saved: app.view })
+  again.rows.push(...app.rows)
+  await again.start()
+  assert.equal(again.models.length, 0)
+})
+
 test("a message typed during a turn is read, although it never becomes a row", async () => {
   const app = session()
   await app.start()
@@ -103,6 +118,7 @@ test("a message typed during a turn is read, although it never becomes a row", a
     door: "delivery", uuid: "9", origin: { kind: "composer" },
     message: { content: [{ type: "text", text: "<system-reminder>\nThe user sent a new message while you were working:\nAnd the title\n" }] },
   })
+  assert.deepEqual(app.view?.data, ["user: Fix the build", "user: And the title"])
   await app.finish("2", "Fixed both")
   assert.deepEqual(app.view?.data, ["user: Fix the build", "user: And the title", "assistant: Fixed both"])
 })

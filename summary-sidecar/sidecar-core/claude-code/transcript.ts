@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/claude-code/transcript.ts@8944c26 sha256:1b382d627bdc70faddfe95699c3449fb13837b492d24650b8f54a93c6e02594c - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/claude-code/transcript.ts@199eb8c sha256:0e119c7cae657c17e6a84f7841d0160d03b4da42a0c59ce315583264e44fb3ef - @generated vendored copy, do not edit here
 // Turns the rows of a Claude Code conversation into the messages a job reads.
 import type { Message, Role } from "../sidecar.js"
 import { shorten } from "../transcript.js"
@@ -28,9 +28,14 @@ export interface Reading {
 
 const MESSAGE_CHARS = 6_000
 
-const NOTICES = ["<task-notification", "Another Claude session sent a message", "This session is being continued from"]
+const COMPACTION = "This session is being continued from"
+const NOTICES = ["<task-notification", "Another Claude session sent a message", COMPACTION]
 // A local command, its output and the engine's own reminders carry nothing for a job.
 const SKIPPED = ["<command-name>", "<local-command-", "<system-reminder>", "[Request interrupted"]
+
+/** What the main model still has: the last compaction summary, and the rows after it. */
+export const sinceCompaction = (rows: readonly Row[]) =>
+  rows.slice(Math.max(0, rows.findLastIndex(({ role, text }) => role === "user" && text.startsWith(COMPACTION))))
 
 export function readTranscript(rows: readonly Row[], { self, isRunning, readTool }: Reading): Message[] {
   const messages: Message[] = []

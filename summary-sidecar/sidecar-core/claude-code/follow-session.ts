@@ -1,9 +1,9 @@
-// canonical source: sidecar-core/claude-code/follow-session.ts@8944c26 sha256:d1f6b8bad20676297eb31506c9ef1f5ea2bae67feacbbb609de6ef18997f9d02 - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/claude-code/follow-session.ts@199eb8c sha256:ab39f47aced538878ed4e0099aae44d49b94fdd8e87e9193ced9320e4cd9eba6 - @generated vendored copy, do not edit here
 // Connects a job to one Claude Code session. A plugin says what to read and where its view is kept.
 // The hooks, the model calls, the retries and the reminders stay in here.
 import type { EngineInterface, On } from "claude-code"
 import { createSidecar, type Host, type Job, type Message } from "../sidecar.js"
-import { readTranscript, type Reading, type Row } from "./transcript.ts"
+import { readTranscript, sinceCompaction, type Reading, type Row } from "./transcript.ts"
 
 /** What a plugin keeps in `$.state` and draws from. */
 export interface View<Data> {
@@ -151,7 +151,7 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
       await written
       const rows = await readRows()
       view = await saved.load()
-      messages = rows.flatMap(row => [
+      messages = sinceCompaction(rows).flatMap(row => [
         ...readTranscript([row], { self, isRunning, readTool }).map(message => ({ row: row.uuid, message })),
         ...delivered.filter(({ after }) => after === row.uuid).map(({ message }) => ({ row: undefined, message })),
       ])
@@ -196,7 +196,10 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
     endTurn() { isRunning = false },
     keepBeforeCompaction: () => sidecar.beforeCompaction(SESSION).catch(() => {}),
     deliver(message) {
-      void readRows().then(rows => { delivered.push({ after: rows.at(-1)?.uuid, message }) })
+      void readRows().then(rows => {
+        delivered.push({ after: rows.at(-1)?.uuid, message })
+        this.look("promptDelivered", message.id)
+      })
     },
     look(trigger, messageID) {
       if (!looks++) write({ busy: true })
@@ -210,6 +213,6 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
       delivered = []
     },
   }
-  // A look that a reload cut off can leave the view busy.
-  void saved.load().then(old => { if (old?.busy) write({ busy: false }) })
+  // The conversation can be older than the plugin, and a reload can cut a look off.
+  follower.live.look("turnStopped")
 }

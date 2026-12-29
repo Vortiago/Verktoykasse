@@ -27,9 +27,14 @@ export interface Reading {
 
 const MESSAGE_CHARS = 6_000
 
-const NOTICES = ["<task-notification", "Another Claude session sent a message", "This session is being continued from"]
+const COMPACTION = "This session is being continued from"
+const NOTICES = ["<task-notification", "Another Claude session sent a message", COMPACTION]
 // A local command, its output and the engine's own reminders carry nothing for a job.
 const SKIPPED = ["<command-name>", "<local-command-", "<system-reminder>", "[Request interrupted"]
+
+/** What the main model still has: the last compaction summary, and the rows after it. */
+export const sinceCompaction = (rows: readonly Row[]) =>
+  rows.slice(Math.max(0, rows.findLastIndex(({ role, text }) => role === "user" && text.startsWith(COMPACTION))))
 
 export function readTranscript(rows: readonly Row[], { self, isRunning, readTool }: Reading): Message[] {
   const messages: Message[] = []
