@@ -6,7 +6,7 @@ import type { Effect } from "./rules.ts"
 const MAX_RECENT = 5
 // A server can keep a project open long after its sessions finish.
 const MAX_SESSIONS = 50
-const PASS = { quick: "Quick", main: "Full", fallback: "Fallback" }
+const PASS = { quick: "Quick", main: "Full", fallback: "Full" }
 
 interface Running {
   action: string
@@ -44,11 +44,12 @@ function summary({ action, time, trace }: Running, ms: number, effect?: Effect, 
   const { steps, direct } = trace
   const passes = [...new Set(steps.map((step) => PASS[step.stage]))].join(" → ") || (effect ? "Local check" : "Preparing")
   const quick = steps[0]?.stage === "quick" && steps[0].escalation
+  const retry = steps.find((step) => step.stage === "fallback")
   const detail = [
     direct, quick && quick !== "flagged" && `Quick pass: ${quick}`,
     quick === "flagged" && !result && "Quick pass requested a closer look",
     effect && result && outcome(result, effect),
-    steps.some((step) => step.stage === "fallback") && trace.refusedBy?.length === 1 && "Fallback after refusal",
+    retry && `Retry after refusal: ${retry.model}`,
     ...evidence(steps),
   ].filter(Boolean).join(" · ")
   return { action, time, ms, passes, detail, ...(effect && { effect }) }

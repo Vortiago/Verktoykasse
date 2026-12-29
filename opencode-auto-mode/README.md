@@ -50,10 +50,13 @@ Click `auto mode: on` or choose **Show auto mode activity** in the command
 palette. The dialog shows this session's active reviews and last five decisions,
 including the review steps, time taken and evidence requests.
 
-With `quickPass` on, the same model can approve clear, low-risk calls without
-tools. For a lighter first pass, set `quickVariant` to `"low"` and choose a
-`#medium` model for full review. Only a refusal of full review triggers
-`fallbackModel`. Set it to `null` to disable the fallback.
+With `quickPass` on, the reviewer can approve clear, low-risk calls without
+tools. Full review is the fallback. For a lighter quick pass, set `quickVariant`
+to `"low"` and choose a `#medium` model for full review.
+
+Only a refusal during full review triggers a retry with `fallbackModel`.
+The dialog shows the retry when it happens. Set `fallbackModel` to `null`
+to disable this retry.
 
 After **3 denials in a row or 20 in a session**, OpenCode asks you about
 the current call. Choose **Allow once** to approve only that call.

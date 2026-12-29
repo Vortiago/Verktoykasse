@@ -52,13 +52,15 @@ behaviour changes or the user asks. Record the answer here for the next change.
 - [Issue #120](https://github.com/Vortiago/Verktoykasse/issues/120) calls for
   limits on evidence, time and requests. The plugin [sets the limits](evidence.ts).
   Five requests leave room for follow-up checks after a search or folder listing.
-  Reading up to five files together saves model round trips. The main reviewer
-  and fallback [share the same five requests](test/dual-review.test.ts).
+  Reading up to five files together saves model round trips. A retry
+  [shares the same five requests](test/dual-review.test.ts).
 - The [quick pass](https://github.com/Vortiago/Verktoykasse/pull/129)
   uses the same model, policy and initial evidence. It has no tools.
   It can approve a clear, low-risk call, including a routine install.
-  Uncertainty goes to full review with read-only tools. Only a refusal
-  of the full review triggers the fallback. Without a verdict, ask the
+  Full review is the fallback and can use read-only tools. Only a refusal
+  during full review triggers a retry with `fallbackModel`. Show that retry
+  in [activity](activity.ts) only when it happens. The [dialog](tui.tsx)
+  shows one reviewer and at most two passes. Without a verdict, ask the
   user or deny unattended.
 - [The original default](https://github.com/Vortiago/Verktoykasse/issues/120)
   is off. Enable `quickPass` in the local plugin options to test both passes.

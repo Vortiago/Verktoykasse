@@ -3,6 +3,7 @@ import { test } from "node:test"
 import { reviewActivity } from "../activity.ts"
 import type { Evidence } from "../evidence.ts"
 import { review } from "../reviewer.ts"
+import type { ReviewStatus } from "../rpc.ts"
 
 const evidence: Evidence = {
   directory: "/project", remotes: [], userMessages: [], instructions: [], recentToolCalls: [],
@@ -48,6 +49,24 @@ test("an intentional full review explains why it skipped the quick pass", async 
     assert.match(current.detail, reason)
     assert.doesNotMatch(JSON.stringify(current), /secret-path/)
   }
+})
+
+test("a retry stays within full review while running and after both models refuse", async () => {
+  const activity = reviewActivity()
+  const entry = activity.start("s", "shell", Date.now())
+  const options = { ...settings, quickPass: false, fallbackModel: "test/backup", trace: entry.trace }
+  const running: ReviewStatus[] = []
+  const result = await review(evidence, options, async () => {
+    running.push(activity.list("s")[0])
+    return { text: "" }
+  })
+  entry.finish(result, "ask", 9)
+  const [finished] = activity.list("s")
+  assert.deepEqual(running.map(({ passes }) => passes), ["Full", "Full"])
+  assert.equal(running[0].detail, "")
+  assert.match(running[1].detail, /Retry after refusal: test\/backup/)
+  assert.equal(finished.passes, "Full")
+  assert.match(finished.detail, /Both models refused/)
 })
 
 test("a review failure never puts a provider error in the dialog", async () => {

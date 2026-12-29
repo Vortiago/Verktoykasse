@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setImmediate } from "node:timers/promises"
 import type { Status } from "../rpc.ts"
-import { decisionLabel, watchStatus, type StatusContext } from "../status-line.ts"
+import { decisionLabel, reviewSettings, watchStatus, type StatusContext } from "../status-line.ts"
 
 function pendingStatus() {
   let resolve!: (status: Status) => void
@@ -142,6 +142,22 @@ test("the home screen never requests another session's activity", async (t) => {
   t.mock.timers.tick(5_000)
   assert.deepEqual(app.reads, [[{}, { location: { directory: "/work" } }]])
   app.watch.dispose()
+})
+
+test("the dialog names one reviewer and shows the two passes in order", () => {
+  const status: Status = { mode: "enforce", model: "test/main#medium", quickPass: true, fallbackModel: "test/backup" }
+  assert.deepEqual(reviewSettings({ ...status, quickVariant: "low" }), {
+    model: "test/main", passes: "Quick pass (low) → Full review (medium) if needed",
+  })
+  assert.equal(reviewSettings(status)?.passes, "Quick pass (medium) → Full review (medium) if needed")
+  assert.equal(reviewSettings({ ...status, model: "test/main" })?.passes, "Quick pass → Full review if needed")
+})
+
+test("the dialog omits the quick pass when disabled and the reviewer when misconfigured", () => {
+  assert.deepEqual(reviewSettings({ mode: "log", model: "test/main#medium", quickPass: false, quickVariant: "low" }), {
+    model: "test/main", passes: "Full review (medium) only",
+  })
+  assert.equal(reviewSettings({ mode: "misconfigured" }), undefined)
 })
 
 test("log mode distinguishes recommendations from actions taken", () => {

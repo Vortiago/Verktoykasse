@@ -1,5 +1,6 @@
 // The footer reads the mode on connection. Only an open dialog requests session activity.
 import type { JSX } from "@opentui/solid"
+import { parseModel } from "./options.ts"
 import { AutoMode, type ReviewStatus, type Status } from "./rpc.ts"
 import { openDialog, type Dialog } from "./sidecar-core/dialog.ts"
 import { watchEvents } from "./sidecar-core/watch.ts"
@@ -21,6 +22,18 @@ export function decisionLabel(mode: Status["mode"], effect?: ReviewStatus["effec
   if (!effect) return "Checking"
   if (mode === "log") return `Would ${effect}`
   return { allow: "Allowed", deny: "Denied", ask: "Asked" }[effect]
+}
+
+function passLabel(name: string, variant?: string) {
+  return variant ? `${name} (${variant})` : name
+}
+
+export function reviewSettings({ model, quickPass, quickVariant }: Status) {
+  if (!model) return
+  const { providerID, id, variant } = parseModel(model)
+  const full = passLabel("Full review", variant)
+  const passes = quickPass ? `${passLabel("Quick pass", quickVariant ?? variant)} → ${full} if needed` : `${full} only`
+  return { model: `${providerID}/${id}`, passes }
 }
 
 export function watchStatus(

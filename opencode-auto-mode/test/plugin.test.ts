@@ -314,11 +314,12 @@ test("the dialog shows the review path and requests without sending commands, fi
   const { reviews } = await status("s")
   assert.ok(reviews)
   assert.deepEqual(reviews.map(({ action, effect, passes }) => [action, effect, passes]), [
-    ["shell", "deny", "Quick → Full → Fallback"], ["shell", "allow", "Quick"],
+    ["shell", "deny", "Quick → Full"], ["shell", "allow", "Quick"],
   ])
   assert.match(reviews[0].detail, /2 files/)
   assert.match(reviews[0].detail, /1 session lookup/)
-  assert.match(reviews[0].detail, /refus/i)
+  assert.match(reviews[0].detail, /Retry after refusal: test\/other/)
+  assert.doesNotMatch(reviews[1].detail, /retry|test\/other/i)
   assert.match(reviews[0].detail, /low risk/i)
   assert.ok(reviews[0].ms >= 0 && reviews[0].time > 0)
   assert.doesNotMatch(JSON.stringify(reviews), /secret\.js|details-|PrivateBody|private query|Reason to deny/)
