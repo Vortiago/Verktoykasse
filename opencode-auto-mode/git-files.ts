@@ -1,7 +1,7 @@
 // Finds files that a Git command prints, commits or may push, even when the command omits their names.
 import { execFile } from "node:child_process"
-import { join, normalize } from "node:path"
-import { promisify } from "node:util"
+import { join, normalize, sep } from "node:path"
+import { parseArgs, promisify } from "node:util"
 import { absolute, commandsIn, programName } from "./commands.ts"
 import { MAX_ACTION_CHARS, type PriorInput } from "./evidence.ts"
 import { gitCall } from "./git-hooks.ts"
@@ -22,6 +22,7 @@ export function mayPushSecret(
   const pushFolders = new Set(pushes.map(({ folder }) => folder))
   if (!pushFolders.size) return
   const staged = new Map<string, Map<string, boolean>>()
+  const renamed = new Set<string>()
   for (const { tool, input, failed } of recent) {
     if (tool !== "shell") continue
     for (const { folder, verb, args, direct } of gitSteps(input, directory)) {
@@ -39,12 +40,19 @@ export function mayPushSecret(
         if (paths) staged.set(folder, paths)
       }
       if (!paths) continue
-      if (canRestage(verb, args)) {
-        for (const path of paths.keys()) paths.set(path, true)
-      }
+      if (verb === "mv") renamed.add(folder)
       if (verb === "commit") {
+        const selected = direct && !renamed.has(folder) ? commitPaths(args) : undefined
+        if (selected?.length) {
+          if (selectsSecret(selected, folder, paths.keys())) return true
+          continue
+        }
+        if (!selected && canRestage(verb, args)) return true
         for (const isStaged of paths.values()) if (isStaged) return true
         continue
+      }
+      if (canRestage(verb, args)) {
+        for (const path of paths.keys()) paths.set(path, true)
       }
       if (!direct) continue
       for (const path of unstagedPaths(verb, args)) {
@@ -52,6 +60,36 @@ export function mayPushSecret(
       }
     }
   }
+}
+
+// Naming paths implies --only. Options such as --include can commit the rest of the index too.
+function commitPaths(args: readonly string[]) {
+  try {
+    return parseArgs({
+      args, allowPositionals: true,
+      options: {
+        only: { type: "boolean", short: "o" },
+        message: { type: "string", short: "m" },
+        file: { type: "string", short: "F" },
+        quiet: { type: "boolean", short: "q" },
+        "no-verify": { type: "boolean", short: "n" },
+      },
+    }).positionals
+  } catch {
+    return undefined // An unknown option can change which paths Git commits.
+  }
+}
+
+function selectsSecret(selected: string[], folder: string, secrets: Iterable<string>) {
+  if (selected.some(isSecretPath)) return true
+  const names = [...secrets]
+  const isPattern = (path: string) => /^:|[*?[\]]/.test(path) || (sep !== "\\" && path.includes("\\"))
+  if (names.some(isPattern) || selected.some(isPattern)) return true
+  const files = names.map((name) => absolute(name, folder).toLowerCase())
+  return selected.some((path) => {
+    const target = absolute(path, folder).toLowerCase()
+    return files.some((file) => file === target || file.startsWith(target + sep))
+  })
 }
 
 // Unstaging leaves the working copy in place. A later commit can include it again.
@@ -79,7 +117,7 @@ function gitSteps(input: unknown, directory: string) {
     .filter(({ program }) => programName(program) === "git")
     .map(({ folder, program, words, args }) => {
       const direct = calls.length === 1 && words[0] === program &&
-        !hidesAnotherCommand(command) && !command.includes("#") && !command.includes("--git-dir")
+        !hidesAnotherCommand(command) && !/[#<>]/.test(command) && !command.includes("--git-dir")
       return { ...gitCall(args, folder), direct }
     })
 }

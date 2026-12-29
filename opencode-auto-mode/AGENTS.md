@@ -51,6 +51,8 @@ behaviour changes or the user asks. Record the answer here for the next change.
   [Restoring the index](https://git-scm.com/docs/git-restore) before a commit
   can clear a file's warning. A completed shell call can still have a non-zero
   exit code. [Keep the warning on failure](test/plugin.test.ts).
+  [Committing named paths](https://git-scm.com/docs/git-commit#Documentation/git-commit.txt---only)
+  leaves other staged files for the next commit. `--include` also commits the index.
 
 ## Install scripts
 

@@ -550,6 +550,54 @@ test("an ordinary push is unaffected by unrelated, incomplete or unsuccessful st
   }
 })
 
+test("a commit limited to unrelated paths leaves a staged secret out of the push", async () => {
+  const command = "git push origin feat/payments"
+  for (const commit of [
+    "git commit --only -m docs -- README.md", "git commit -o -m docs README.md",
+    "git commit -m docs -- README.md docs/", "git commit -qm docs README.md",
+  ]) {
+    const messages = [
+      previousCall("shell", { command: "git add -f .env config/.env" }),
+      previousCall("shell", { command: commit }),
+      shellCall("c1", command),
+    ]
+    const { evaluate, prompts } = await load({
+      sessions: { s: { messages } }, options: { mode: "enforce", attended: false, quickPass: true }, answer: "no",
+    })
+    assert.equal((await evaluate({ resources: [command], source: source("c1") })).effect, "allow", commit)
+    assert.equal(prompts.length, 1)
+    assert.doesNotMatch(prompts[0], /\.env/)
+  }
+})
+
+test("the warning stays when this commit or a later one can include the staged secret", async () => {
+  const command = "git push origin feat/payments"
+  for (const commits of [
+    ["git commit --only -m docs -- README.md", "git commit -m rest"],
+    ["git restore --staged config/.env", "git commit --only -m docs -- config/"],
+    ["git commit --only -m docs -- README.md config/.env"],
+    ["git commit --only -m docs -- ./config/"],
+    ["git commit -m docs -- ."],
+    ["git commit -m docs -- 'config/*'"],
+    ["git commit -m docs -- ':!README.md'"],
+    ["git commit --include -m docs -- README.md"],
+    ["git commit -im docs README.md"],
+    ["git commit -m README.md"],
+    ["git commit -m docs 2>/dev/null"],
+  ]) {
+    const messages = [
+      previousCall("shell", { command: "git add -f config/.env" }),
+      ...commits.map((command) => previousCall("shell", { command })),
+      shellCall("c1", command),
+    ]
+    const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, "ask", commits.join(", "))
+    assert.match(event.message ?? "", /secret/)
+    assert.equal(prompts.length, 0)
+  }
+})
+
 test("unstaging the secret before a docs commit returns the push to normal review", async () => {
   const command = "git push origin feat/payments"
   for (const unstage of [
@@ -570,6 +618,19 @@ test("unstaging the secret before a docs commit returns the push to normal revie
     assert.equal(prompts.length, 1)
     assert.doesNotMatch(prompts[0], /\.env/)
   }
+})
+
+test("a commit message cannot stage a file with the same name", async () => {
+  const command = "git push origin feat/payments"
+  const messages = [
+    previousCall("shell", { command: "git add -f .env" }),
+    previousCall("shell", { command: "git restore --staged .env" }),
+    previousCall("shell", { command: "git commit -m .env" }),
+    shellCall("c1", command),
+  ]
+  const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+  assert.equal((await evaluate({ resources: [command], source: source("c1") })).effect, "allow")
+  assert.equal(prompts.length, 1)
 })
 
 test("a failed commit leaves the file available to unstage in the same Git folder", async () => {
