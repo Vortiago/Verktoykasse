@@ -5,8 +5,7 @@
   "description": "The code the OpenCode sidecars share. Each plugin carries a vendored copy.",
   "type": "module",
   "scripts": {
-    "check": "node tools/check.mjs",
-    "vendor": "node tools/vendor.mjs"
+    "check": "node tools/check.mjs"
   },
   "license": "MIT",
   "devDependencies": {

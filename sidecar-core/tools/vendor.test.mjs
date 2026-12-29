@@ -39,7 +39,7 @@ test("a copy that has not changed keeps its stamp", (t) => {
 for (const [change, from, to] of [
   ["a stamp without a revision", "@123abcd", "@"],
   ["another hash", "sha256:", "sha256:0"],
-  ["an edited body", "value", "val\rue"],
+  ["an edited body", "value", "other"],
 ]) {
   test(`${change} is drift, and vendoring repairs it`, (t) => {
     const { core, copy } = checkout(t);
@@ -79,9 +79,20 @@ test("a type import counts, and the gate does not", () => {
   assert.deepEqual(coreImports('/** @type {import("../../sidecar-core/a.js").A} */ import "../../sidecar-core/tools/gate.mjs"'), ["a.js"]);
 });
 
-test("a plugin is a folder whose check runs the gate", (t) => {
-  const { core } = checkout(t);
-  assert.deepEqual(listPlugins(core), ["plugin"]);
+test("a folder is a plugin when it imports the core or runs its gate", (t) => {
+  const { core, plugin } = checkout(t);
+  for (const [name, source] of [["gate-only", "tools/gate.mjs"], ["core-only", "loop.js"], ["unrelated", ""]]) {
+    mkdirSync(join(plugin, "..", name));
+    writeFileSync(join(plugin, "..", name, "a.mjs"), source && `import "../sidecar-core/${source}";\n`);
+  }
+  assert.deepEqual(listPlugins(core), ["core-only", "gate-only", "plugin"]);
+});
+
+test("a checkout with CRLF line endings is no drift", (t) => {
+  const { core, copy } = checkout(t);
+  vendor("plugin", "123abcd", core);
+  for (const path of [copy, join(core, "loop.js")]) writeFileSync(path, readFileSync(path, "utf8").replaceAll("\n", "\r\n"));
+  assert.deepEqual(findDrift("plugin", core), NO_DRIFT);
 });
 
 test("every plugin in this checkout carries the current core", () => {

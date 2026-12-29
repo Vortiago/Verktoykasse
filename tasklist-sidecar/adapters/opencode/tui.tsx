@@ -1,9 +1,10 @@
 // The sidebar half. One component in the `sidebar.content` slot shows the session's task list. It
 // asks the server for the list, so it works against a remote server.
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import { ErrorBoundary, For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
+import { ErrorBoundary, For, Show, createMemo, createSignal, on } from "solid-js"
 import { click } from "../../sidecar-core/click.ts"
 import { modelLabel } from "../../sidecar-core/settings.js"
+import { useWatch } from "../../sidecar-core/use-watch.tsx"
 import { watchSession } from "../../sidecar-core/watch.ts"
 import { TasklistSidecar, type WireList, type WireTask } from "./rpc.ts"
 import { sidebarTasks, taskListKey } from "./sidebar.ts"
@@ -69,11 +70,9 @@ function Tasks(props: { readonly sessionID: string }) {
   const [list, setList] = createSignal<WireList>()
   const directory = createMemo(() => context.data.session.get(props.sessionID)?.location.directory)
 
-  createEffect(() => {
+  useWatch(directory, () => setList(undefined), path => {
     const { sessionID } = props
-    const path = directory()
-    if (!path) return
-    const watch = watchSession({
+    return watchSession({
       data: context.data,
       updates: rpc.events,
       sessionID,
@@ -84,7 +83,6 @@ function Tasks(props: { readonly sessionID: string }) {
         // The server half may be absent, or the server may be down. Keep the last list.
       },
     })
-    onCleanup(watch.dispose)
   })
 
   const muted = () => context.theme.text.muted

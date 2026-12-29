@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/sidecar.js@8e9ceb7 sha256:852f5872aaef9321a21aadd57f2d803beb01cc7d064b444eec3049a96bd4b39d - vendored copy, do not edit here
+// canonical source: sidecar-core/sidecar.js@efdacc8 sha256:e08c3983731282e715cd0c6e11e818f4a27e861176e6d3ca0638bc7852ce4bb1 - vendored copy, do not edit here
 // The loop every sidecar shares: when to look at a conversation, what is new in it, and when to
 // speak up. A job says what to do with the text. A host connects the loop to one tool.
 import timers from "node:timers/promises";
@@ -103,6 +103,16 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
     return !signal?.aborted && runs.get(sessionID) === run;
   }
 
+  /** @param {string} sessionID @param {Run} run @param {Turn} turn */
+  function isCurrentTurn(sessionID, run, turn) {
+    return isCurrentRun(sessionID, run) && run.turn === turn;
+  }
+
+  /** The turn can end while the host answers. @param {string} sessionID @param {Run} run @param {Turn} turn */
+  async function mayRemind(sessionID, run, turn) {
+    return Boolean(await host.canRemind?.(sessionID)) && isCurrentTurn(sessionID, run, turn);
+  }
+
   /** @param {string} sessionID @param {Run} run */
   async function lookWhileWanted(sessionID, run) {
     while (run.request && isCurrentRun(sessionID, run)) {
@@ -161,7 +171,7 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
     const turn = run.turn;
     const isTurnFinished = turn.isFinished;
     const messages = await host.readMessages(sessionID);
-    if (!isCurrentRun(sessionID, run) || run.turn !== turn) return;
+    if (!isCurrentTurn(sessionID, run, turn)) return;
     const { state, seen, earlier, isComplete } = rememberUnread(sessionID, run, messages);
     if (request instanceof Set && ![...request].some(id => run.backlog.get(id)?.role === "user")) return;
     const reread = run.reread;
@@ -178,7 +188,7 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
       // A delayed delivery can read the final message. Only this turn can ask for a fresh decision.
       if (!hasTurnEnded || !turn.hasRead || !earlier.length) return;
       if (!withinLimit(run, turn, job.openItems(state.data))) return;
-      if (!(await host.canRemind?.(sessionID)) || !isCurrentRun(sessionID, run) || run.turn !== turn) return;
+      if (!(await mayRemind(sessionID, run, turn))) return;
     } else if (onlyReminders(isLastBatch ? batch : run.backlog.values())) return;
 
     const look = { unread: batch, earlier, hasTurnEnded };
@@ -200,7 +210,7 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
     recordActivity(run, turn, batch);
     if (!hasTurnEnded || run.turn !== turn) return;
     if (!withinLimit(run, turn, job.openItems(data)) || !reminder) return;
-    if (!(await host.canRemind?.(sessionID)) || !isCurrentRun(sessionID, run) || run.turn !== turn) return;
+    if (!(await mayRemind(sessionID, run, turn))) return;
     if (!(await host.remind?.(sessionID, reminder))) return;
     run.reminded.sent++;
     host.log(sessionID, { reminder });

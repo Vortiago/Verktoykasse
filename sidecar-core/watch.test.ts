@@ -6,15 +6,16 @@ const settle = () => new Promise<void>(resolve => setImmediate(resolve))
 type UpdateListener = Parameters<Parameters<typeof watchSession>[0]["updates"]["on"]>[1]
 
 function connect() {
-  const listeners = new Map<string, () => void>()
+  const listeners = new Set<{ type: string, listener: () => void }>()
   const updates = new Set<UpdateListener>()
   const shown: string[] = []
   let read = async () => "first"
   const watch = watchSession({
     data: {
       on(type, listener) {
-        listeners.set(type, listener)
-        return () => { listeners.delete(type) }
+        const entry = { type, listener }
+        listeners.add(entry)
+        return () => { listeners.delete(entry) }
       },
     },
     updates: {
@@ -33,6 +34,9 @@ function connect() {
   return {
     watch, listeners, updates, shown,
     reply: (next: typeof read) => { read = next },
+    emit(name: string) {
+      for (const { type, listener } of [...listeners]) if (type === name) listener()
+    },
     update(sessionID = "current", directory = "/work") {
       for (const listener of updates) listener({ data: { sessionID }, location: { directory } })
     },
@@ -55,12 +59,12 @@ test("a reconnect reads again and keeps one update listener", async () => {
   const app = connect()
   await settle()
   app.reply(async () => { throw new Error("down") })
-  app.listeners.get("server.connected")?.()
+  app.emit("server.connected")
   await settle()
   app.reply(async () => "back")
-  app.listeners.get("config.updated")?.()
+  app.emit("config.updated")
   await settle()
-  app.listeners.get("model.updated")?.()
+  app.emit("model.updated")
   await settle()
   assert.deepEqual(app.shown, ["first", "lost", "back", "back"])
   assert.equal(app.updates.size, 1)

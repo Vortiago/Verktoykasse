@@ -1,4 +1,4 @@
-// The settings a user writes in the config of their tool.
+// The model settings a user writes in the config of their tool, and the status a sidebar shows.
 
 /** @typedef {{ model: { providerID: string, id: string }, effort: string | undefined }} Settings */
 

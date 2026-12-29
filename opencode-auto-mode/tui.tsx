@@ -1,10 +1,11 @@
 // The footer opens a read-only view of the current session's reviews.
 import type { JSX } from "@opentui/solid"
-import { Index, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { Index, Show, createMemo, createSignal } from "solid-js"
 import { MAX_FILES_PER_REQUEST, MAX_REQUESTS } from "./evidence.ts"
 import type { ReviewStatus, Status } from "./rpc.ts"
 import { click } from "./sidecar-core/click.ts"
 import { DialogHeader, fitContent } from "./sidecar-core/dialog-frame.tsx"
+import { useWatch } from "./sidecar-core/use-watch.tsx"
 import { decisionLabel, watchStatus, type StatusContext } from "./status-line.ts"
 
 type Colour = JSX.IntrinsicElements["text"]["fg"]
@@ -122,18 +123,10 @@ function StatusLine(props: { context: Context; sessionID?: string }) {
   const directory = createMemo(() => props.sessionID
     ? context.data.session.get(props.sessionID)?.location.directory
     : (context.location ?? context.data.location.default()).directory)
-  let watch: ReturnType<typeof watchStatus> | undefined
-
-  createEffect(() => {
-    const path = directory()
-    setStatus(undefined)
-    if (!path) return
-    watch = watchStatus(context, props.sessionID, path, setStatus)
-    onCleanup(watch.dispose)
-  })
+  const watch = useWatch(directory, () => setStatus(undefined), path => watchStatus(context, props.sessionID, path, setStatus))
 
   function open() {
-    watch?.open(() => <Show when={status()}>{(value) => <Details context={context} status={value()} sessionID={props.sessionID} />}</Show>)
+    watch()?.open(() => <Show when={status()}>{(value) => <Details context={context} status={value()} sessionID={props.sessionID} />}</Show>)
   }
 
   context.keymap.layer(() => ({

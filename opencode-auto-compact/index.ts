@@ -9,7 +9,7 @@ import { createCompactor, type Host } from "./core/compactor.js"
 import { createLog } from "./core/log.js"
 import { replacePrompt } from "./core/prompt.js"
 import { cacheLifetime, effectiveWindow, idleMinimum, turnEndLimit, type Window } from "./core/limits.js"
-import { readLog, readSidebar, type Settings } from "./core/settings.js"
+import { isSameModel, readLog, readSidebar, type Settings } from "./core/settings.js"
 import { claimLocation } from "./sidecar-core/ownership.ts"
 import { isBusy, isOwnRootSession } from "./sidecar-core/session.ts"
 import { createWindows } from "./windows.ts"
@@ -130,9 +130,9 @@ function createHost(ctx: Context, log: Log, windows: ReturnType<typeof createWin
         return { followed: false } // The session was deleted after the event.
       }
     },
-    async readModel({ providerID, id }) {
+    async readModel(ref) {
       const { data } = await ctx.model.list()
-      const model = data.find((candidate) => candidate.providerID === providerID && candidate.id === id)
+      const model = data.find((candidate) => isSameModel(candidate, ref))
       return model && { window: model.limit, ttl: model.settings?.cache?.ttl }
     },
     async readRequest(sessionID, messageID) {

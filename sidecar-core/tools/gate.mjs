@@ -15,7 +15,8 @@ import { findDrift } from "./vendor.mjs";
  */
 export function runGate(checkUrl, testPatterns = []) {
   const root = fileURLToPath(new URL("..", checkUrl));
-  checkCopies(basename(root));
+  // The core holds no copy of itself.
+  if (basename(root) !== "sidecar-core") checkCopies(basename(root));
   // CI checks out clean, so install every run. No package needs to run its own code at install.
   run("npm install", root, [...npm(), "install", "--ignore-scripts", "--no-audit", "--no-fund"]);
   const tsc = createRequire(join(root, "noop.js")).resolve("typescript/bin/tsc");

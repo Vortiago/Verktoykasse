@@ -36,18 +36,23 @@ interface Events<Type extends string> {
 }
 
 /** Returns a function that removes the listener from every event. */
-export function onEach<Type extends string>(data: Events<Type>, types: readonly Type[], listener: () => void) {
+function onEach<Type extends string>(data: Events<Type>, types: readonly Type[], listener: () => void) {
   const stops = types.map(type => data.on(type, listener))
   return () => { for (const stop of stops) stop() }
 }
 
-/** Reads at once and after each event. `dispose` also drops a read in progress. */
+/** Reads at once and after the events. `dispose` also drops a read in progress. */
 export function watchEvents<Value, Type extends string>(
   { data, events, ...reader }: Reader<Value> & { data: Events<Type>, events: readonly Type[] },
 ) {
   const { begin, refresh } = latestRead(reader)
+  // One reload can announce several changes. They lead to one read.
+  function refreshSoon() {
+    const isNewest = begin()
+    queueMicrotask(() => { if (isNewest()) void refresh() })
+  }
   void refresh()
-  const stopEvents = onEach(data, events, refresh)
+  const stopEvents = onEach(data, events, refreshSoon)
   return {
     begin,
     refresh,
@@ -75,34 +80,32 @@ interface SessionReader<Value, Type extends string> extends Reader<Value> {
   directory: string
 }
 
+const RECONNECTS = ["server.connected", "config.updated"] as const
+
 /** Reads at once, after each `updated` event for the session, and after a reconnect or a config change. */
 export function watchSession<Value, Type extends string = never>(
   { data, events = [], updates, sessionID, directory, ...reader }: SessionReader<Value, Type>,
 ) {
-  const { begin, refresh } = latestRead(reader)
+  const watch = watchEvents({ data, events: [...RECONNECTS, ...events], ...reader })
   let stopUpdates: (() => void) | undefined
 
   // A reconnect replaces the listener.
-  function connect() {
+  function listen() {
     stopUpdates?.()
     stopUpdates = updates.on("updated", event => {
       if (event.data.sessionID !== sessionID) return
       if (event.location && event.location.directory !== directory) return
-      void refresh()
+      void watch.refresh()
     })
-    void refresh()
   }
-  connect()
-  const stopConnects = onEach(data, ["server.connected", "config.updated"], connect)
-  const stopEvents = onEach(data, events, refresh)
+  listen()
+  const stopReconnects = onEach(data, RECONNECTS, listen)
   return {
-    begin,
-    refresh,
+    ...watch,
     dispose() {
-      begin()
+      watch.dispose()
       stopUpdates?.()
-      stopConnects()
-      stopEvents()
+      stopReconnects()
     },
   }
 }

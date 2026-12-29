@@ -8,6 +8,7 @@ import { openModels } from "./dialog.ts"
 import { Compaction, sessionStatus } from "./rpc.ts"
 import { click } from "./sidecar-core/click.ts"
 import { DialogHeader, fitContent } from "./sidecar-core/dialog-frame.tsx"
+import { useWatch } from "./sidecar-core/use-watch.tsx"
 import { watchEvents, watchSession } from "./sidecar-core/watch.ts"
 
 function Models(props: { sessionID: string, models?: ModelLimits[] | null, native: Native }) {
@@ -92,23 +93,19 @@ function Panel(props: { sessionID: string }) {
       () => <Models sessionID={sessionID} models={models()} native={native()} />, setModels)
   }
 
-  createEffect(() => {
-    const sessionID = props.sessionID
-    const location = directory()
-    setState(undefined)
-    if (!location) return
-    const watch = watchSession({
+  useWatch(directory, () => setState(undefined), path => {
+    const { sessionID } = props
+    return watchSession({
       data: context.data,
       events: ["model.updated"],
       updates: rpc.events,
       sessionID,
-      directory: location,
-      read: () => sessionStatus(rpc, sessionID, location),
+      directory: path,
+      read: () => sessionStatus(rpc, sessionID, path),
       show: status => setState(status.limit ? status : undefined),
       // A disconnected server cannot confirm that the timer is still active.
       lost: () => setState(undefined),
     })
-    onCleanup(watch.dispose)
   })
 
   const visible = createMemo(() => Boolean(state()))

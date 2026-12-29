@@ -5,6 +5,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 import type { Results, Summary } from "../../jobs/summary/index.ts"
 import { click } from "../../sidecar-core/click.ts"
 import { DialogHeader, fitContent } from "../../sidecar-core/dialog-frame.tsx"
+import { useWatch } from "../../sidecar-core/use-watch.tsx"
 import { modelLabel } from "../../sidecar-core/settings.js"
 import type { Status } from "./rpc.ts"
 import { watchSummary } from "./sidebar.ts"
@@ -134,20 +135,12 @@ function Sidebar(props: { sessionID: string }) {
   const directory = createMemo(() => context.data.session.get(props.sessionID)?.location.directory)
   const [status, setStatus] = createSignal<Status>()
   const [hovered, setHovered] = createSignal(false)
-  let watch: ReturnType<typeof watchSummary> | undefined
-
-  createEffect(() => {
-    const sessionID = props.sessionID
-    const path = directory()
-    setStatus(undefined)
-    if (!path) return
-    watch = watchSummary(context, sessionID, { directory: path }, setStatus)
-    onCleanup(watch.dispose)
-  })
+  const watch = useWatch(directory, () => setStatus(undefined),
+    path => watchSummary(context, props.sessionID, { directory: path }, setStatus))
 
   function showPitch() {
-    watch?.open(() =>
-      <Show when={status()}>{(value: () => Status) => <Pitch status={value()} refresh={() => void watch?.refresh()} />}</Show>,
+    watch()?.open(() =>
+      <Show when={status()}>{(value: () => Status) => <Pitch status={value()} refresh={() => void watch()?.refresh()} />}</Show>,
     )
   }
 

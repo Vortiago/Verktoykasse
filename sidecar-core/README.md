@@ -12,7 +12,7 @@ subdirectory, so it carries a vendored copy of the files it uses in
 
 1. Edit the file here. Never edit a copy.
 2. Run `node sidecar-core/tools/vendor.mjs`.
-3. Run `node tools/check.mjs` here and in each plugin that changed.
+3. Run `node sidecar-core/tools/check-all.mjs`. It checks the core and every plugin.
 
 `vendor.mjs` reads the imports of each plugin to find the files it needs.
 There is no list to maintain. The gate of a plugin fails when a copy differs
@@ -30,7 +30,7 @@ from this directory.
 | `ownership.ts` | one running copy per location, also after a reload without cleanup |
 | `session.ts` | which sessions to follow, and the schema for a session ID |
 | `reminder.ts` | a mark on a prompt that a sidecar sends, so no plugin takes it for the user's words |
-| `watch.ts` | terminal state that follows the server, without late or stale reads |
+| `watch.ts`, `use-watch.tsx` | terminal state that follows the server, without late or stale reads |
 | `click.ts`, `dialog.ts`, `dialog-frame.tsx` | clicks, and a large dialog with a header and a scrolling body |
 
 `sidecar.js` knows nothing about OpenCode. It takes a `Job`, which holds the
@@ -68,9 +68,9 @@ file defines both types.
 
    Leave out `canRemind` and `remind` if the sidecar only shows something.
    Mark every prompt it sends with `reminderMetadata("my-sidecar")`.
-5. Write the terminal half with `watchSession`, `click` and `openDialog`.
-6. Run `node sidecar-core/tools/vendor.mjs`, then the gate.
-7. Add a step for the plugin to `.github/workflows/gate.yml`.
+5. Write the terminal half with `useWatch`, `watchSession`, `click` and `openDialog`.
+6. Run `node sidecar-core/tools/vendor.mjs`, then the gate. CI finds the plugin by
+   its import of the core.
 
 ## Licence
 

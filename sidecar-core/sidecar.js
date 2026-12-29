@@ -102,6 +102,16 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
     return !signal?.aborted && runs.get(sessionID) === run;
   }
 
+  /** @param {string} sessionID @param {Run} run @param {Turn} turn */
+  function isCurrentTurn(sessionID, run, turn) {
+    return isCurrentRun(sessionID, run) && run.turn === turn;
+  }
+
+  /** The turn can end while the host answers. @param {string} sessionID @param {Run} run @param {Turn} turn */
+  async function mayRemind(sessionID, run, turn) {
+    return Boolean(await host.canRemind?.(sessionID)) && isCurrentTurn(sessionID, run, turn);
+  }
+
   /** @param {string} sessionID @param {Run} run */
   async function lookWhileWanted(sessionID, run) {
     while (run.request && isCurrentRun(sessionID, run)) {
@@ -160,7 +170,7 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
     const turn = run.turn;
     const isTurnFinished = turn.isFinished;
     const messages = await host.readMessages(sessionID);
-    if (!isCurrentRun(sessionID, run) || run.turn !== turn) return;
+    if (!isCurrentTurn(sessionID, run, turn)) return;
     const { state, seen, earlier, isComplete } = rememberUnread(sessionID, run, messages);
     if (request instanceof Set && ![...request].some(id => run.backlog.get(id)?.role === "user")) return;
     const reread = run.reread;
@@ -177,7 +187,7 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
       // A delayed delivery can read the final message. Only this turn can ask for a fresh decision.
       if (!hasTurnEnded || !turn.hasRead || !earlier.length) return;
       if (!withinLimit(run, turn, job.openItems(state.data))) return;
-      if (!(await host.canRemind?.(sessionID)) || !isCurrentRun(sessionID, run) || run.turn !== turn) return;
+      if (!(await mayRemind(sessionID, run, turn))) return;
     } else if (onlyReminders(isLastBatch ? batch : run.backlog.values())) return;
 
     const look = { unread: batch, earlier, hasTurnEnded };
@@ -199,7 +209,7 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
     recordActivity(run, turn, batch);
     if (!hasTurnEnded || run.turn !== turn) return;
     if (!withinLimit(run, turn, job.openItems(data)) || !reminder) return;
-    if (!(await host.canRemind?.(sessionID)) || !isCurrentRun(sessionID, run) || run.turn !== turn) return;
+    if (!(await mayRemind(sessionID, run, turn))) return;
     if (!(await host.remind?.(sessionID, reminder))) return;
     run.reminded.sent++;
     host.log(sessionID, { reminder });
