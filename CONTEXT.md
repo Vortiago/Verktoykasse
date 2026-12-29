@@ -53,6 +53,24 @@ An issue whose resolution requires a prototype or measurement before an
 implement/close decision. Not committable work as filed.
 _Avoid_: spike (the outcome is a decision recorded on the issue, not code)
 
+### OpenCode coordination
+
+**Coordinator**:
+An OpenCode session that delegates work to its own threads. Several
+coordinators can work on the same project.
+
+**Area**:
+The work a coordinator looks after. An area can cover a whole project or
+part of one, such as the dashboard.
+
+**Thread**:
+A full OpenCode session that runs in a worker. A thread belongs to at most
+one coordinator.
+
+**Worker**:
+The isolated environment that runs a thread. The worker can keep running
+after the thread finishes a task.
+
 ### Web toolkit
 
 **Declarative face**:

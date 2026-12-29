@@ -1,6 +1,6 @@
 # ocbox
 
-`ocbox` lets one OpenCode session on your host coordinate several workers.
+`ocbox` lets an OpenCode session on your host coordinate several workers.
 Each worker has its own Git checkout, home directory and rootless Podman container. See the [architecture diagram](#architecture).
 
 ## Start a session
@@ -58,6 +58,19 @@ flowchart TB
 Workers share the project image. Each runs its own OpenCode server and keeps its changes inside the container.
 When a coordinator starts a worker, the launcher records the coordinator, container and session IDs on the host.
 The launcher reads tasks and summaries through Podman and uses the worker's loopback API for conversations.
+
+### Coordinator ownership
+
+The diagram shows one coordinator. Two coordinators can start workers from the same checkout at the same revision.
+Each sidebar [shows its own threads](test/test-monitor.sh) using the session ID of the coordinator.
+
+An [area](../CONTEXT.md#opencode-coordination) describes the work a coordinator looks after.
+For example, one coordinator could cover the Fjellheimen dashboard and another its host agent.
+Naming areas is a future feature. Renaming an area must preserve thread ownership and permissions.
+
+`monitor` filters by coordinator and `messages` checks the coordinator, worker and session together.
+`send`, `result` and `destroy` select a worker by name without checking which session called them.
+Check the owner with `list --threads` before using those commands.
 
 ## Watch workers in the coordinator
 
