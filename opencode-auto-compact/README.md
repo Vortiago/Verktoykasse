@@ -40,6 +40,22 @@ Change the limits in your OpenCode config, for every model or for some:
 }
 ```
 
+To scale the idle threshold with the model's input window, set
+`"idle": { "share": "30%", "min": 40000 }`. This starts the timer from
+120k tokens on a 400k window and 40k on a 100k window.
+
+To switch limits with your account, use these rules under `options`:
+
+```jsonc
+"models": { "openai/gpt-*-sol*": { "input": 272000, "threshold": 220000 } },
+"subscriptions": { "openai/gpt-*-sol*": { "input": 400000, "threshold": "80%", "max": 320000 } }
+```
+
+An OAuth sign-in applies `subscriptions` over `models`. An API key or unknown
+connection uses `models` alone. Switching accounts cancels the old idle timer.
+`input` changes OpenCode's window up to the catalogue limit. Explicit model
+limits in OpenCode's `providers` settings take precedence.
+
 With `"sidebar": true`, each bar fills towards its own compaction limit:
 
 - **Automatic** shows tokens left before the plugin compacts after a turn.

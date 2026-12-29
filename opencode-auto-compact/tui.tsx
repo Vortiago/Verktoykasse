@@ -53,11 +53,13 @@ function Panel(props: { sessionID: string }) {
     connect()
     const off = context.data.on("server.connected", connect)
     const updated = context.data.on("config.updated", connect)
+    const models = context.data.on("model.updated", refresh)
     onCleanup(() => {
       revision++
       stop?.()
       off()
       updated()
+      models()
     })
   })
 

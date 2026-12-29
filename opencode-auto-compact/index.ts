@@ -8,8 +8,9 @@ import type { Context } from "@opencode/plugin/promise/plugin"
 import { createCompactor, type Host } from "./core/compactor.js"
 import { createLog } from "./core/log.js"
 import { replacePrompt } from "./core/prompt.js"
-import { cacheLifetime, turnEndLimit } from "./core/limits.js"
-import { readLog, readSettings, readSidebar } from "./core/settings.js"
+import { cacheLifetime, effectiveWindow, idleMinimum, turnEndLimit } from "./core/limits.js"
+import { readLog, readSidebar } from "./core/settings.js"
+import { createWindows } from "./windows.ts"
 import { Compaction } from "./rpc.ts"
 import { recoverTimers } from "./recovery.ts"
 
@@ -37,7 +38,8 @@ export default Plugin.define({
       everything: readLog(ctx.options),
     })
     const host = createHost(ctx, log)
-    const settingsFor = readSettings(ctx.options)
+    const windows = createWindows(ctx, log)
+    const { settingsFor } = windows
     const changed = readSidebar(ctx.options) ? notify : undefined
     const compactor = createCompactor({ host, settingsFor, changed })
     const rpc = await ctx.rpc.register(Compaction, {
@@ -49,14 +51,13 @@ export default Plugin.define({
         const info = await host.readModel(model)
         if (!info) return {}
         const settings = settingsFor(model)
-        const { context, input: maxInput } = info.window
-        const window = Math.min(context || Infinity, maxInput || Infinity)
+        const window = effectiveWindow(info.window)
         const lifetime = cacheLifetime(model.providerID, info.ttl)
         return {
           ...compactor.status(sessionID, model),
           ...(Number.isFinite(window) ? { window } : {}),
           limit: Math.ceil(turnEndLimit(info.window, settings)),
-          ...(settings.idle ? { min: settings.idle.min } : {}),
+          ...(settings.idle ? { min: idleMinimum(info.window, settings.idle) } : {}),
           ...(lifetime ? { lifetime } : {}),
         }
       },
@@ -70,15 +71,26 @@ export default Plugin.define({
 
     const controller = new AbortController()
     const touched = new Set<string>()
+    const switched = new Set<string>()
     let recovering = true
+    try {
+      await windows.start(controller.signal, providerID => {
+        if (recovering) switched.add(providerID)
+        compactor.accountChanged(providerID)
+      })
+    } catch (error) {
+      controller.abort()
+      throw error
+    }
     void followSessions(ctx, compactor, log, controller.signal, changed, id => {
       if (recovering) touched.add(id)
     })
-    void recoverTimers({ ctx, host, compactor, settingsFor, signal: controller.signal, touched }).catch(error => {
+    void recoverTimers({ ctx, host, compactor, settingsFor, signal: controller.signal, touched, switched }).catch(error => {
       if (!controller.signal.aborted) log({ event: "error", during: "idle recovery", error: String(error) })
     }).finally(() => {
       recovering = false
       touched.clear()
+      switched.clear()
     })
     return () => {
       controller.abort()

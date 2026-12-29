@@ -2,7 +2,7 @@
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { createCompactor, Host } from "./core/compactor.js"
 import type { readSettings } from "./core/settings.js"
-import { cacheLifetime, turnEndLimit } from "./core/limits.js"
+import { cacheLifetime, idleMinimum, turnEndLimit } from "./core/limits.js"
 
 type Session = Awaited<ReturnType<Context["session"]["list"]>>["data"][number]
 type Recovery = {
@@ -12,6 +12,7 @@ type Recovery = {
   settingsFor: ReturnType<typeof readSettings>
   signal: AbortSignal
   touched: Set<string>
+  switched: Set<string>
 }
 
 export async function recoverTimers(recovery: Recovery) {
@@ -40,9 +41,10 @@ export async function recoverTimers(recovery: Recovery) {
 }
 
 async function recoverSession(recovery: Recovery, session: Session, readModel: Host["readModel"]) {
-  const { ctx, host, compactor, settingsFor, signal, touched } = recovery
+  const { ctx, host, compactor, settingsFor, signal, touched, switched } = recovery
   const { id, time, model } = session
   if (!model || session.parentID || time.archived || session.location.directory !== ctx.location.directory) return
+  if (switched.has(model.providerID)) return
   if (!time.idle || (time.busy ?? 0) > time.idle || session.outcome !== "succeeded") return
   const settings = settingsFor(model)
   if (!settings.idle) return
@@ -57,11 +59,11 @@ async function recoverSession(recovery: Recovery, session: Session, readModel: H
   if (last.model.id !== model.id || last.model.providerID !== model.providerID) return
   const { input, output, cache } = last.tokens
   const size = input + output + cache.read + cache.write
-  if (size < settings.idle.min || size >= turnEndLimit(info.window, settings)) return
+  if (size < idleMinimum(info.window, settings.idle) || size >= turnEndLimit(info.window, settings)) return
   if (settings.waitForSubagents && await host.hasRunningSubagent(id)) return
   const current = await host.readSession(id)
   if (!current.followed || current.busy || current.idleSince !== time.idle) return
   if (current.model?.id !== model.id || current.model.providerID !== model.providerID) return
-  if (signal.aborted || touched.has(id)) return
+  if (signal.aborted || touched.has(id) || switched.has(model.providerID)) return
   compactor.restoreIdle(id, { model, size, sentAt: last.time.created, lifetime })
 }

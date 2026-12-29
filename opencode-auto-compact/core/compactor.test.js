@@ -6,13 +6,13 @@ import { readSettings } from "./settings.js";
 const MINUTE = 60_000;
 const OPUS = { providerID: "anthropic", id: "claude-opus-5-6" };
 
-/** @param {{ options?: Record<string, unknown>, session?: object, ttl?: string, compact?: () => Promise<void> }} [setup] */
-function start({ options = {}, session = {}, ttl, compact } = {}) {
+/** @param {{ options?: Record<string, unknown>, session?: object, ttl?: string, compact?: () => Promise<void>, readModel?: import("./compactor.js").Host["readModel"] }} [setup] */
+function start({ options = {}, session = {}, ttl, compact, readModel } = {}) {
   /** @type {string[]} */
   const compacted = [];
   /** @type {Record<string, unknown>[]} */
   const logged = [];
-  const state = { session: { followed: true, model: OPUS, ...session }, subagents: false };
+  const state = { session: { followed: true, model: OPUS, ...session }, subagents: false, window: { context: 432_000 } };
   /** Holds only the next read, so a later turn can overtake it. */
   const reads = {
     /** @type {Promise<void> | undefined} */
@@ -31,7 +31,7 @@ function start({ options = {}, session = {}, ttl, compact } = {}) {
         await held;
         return state.session;
       },
-      readModel: async () => ({ window: { context: 432_000 }, ttl }),
+      readModel: readModel ?? (async () => ({ window: state.window, ttl })),
       hasRunningSubagent: async () => state.subagents,
       compact: async (sessionID) => {
         await compact?.();
@@ -146,6 +146,58 @@ test("the idle time follows the configured cache lifetime", async () => {
   await pass(53 * MINUTE);
   assert.deepEqual(compacted, []);
   await pass(MINUTE);
+  assert.deepEqual(compacted, ["s"]);
+});
+
+test("the idle share changes eligibility without changing the timer", async () => {
+  const { compactor, compacted, turn } = start({ options: { idle: { min: 40_000, share: "30%" } }, ttl: "1h" });
+  await turn(129_599);
+  assert.equal(compactor.status("s").idleAt, undefined);
+  await turn(129_600);
+  assert.equal(compactor.status("s").idleAt, Date.now() + 54 * MINUTE);
+  await pass(54 * MINUTE);
+  assert.deepEqual(compacted, ["s"]);
+});
+
+test("a larger window can put a waiting session below its idle share", async () => {
+  const { compacted, state, turn } = start({ options: { idle: { min: 40_000, share: "30%" } } });
+  state.window.context = 272_000;
+  await turn(90_000);
+  state.window.context = 400_000;
+  await pass(4.5 * MINUTE);
+  assert.deepEqual(compacted, []);
+});
+
+test("a fixed idle minimum needs no second catalogue lookup", async (t) => {
+  const readModel = t.mock.fn(async () => ({ window: { context: 432_000 } }));
+  const { compacted, turn } = start({ readModel });
+  await turn(200_000);
+  await pass(4.5 * MINUTE);
+  assert.deepEqual(compacted, ["s"]);
+  assert.equal(readModel.mock.callCount(), 1);
+});
+
+test("a change of account retires the previous account's timer", async () => {
+  const { compactor, compacted, turn } = start();
+  await turn(200_000);
+  compactor.accountChanged("openai");
+  assert.ok(compactor.status("s").idleAt);
+  compactor.accountChanged("anthropic");
+  assert.equal(compactor.status("s").idleAt, undefined);
+  await pass(5 * MINUTE);
+  assert.deepEqual(compacted, []);
+});
+
+test("a switch during the model lookup discards the previous account's turn", async () => {
+  const pending = Promise.withResolvers();
+  const { compactor, compacted, turn } = start({ readModel: () => pending.promise });
+  const ending = turn(310_000);
+  await settle();
+  compactor.accountChanged("anthropic");
+  pending.resolve({ window: { context: 400_000 } });
+  await ending;
+  assert.deepEqual(compacted, []);
+  await turn(310_000);
   assert.deepEqual(compacted, ["s"]);
 });
 

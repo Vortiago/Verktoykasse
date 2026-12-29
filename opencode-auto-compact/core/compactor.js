@@ -1,6 +1,6 @@
 // Follows the sessions of one server, and compacts one when its turn ends too large, or when it
 // sits idle until just before its prompt cache expires.
-import { cacheLifetime, IDLE_SHARE, turnEndLimit } from "./limits.js";
+import { cacheLifetime, IDLE_SHARE, idleMinimum, turnEndLimit } from "./limits.js";
 
 /** @typedef {import("./settings.js").ModelRef} ModelRef */
 /** @typedef {import("./settings.js").Settings} Settings */
@@ -79,14 +79,21 @@ export function createCompactor({ host, settingsFor, changed }) {
    */
   async function compactIdle(sessionID, session, lifetime) {
     const ownTimer = session.idleTimer;
-    const { followed, model, busy } = await host.readSession(sessionID);
+    const { idle } = settingsFor(session.model);
+    const [{ followed, model, busy }, info] = await Promise.all([
+      host.readSession(sessionID),
+      idle && idle.share ? host.readModel(session.model).catch(error => {
+        host.log({ event: "error", sessionID, during: "idle model lookup", error: String(error) });
+      }) : undefined,
+    ]);
     // The next request goes to another model, which has no cache of this session to save.
     const sameModel = model?.providerID === session.model.providerID && model.id === session.model.id;
     // A new turn cancelled this timer during the read, and may have started its own.
     if (!ownTimer || session.idleTimer !== ownTimer) return;
     session.idleAt = undefined;
     changed?.(sessionID);
-    if (!followed || !sameModel || busy) return;
+    if (!followed || !sameModel || busy || !idle) return;
+    if (idle.share && (!info || session.size < idleMinimum(info.window, idle))) return;
     // The machine may have slept. Without a cache, the compaction costs what it should save.
     if (Date.now() >= session.sentAt + lifetime) return;
     await compact(sessionID, session, "idle");
@@ -107,6 +114,17 @@ export function createCompactor({ host, settingsFor, changed }) {
   }
 
   return {
+    /** The previous account's cache cannot be assumed warm on the new account. @param {string} providerID */
+    accountChanged(providerID) {
+      for (const [id, session] of sessions) {
+        if (session.model.providerID !== providerID) continue;
+        session.turn++;
+        session.hasResponse = false;
+        cancelIdle(id);
+        changed?.(id);
+      }
+    },
+
     /**
      * Restore only an idle deadline. A reload must never replay a turn-end request.
      * @param {string} sessionID
@@ -197,12 +215,12 @@ export function createCompactor({ host, settingsFor, changed }) {
       const session = sessions.get(sessionID);
       if (!session?.hasResponse) return;
       const { size, turn } = session;
-      const settings = settingsFor(session.model);
       const model = await host.readModel(session.model);
-      if (!model) return;
+      if (!model || session.turn !== turn) return;
+      const settings = settingsFor(session.model);
       const isTooLarge = size >= turnEndLimit(model.window, settings);
       const lifetime = cacheLifetime(session.model.providerID, model.ttl);
-      const canIdle = settings.idle !== false && size >= settings.idle.min && lifetime !== undefined;
+      const canIdle = settings.idle && lifetime !== undefined && size >= idleMinimum(model.window, settings.idle);
       if (!isTooLarge && !canIdle) return;
 
       if (!(await host.readSession(sessionID)).followed) return;
