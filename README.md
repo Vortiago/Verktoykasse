@@ -4,17 +4,23 @@
 
 *Verktøykasse*: Norwegian for **toolbox**.
 
-My general-purpose [Claude Code](https://claude.com/claude-code) skills and
-terminal tools.
+My skills for [Claude Code](https://claude.com/claude-code) and
+[OpenCode](https://opencode.ai), and my terminal tools.
 
-A **skill** is conventions and helper code that Claude reads. `install.sh`
-symlinks it into `~/.claude/skills/`, dotfiles-style.
+A **skill** contains instructions and helper code for an agent. By default,
+`install.sh` links it into `~/.claude/skills/`.
 
 A **tool** is a program I run myself. It runs from where it sits.
 
 A directory is a skill when it holds a `SKILL.md`.
 
 ## Skills
+
+- **[reload-opencode-plugin](reload-opencode-plugin/SKILL.md)**: reload an
+  installed OpenCode terminal plugin when a window still shows the old version.
+  The Python script previews the installed version. With approval, it requests
+  one reload across terminals that share `cli.json` and restores the settings.
+  Install with `./install.sh --target opencode reload-opencode-plugin`.
 
 - **[vanilla-web](vanilla-web/SKILL.md)**: how websites get built here:
   vanilla ES modules, HTML `<template>` components loaded by JS (no HTML
