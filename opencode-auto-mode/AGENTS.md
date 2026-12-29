@@ -47,6 +47,10 @@ behaviour changes or the user asks. Record the answer here for the next change.
   The earlier two-model timings do not measure this design.
 - Only user messages, selected answers and standing notes can grant
   permission. A summary cannot restore an approval.
+- For a push, track staged secret paths separately in each folder.
+  [Restoring the index](https://git-scm.com/docs/git-restore) before a commit
+  can clear a file's warning. A completed shell call can still have a non-zero
+  exit code. [Keep the warning on failure](test/plugin.test.ts).
 
 ## Install scripts
 

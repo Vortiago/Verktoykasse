@@ -8,6 +8,7 @@ import { exists } from "./files.ts"
 export interface GitCall {
   folder: string
   verb: string
+  args: readonly string[]
   hookNames: string[]
   /** The `-c core.hooksPath=...` option. No other one, because this module runs git with it. */
   config: string[]
@@ -32,14 +33,11 @@ const HOOKS: Record<string, string[]> = {
 
 export function gitCall(args: readonly string[], folder: string): GitCall {
   const config: string[] = []
-  let verb = ""
+  let index = 0
   // After the subcommand, -C can name a commit instead of a directory.
-  for (let index = 0; index < args.length; index++) {
+  for (; index < args.length; index++) {
     const option = args[index] ?? ""
-    if (!option.startsWith("-")) {
-      verb = option
-      break
-    }
+    if (!option.startsWith("-")) break
     if (option.startsWith("-C")) folder = within(folder, option.slice(2) || args[++index] || ".")
     if (option.startsWith("-c")) {
       const setting = option.slice(2) || args[++index] || ""
@@ -47,9 +45,10 @@ export function gitCall(args: readonly string[], folder: string): GitCall {
     }
     if (["--git-dir", "--work-tree", "--namespace", "--config-env"].includes(option)) index++
   }
+  const verb = args[index] ?? ""
   // Even a status check can refresh the index.
   const hookNames = [...(Object.hasOwn(HOOKS, verb) ? HOOKS[verb] ?? [] : []), "post-index-change", "reference-transaction"]
-  return { folder, verb, hookNames, config }
+  return { folder, verb, args: args.slice(index + 1), hookNames, config }
 }
 
 export async function hookFiles({ folder, hookNames, config }: GitCall): Promise<string[]> {

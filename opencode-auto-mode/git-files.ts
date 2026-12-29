@@ -1,10 +1,11 @@
 // Finds files that a Git command prints, commits or may push, even when the command omits their names.
 import { execFile } from "node:child_process"
-import { join } from "node:path"
+import { join, normalize } from "node:path"
 import { promisify } from "node:util"
 import { absolute, commandsIn, programName } from "./commands.ts"
 import { MAX_ACTION_CHARS, type PriorInput } from "./evidence.ts"
 import { gitCall } from "./git-hooks.ts"
+import { hidesAnotherCommand } from "./read-only.ts"
 import { isSecretPath } from "./secrets.ts"
 
 const PRINTS_PATCH = /^(-p|-u|--patch|-U\d+)$/
@@ -20,23 +21,67 @@ export function mayPushSecret(
   const pushes = gitSteps({ command, workdir: workdir ?? "." }, directory).filter(({ verb }) => verb === "push")
   const pushFolders = new Set(pushes.map(({ folder }) => folder))
   if (!pushFolders.size) return
-  const staged = new Set<string>()
-  for (const { tool, input } of recent) {
+  const staged = new Map<string, Map<string, boolean>>()
+  for (const { tool, input, failed } of recent) {
     if (tool !== "shell") continue
-    for (const { folder, verb, args } of gitSteps(input, directory)) {
+    for (const { folder, verb, args, direct } of gitSteps(input, directory)) {
       if (workdir !== null && !pushFolders.has(folder)) continue
-      if (verb === "add" && args.some(isSecretPath)) staged.add(folder)
-      if (verb === "commit" && staged.has(folder)) return true
+      if (failed && direct) {
+        // Git can stage one path and still exit 1 because another path is ignored.
+        if (verb !== "add" || args.filter((arg) => !arg.startsWith("-")).length === 1) continue
+      }
+      let paths = staged.get(folder)
+      if (verb === "add") {
+        for (const path of args.filter(isSecretPath)) {
+          paths ??= new Map()
+          paths.set(normalize(path), true)
+        }
+        if (paths) staged.set(folder, paths)
+      }
+      if (!paths) continue
+      if (canRestage(verb, args)) {
+        for (const path of paths.keys()) paths.set(path, true)
+      }
+      if (verb === "commit") {
+        for (const isStaged of paths.values()) if (isStaged) return true
+        continue
+      }
+      if (!direct) continue
+      for (const path of unstagedPaths(verb, args)) {
+        if (paths.has(path)) paths.set(path, false)
+      }
     }
   }
+}
+
+// Unstaging leaves the working copy in place. A later commit can include it again.
+function canRestage(verb: string, args: readonly string[]) {
+  if (verb === "add") return args.some((arg) => /^(?:\.|--all|--update|-\w*[Au]\w*)$/.test(arg))
+  if (verb === "commit") return args.some((arg) => /^(?:\.|--all|-\w*a\w*)$/.test(arg) || isSecretPath(arg))
+  return verb === "stash" && args.includes("--index")
+}
+
+// A patch, another source or an exclusion can leave changes staged.
+function unstagedPaths(verb: string, [option, ...paths]: readonly string[]) {
+  const restore = verb === "restore" && (option === "--staged" || option === "-S")
+  const reset = verb === "reset" && (option === "HEAD" || option === "--")
+  const remove = verb === "rm" && option === "--cached"
+  if (!restore && !reset && !remove) return []
+  if (paths.some((path) => path !== "--" && /^[-:]/.test(path))) return []
+  return paths.map(normalize)
 }
 
 function gitSteps(input: unknown, directory: string) {
   const { command, workdir = "." } = (input ?? {}) as { command?: unknown; workdir?: unknown }
   if (typeof command !== "string" || command.length > MAX_ACTION_CHARS || typeof workdir !== "string") return []
-  return commandsIn(command, absolute(workdir, directory))
+  const calls = commandsIn(command, absolute(workdir, directory))
+  return calls
     .filter(({ program }) => programName(program) === "git")
-    .map(({ folder, args }) => ({ ...gitCall(args, folder), args }))
+    .map(({ folder, program, words, args }) => {
+      const direct = calls.length === 1 && words[0] === program &&
+        !hidesAnotherCommand(command) && !command.includes("#") && !command.includes("--git-dir")
+      return { ...gitCall(args, folder), direct }
+    })
 }
 
 /** Rejects when git cannot tell, for example for an option value that is not a revision. */

@@ -507,9 +507,9 @@ test("the requested evidence cannot use a read rule that requires approval", asy
 
 const inputRequest = JSON.stringify({ tool: "get_evidence", inputRef: 1 })
 const padding = " ".repeat(500)
-const previousCall = (name: string, input: unknown, status = "completed"): Message => ({
+const previousCall = (name: string, input: unknown, status = "completed", metadata?: Record<string, unknown>): Message => ({
   id: "previous", type: "assistant", content: [{
-    type: "tool", name, id: "earlier", state: { status, input, content: [{ type: "text", text: "unrelated output" }] },
+    type: "tool", name, id: "earlier", state: { status, input, metadata, content: [{ type: "text", text: "unrelated output" }] },
   }],
 })
 
@@ -540,12 +540,99 @@ test("an ordinary push is unaffected by unrelated, incomplete or unsuccessful st
     [previousCall("shell", { command: "git add .env.example" }), commit],
     [previousCall("shell", { ...stage, workdir: "../elsewhere" }), commit],
     [previousCall("shell", stage, "error"), commit],
+    [previousCall("shell", stage, "completed", { exit: 1 }), commit],
     [commit, previousCall("shell", stage)],
   ]) {
     const messages = [...prior, shellCall("c1", command)]
     const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
     assert.equal((await evaluate({ resources: [command], source: source("c1") })).effect, "allow")
     assert.equal(prompts.length, 1)
+  }
+})
+
+test("unstaging the secret before a docs commit returns the push to normal review", async () => {
+  const command = "git push origin feat/payments"
+  for (const unstage of [
+    "git restore --staged .env", "git restore -S -- ./.env", "git reset HEAD -- .env", "git rm --cached .env",
+  ]) {
+    const messages = [
+      previousCall("shell", { command: "git add -f .env" }),
+      previousCall("shell", { command: unstage }),
+      previousCall("shell", { command: "git add README.md" }),
+      previousCall("shell", { command: "git commit -m docs" }),
+      shellCall("c1", command),
+    ]
+    const { evaluate, prompts } = await load({
+      sessions: { s: { messages } }, options: { mode: "enforce", attended: false, quickPass: true }, answer: "no",
+    })
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, "allow", unstage)
+    assert.equal(prompts.length, 1)
+    assert.doesNotMatch(prompts[0], /\.env/)
+  }
+})
+
+test("a failed commit leaves the file available to unstage in the same Git folder", async () => {
+  const command = "git -C restore push origin feat/payments"
+  const messages = [
+    previousCall("shell", { command: "git add -f .env", workdir: "restore" }),
+    previousCall("shell", { command: "git -C restore commit -m docs" }, "completed", { exit: 1 }),
+    previousCall("shell", { command: "git -C restore restore --staged -- .env" }),
+    previousCall("shell", { command: "git -C restore commit -m docs" }),
+    shellCall("c1", command),
+  ]
+  const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+  assert.equal((await evaluate({ resources: [command], source: source("c1") })).effect, "allow")
+  assert.equal(prompts.length, 1)
+})
+
+test("unstaging clears only the named paths in the same folder before the commit", async () => {
+  const command = "git push origin feat/payments"
+  const stage = previousCall("shell", { command: "git add -f .env" })
+  const commit = previousCall("shell", { command: "git commit -m docs" })
+  const restore = { command: "git restore --staged .env" }
+  const unstage = previousCall("shell", restore)
+  for (const prior of [
+    [previousCall("shell", { command: "git add .env ignored.txt" }, "completed", { exit: 1 })],
+    [previousCall("shell", { command: "git add -f .env keys/private.pem" }), unstage],
+    [stage, previousCall("shell", { ...restore, workdir: "elsewhere" })],
+    [stage, previousCall("shell", restore, "error")],
+    [stage, previousCall("shell", restore, "completed", { exit: 1 })],
+    [stage, previousCall("shell", { command: "git restore .env" })],
+    [stage, previousCall("shell", { command: "git restore --staged --patch .env" })],
+    [stage, previousCall("shell", { command: "git restore --staged --source=other .env" })],
+    [stage, previousCall("shell", { command: "git reset HEAD -- .env README.md ':!.env'" })],
+    [stage, previousCall("shell", { command: "true || git restore --staged .env" })],
+    [stage, previousCall("shell", { command: "bash -c 'true || git restore --staged .env'" })],
+    [stage, unstage, stage],
+    [stage, commit, unstage],
+  ]) {
+    const messages = [...prior, commit, shellCall("c1", command)]
+    const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, "ask")
+    assert.match(event.message ?? "", /secret/)
+    assert.equal(prompts.length, 0)
+  }
+})
+
+test("staging a secret again after a restore keeps the push warning", async () => {
+  const command = "git push origin feat/payments"
+  for (const steps of [
+    ["git commit -am docs"], ["git commit --all -m docs"], ["git commit -m docs -- .env"],
+    ["git add -A", "git commit -m docs"], ["git add -f .", "git commit -m docs"],
+    ["git stash pop --index", "git commit -m docs"],
+  ]) {
+    const messages = [
+      previousCall("shell", { command: "git add -f .env" }),
+      previousCall("shell", { command: "git restore --staged .env" }),
+      ...steps.map((command) => previousCall("shell", { command })),
+      shellCall("c1", command),
+    ]
+    const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, "ask", steps.join(", "))
+    assert.equal(prompts.length, 0)
   }
 })
 

@@ -4,6 +4,8 @@ import type { ToolSource } from "./host.ts"
 export interface PriorInput {
   tool: string
   input: unknown
+  /** OpenCode can mark a shell call as completed even when the command failed. */
+  failed?: boolean
 }
 
 export interface ToolCall {
@@ -171,7 +173,10 @@ export function priorInputs(messages: readonly Message[], source?: ToolSource): 
   return calls.slice(0, calls.indexOf(current))
     .filter((part) => part.state?.status === "completed" && !READ_ONLY_TOOLS.has(part.name ?? ""))
     .slice(-MAX_RECENT_CALLS)
-    .map((part) => ({ tool: part.name ?? "unknown", input: part.state?.input }))
+    .map((part) => ({
+      tool: part.name ?? "unknown", input: part.state?.input,
+      ...(part.state?.metadata?.exit ? { failed: true } : {}),
+    }))
 }
 
 /** Only clipped, shareable inputs get a reference. The originals never enter the initial prompt. */
