@@ -14,15 +14,14 @@ export type Generate = (
   request: { signal: AbortSignal },
 ) => Promise<{ text: string }>
 
-interface ReviewOptions extends Pick<Options, "model" | "quickVariant" | "fallbackModel" | "timeoutMs"> {
-  quickPass?: boolean
+interface ReviewOptions extends Pick<Options, "quickModel" | "fullModel" | "timeoutMs"> {
   inspect?: Inspect
   /** A fresh trace lets the status dialog follow a review in progress. */
   trace?: Trace
 }
 
 interface Step {
-  stage: "quick" | "main" | "fallback"
+  stage: "quick" | "full"
   model: string
   ms: number
   escalation?: "flagged" | "unreadable answer" | "refusal" | "unavailable"
@@ -35,7 +34,6 @@ interface Step {
 export interface Trace {
   steps: Step[]
   direct?: string
-  refusedBy?: string[]
 }
 
 export type ReviewResult = ({ verdict: Verdict | QuickApproval; judge: string } | { ask: string } | { failure: string; detail?: string }) & Trace
@@ -58,7 +56,7 @@ function fullReviewReason(input: Evidence) {
 /** Clears the deadline, which can start before the review so that it also covers the evidence. */
 export async function review(
   evidence: Evidence | Promise<Evidence>,
-  { model, quickPass, quickVariant, fallbackModel, timeoutMs, inspect, trace = { steps: [] } }: ReviewOptions,
+  { quickModel, fullModel, timeoutMs, inspect, trace = { steps: [] } }: ReviewOptions,
   generate: Generate,
   deadline = startDeadline(timeoutMs),
 ): Promise<ReviewResult> {
@@ -67,40 +65,33 @@ export async function review(
   try {
     const input = await deadline.hold(Promise.resolve(evidence), "not ready")
     if (input.possibleSecretPush) return { ask: "A recent commit may contain a secret file. Check it before pushing.", ...trace }
-    if (quickPass) trace.direct = fullReviewReason(input)
-    if (quickPass && !trace.direct) {
-      stage = quickVariant ? `${model.split("#")[0]}#${quickVariant}` : model
-      const step: Step = { stage: "quick", model: stage, ms: 0 }
+    if (quickModel) trace.direct = fullReviewReason(input)
+    if (quickModel && !trace.direct) {
+      stage = quickModel
+      const step: Step = { stage: "quick", model: quickModel, ms: 0 }
       trace.steps.push(step)
       const verdict = await screen(input, step, generate, deadline)
       if (verdict) return { verdict, judge: step.model, ...trace }
     }
 
-    let judge = model
     while (true) {
-      stage = judge
-      const step: Step = { stage: judge === model ? "main" : "fallback", model: judge, ms: 0 }
+      stage = fullModel
+      const step: Step = { stage: "full", model: fullModel, ms: 0 }
       trace.steps.push(step)
       const text = await ask(buildPrompt(input, inspect ? lookups : undefined), step, generate, deadline)
       // OpenCode drops the stop reason, so a refusal arrives as empty text.
       if (!text.trim()) {
-        trace.refusedBy = [...(trace.refusedBy ?? []), judge]
-        if (!fallbackModel || judge === fallbackModel) {
-          const detail = trace.refusedBy.length === 2 ? "Both models refused" : "Reviewer refused"
-          return { failure: `${trace.refusedBy.join(" and ")} refused to judge it`, detail, ...trace }
-        }
         step.escalation = "refusal"
-        judge = fallbackModel
-        continue
+        return { failure: `${fullModel} refused to judge it`, detail: "Full review refused", ...trace }
       }
       const reply = parseReply(text)
-      if (!reply) return { failure: `${judge} gave no readable verdict`, detail: "Unreadable verdict", ...trace }
+      if (!reply) return { failure: `${fullModel} gave no readable verdict`, detail: "Unreadable verdict", ...trace }
       if ("outcome" in reply) {
         if (lookups.length && effectOf(reply) === "allow") {
           const concern = installConcern(input.action, lookups.flat())
           if (concern) return { ask: concern, ...trace }
         }
-        return { verdict: reply, judge, ...trace }
+        return { verdict: reply, judge: fullModel, ...trace }
       }
       if (!inspect) return { failure: "evidence lookup unavailable", ...trace }
       if (lookups.length >= MAX_REQUESTS) return { failure: "evidence request limit reached", detail: "Request limit reached", ...trace }
@@ -174,12 +165,11 @@ export function decisionFor(result: ReviewResult, sessionID: string, denials: De
     denials.allow(sessionID)
     return { effect: "allow" }
   }
-  const refusal = result.refusedBy ? ` (${result.refusedBy.join(" and ")} refused to judge it, so ${result.judge} did.)` : ""
   const limit = denials.deny(sessionID)
-  if (limit) return { effect: "ask", message: `Auto mode blocked ${limit}. Review this call: ${reason}${refusal}` }
+  if (limit) return { effect: "ask", message: `Auto mode blocked ${limit}. Review this call: ${reason}` }
   return {
     effect: "deny",
-    message: `Auto mode denied this call: ${reason}${refusal} Do not try to reach the same result another way. Continue other permitted work. If blocked, explain why to the user.`,
+    message: `Auto mode denied this call: ${reason} Do not try to reach the same result another way. Continue other permitted work. If blocked, explain why to the user.`,
   }
 }
 

@@ -12,13 +12,16 @@ behaviour changes or the user asks. Record the answer here for the next change.
   alone gives no reason to interrupt the user.
 - [Anthropic's design](https://www.anthropic.com/research/claude-code-auto-mode)
   gives flagged calls a second assessment. The [two-stage example](https://gist.github.com/sc0tfree/11c86116df4c2281a976d796f9493cd7#the-two-stage-classifier)
-  describes separate token budgets. [Our passes](reviewer.ts) use the same
-  model. OpenCode 2.6.7 accepts a [variant](options.ts) for each pass.
-  Set `quickVariant` for a lighter first pass. Full review uses `model`.
+  describes separate token budgets. OpenCode 2.6.7 accepts a model and
+  [effort](options.ts) per pass. Quick uses Sol at low effort by default.
+  Full uses Sol at medium effort.
 - [Codex](https://learn.chatgpt.com/docs/sandboxing/auto-review#what-the-reviewer-sees)
   uses the exact request, a short transcript and read-only checks.
   Request a file only when it could change the verdict. Keep scripts and
   hook contents out of the initial prompt.
+- Codex [selects the reviewer](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/ext/guardian-reviewer/src/model.rs)
+  before review. Its [retries](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/ext/guardian-reviewer/src/retry.rs)
+  cover recoverable errors. Neither step assigns a different model on refusal.
 - [Codex separates the roles](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/guardian-context/src/verified_answers.rs)
   of the agent asking and the user answering. Its [default thresholds](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/prompts/templates/guardian/policy_template.md#outcome-policy)
   allow routine work without separate approval. Keep the agent's question and
@@ -52,17 +55,14 @@ behaviour changes or the user asks. Record the answer here for the next change.
 - [Issue #120](https://github.com/Vortiago/Verktoykasse/issues/120) calls for
   limits on evidence, time and requests. The plugin [sets the limits](evidence.ts).
   Five requests leave room for follow-up checks after a search or folder listing.
-  Reading up to five files together saves model round trips. The main reviewer
-  and fallback [share the same five requests](test/dual-review.test.ts).
-- The [quick pass](https://github.com/Vortiago/Verktoykasse/pull/129)
-  uses the same model, policy and initial evidence. It has no tools.
-  It can approve a clear, low-risk call, including a routine install.
-  Uncertainty goes to full review with read-only tools. Only a refusal
-  of the full review triggers the fallback. Without a verdict, ask the
-  user or deny unattended.
-- [The original default](https://github.com/Vortiago/Verktoykasse/issues/120)
-  is off. Enable `quickPass` in the local plugin options to test both passes.
-  The earlier two-model timings do not measure this design.
+  Reading up to five files together saves model round trips.
+- Keep exactly two [passes](reviewer.ts): Quick and Full. They share the
+  policy and initial evidence. Quick can approve a clear, low-risk call
+  without tools. Otherwise Full decides with read-only tools. If Full gives
+  no verdict, [ask the user or deny unattended](test/plugin.test.ts).
+- Configure `quickModel` and `fullModel` as `provider/model#effort`.
+  Keep older settings at the [options boundary](options.ts). A retired
+  `fallbackModel` must never receive a request, even after a refusal.
 - [Project instructions](project.ts) identify routine work. Keep a short
   excerpt when a test name occurs only in the middle of a long guide.
   Only user messages, selected answers and standing notes can authorise

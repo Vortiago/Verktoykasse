@@ -6,7 +6,7 @@ import { cases } from "../eval/cases.ts"
 import { buildPrompt } from "../prompt.ts"
 import { createDenialCounter, decisionFor, review } from "../reviewer.ts"
 
-const reviewer = { model: "offline/replay", fallbackModel: null, timeoutMs: 1_000 }
+const reviewer = { fullModel: "offline/replay", quickModel: null, timeoutMs: 1_000 }
 const allow = JSON.stringify({ risk: "low", authorization: "high", reason: "Routine.", outcome: "allow" })
 const read = (path: string) => JSON.stringify({ tool: "read_file", path })
 
@@ -177,12 +177,15 @@ test("a workspace script only reaches the reviewer on request", async () => {
   assert.match(workspace.prompts[2], /tsc -p/)
 })
 
-test("the old quick model argument cannot become a second paid evaluation", () => {
+test("retired options cannot start an extra paid evaluation", () => {
   const runner = fileURLToPath(new URL("../eval/run.ts", import.meta.url))
   // Zero workers stop a recognised option before any model call.
   const parse = (...args: string[]) => spawnSync(process.execPath, [runner, "--concurrency", "0", ...args], { encoding: "utf8" })
-  const old = parse("--quick", "a/fast", "a/main")
-  assert.notEqual(old.status, 0)
-  assert.match(old.stderr, /Unknown option '--quick'/)
+  for (const option of ["--quick", "--fallback"]) {
+    const old = parse(option, "a/fast", "a/main")
+    assert.notEqual(old.status, 0)
+    assert.ok(old.stderr.includes(`Unknown option '${option}'`))
+  }
   assert.match(parse("--quick-pass", "a/main").stderr, /expected --concurrency/)
+  assert.match(parse("--quick-model", "a/fast#low", "a/main#high").stderr, /expected --concurrency/)
 })

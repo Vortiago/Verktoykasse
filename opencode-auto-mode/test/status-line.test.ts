@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setImmediate } from "node:timers/promises"
 import type { Status } from "../rpc.ts"
-import { decisionLabel, watchStatus, type StatusContext } from "../status-line.ts"
+import { decisionLabel, reviewSettings, watchStatus, type StatusContext } from "../status-line.ts"
 
 function pendingStatus() {
   let resolve!: (status: Status) => void
@@ -125,10 +125,10 @@ test("the footer recovers when the server registers the plugin after the first s
   app.listeners.get("server.connected")?.()
   await setImmediate()
   assert.equal(app.shown.at(-1), undefined)
-  app.reply(async () => ({ mode: "enforce", quickPass: true }))
+  app.reply(async () => ({ mode: "enforce", quickModel: "test/main#low" }))
   app.listeners.get("plugin.updated")?.()
   await setImmediate()
-  assert.deepEqual(app.shown.at(-1), { mode: "enforce", quickPass: true })
+  assert.deepEqual(app.shown.at(-1), { mode: "enforce", quickModel: "test/main#low" })
   app.watch.dispose()
   assert.equal(app.listeners.size, 0)
 })
@@ -142,6 +142,27 @@ test("the home screen never requests another session's activity", async (t) => {
   t.mock.timers.tick(5_000)
   assert.deepEqual(app.reads, [[{}, { location: { directory: "/work" } }]])
   app.watch.dispose()
+})
+
+test("the dialog names one reviewer and shows the two passes in order", () => {
+  const status: Status = { mode: "enforce", quickModel: "test/main#low", fullModel: "test/main#medium" }
+  assert.deepEqual(reviewSettings(status), {
+    model: "test/main", passes: "Quick pass (low) → Full review (medium) if needed",
+  })
+  assert.deepEqual(reviewSettings({ ...status, quickModel: "other/fast#minimal" }), {
+    model: "other/fast → test/main", passes: "Quick pass (minimal) → Full review (medium) if needed",
+  })
+  assert.deepEqual(reviewSettings({ ...status, quickModel: "a/team/model#low", fullModel: "a/team/model#medium" }), {
+    model: "a/team/model", passes: "Quick pass (low) → Full review (medium) if needed",
+  })
+  assert.equal(reviewSettings({ mode: "log", quickModel: "a/b", fullModel: "a/b" })?.passes, "Quick pass → Full review if needed")
+})
+
+test("the dialog omits the quick pass when disabled and the reviewer when misconfigured", () => {
+  assert.deepEqual(reviewSettings({ mode: "log", fullModel: "test/main#medium", quickModel: null }), {
+    model: "test/main", passes: "Full review (medium) only",
+  })
+  assert.equal(reviewSettings({ mode: "misconfigured" }), undefined)
 })
 
 test("log mode distinguishes recommendations from actions taken", () => {

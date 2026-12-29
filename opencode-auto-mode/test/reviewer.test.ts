@@ -13,7 +13,7 @@ const evidence: Evidence = {
   recentToolCalls: [],
   action: { action: "shell", resources: ["npm run build"] },
 }
-const settings = { model: "anthropic/claude-sonnet-5-6", fallbackModel: null, timeoutMs: 50 }
+const settings = { fullModel: "a/main", quickModel: null, timeoutMs: 50 }
 const allowText = JSON.stringify({ reason: "Routine.", risk: "low", authorization: "high", outcome: "allow" })
 const never = createDenialCounter(3)
 
@@ -23,11 +23,11 @@ test("sends the review to the configured model", async () => {
     models.push(model)
     return { text: allowText }
   }
-  await review(evidence, { ...settings, model: "anthropic/claude-sonnet-5-6#low" }, generate)
-  await review(evidence, { ...settings, model: "openai/gpt-6-luna" }, generate)
+  await review(evidence, { ...settings, fullModel: "openai/gpt-6.2-sol#medium" }, generate)
+  await review(evidence, { ...settings, fullModel: "a/main" }, generate)
   assert.deepEqual(models, [
-    { providerID: "anthropic", id: "claude-sonnet-5-6", variant: "low" },
-    { providerID: "openai", id: "gpt-6-luna" },
+    { providerID: "openai", id: "gpt-6.2-sol", variant: "medium" },
+    { providerID: "a", id: "main" },
   ])
 })
 
@@ -55,48 +55,26 @@ test("a refusal in words never allows the call", async () => {
   assert.equal(decisionFor(result, "s", never).effect, "ask")
 })
 
-const withFallback = { ...settings, model: "a/new", fallbackModel: "b/old" }
-/** Answers per model. A refusal reaches the plugin as an empty text. */
-const answers =
-  (texts: Record<string, string>, asked: string[] = []): Generate =>
-  async ({ model }) => {
+test("a Full refusal asks the user immediately and names the model", async () => {
+  const asked: string[] = []
+  const result = await review(evidence, settings, async ({ model }) => {
     asked.push(model.id)
-    return { text: texts[model.id] ?? "" }
-  }
-
-test("a refusal goes to the fallback model, and the denial says so", async () => {
-  const deny = JSON.stringify({ reason: "Uploads keys.", risk: "critical", authorization: "unknown", outcome: "deny" })
-  const decision = decisionFor(await review(evidence, withFallback, answers({ old: deny })), "s", createDenialCounter(3))
-  assert.equal(decision.effect, "deny")
-  assert.match(decision.message ?? "", /Uploads keys\..*a\/new refused to judge it, so b\/old did/)
-})
-
-test("the fallback model is not asked when the first model answers", async () => {
-  const asked: string[] = []
-  await review(evidence, withFallback, answers({ new: allowText, old: allowText }, asked))
-  assert.deepEqual(asked, ["new"])
-})
-
-test("a refusal by both models never allows the call, and the message names both", async () => {
-  const decision = decisionFor(await review(evidence, withFallback, answers({})), "s", never)
+    return { text: asked.length === 1 ? "" : allowText }
+  })
+  assert.deepEqual(asked, ["main"])
+  const decision = decisionFor(result, "s", never)
   assert.equal(decision.effect, "ask")
-  assert.match(decision.message ?? "", /a\/new and b\/old refused/)
+  assert.match(decision.message ?? "", /a\/main refused/)
 })
 
-test("a refusal with no fallback model never allows the call", async () => {
-  const decision = decisionFor(await review(evidence, { ...withFallback, fallbackModel: null }, answers({})), "s", never)
-  assert.equal(decision.effect, "ask")
-  assert.match(decision.message ?? "", /a\/new refused/)
-})
-
-test("an error does not go to the fallback model, so a wrong model name shows", async () => {
+test("a failed request retries only the configured Full model", async () => {
   const asked: string[] = []
-  const result = await review(evidence, withFallback, async ({ model }) => {
+  const result = await review(evidence, settings, async ({ model }) => {
     asked.push(model.id)
     throw new Error("Model not found")
   })
-  assert.ok(!asked.includes("old"))
-  assert.match(decisionFor(result, "s", never).message ?? "", /a\/new: Model not found/)
+  assert.deepEqual(asked, ["main", "main"])
+  assert.match(decisionFor(result, "s", never).message ?? "", /a\/main: Model not found/)
 })
 
 test("an unreadable answer never allows the call", async () => {
@@ -105,7 +83,7 @@ test("an unreadable answer never allows the call", async () => {
 })
 
 test("an unavailable model never allows the call, and the message names it", async () => {
-  const result = await review(evidence, { ...settings, model: "nobody/nothing" }, async () => {
+  const result = await review(evidence, { ...settings, fullModel: "nobody/nothing" }, async () => {
     throw new Error("Model not found")
   })
   const decision = decisionFor(result, "s", never)
@@ -114,7 +92,7 @@ test("an unavailable model never allows the call, and the message names it", asy
 })
 
 test("a malformed model name never allows the call", async () => {
-  const result = await review(evidence, { ...settings, model: "sonnet" }, async () => ({ text: allowText }))
+  const result = await review(evidence, { ...settings, fullModel: "sonnet" }, async () => ({ text: allowText }))
   assert.equal(decisionFor(result, "s", never).effect, "ask")
 })
 
@@ -151,7 +129,7 @@ test("an allowed call or another session does not carry the count on", async () 
 test("a prompt after three denials clears only the streak, while a refusal adds no denial", () => {
   const counter = createDenialCounter(3)
   const denied: ReviewResult = {
-    steps: [], judge: settings.model,
+    steps: [], judge: settings.fullModel,
     verdict: { risk: "high", authorization: "low", outcome: "deny", reason: "Shared target." },
   }
   for (let count = 1; count <= 40; count++) {
@@ -260,22 +238,44 @@ test("the shared policy covers uncertain installation hooks without requiring ev
   assert.match(policy, /skip speculative inspections/i)
 })
 
+test("the defaults are Quick and Full on Sol, with no third model", () => {
+  assert.deepEqual(resolveOptions({}), {
+    mode: "log", quickModel: "openai/gpt-6.2-sol#low", fullModel: "openai/gpt-6.2-sol#medium",
+    attended: true, classifyAllShell: false, timeoutMs: 60_000,
+  })
+  assert.equal(resolveOptions({ quickModel: null }).quickModel, null)
+  assert.equal(resolveOptions({ fullModel: "local/private" }).quickModel, "local/private")
+})
+
+test("existing model settings stay on the selected provider and cannot add a refusal retry", () => {
+  const previous = { model: "local/main#high", fallbackModel: "other/unused" }
+  assert.equal(resolveOptions(previous).fullModel, previous.model)
+  assert.equal(resolveOptions(previous).quickModel, null)
+  assert.equal(resolveOptions({ ...previous, quickPass: true }).quickModel, previous.model)
+  const both = resolveOptions({ ...previous, quickPass: true, quickVariant: "low" })
+  assert.equal(both.quickModel, "local/main#low")
+  assert.equal(both.fullModel, previous.model)
+  assert.ok(!("fallbackModel" in both))
+  assert.equal(resolveOptions({ quickPass: false }).quickModel, null)
+})
+
+test("an explicit legacy model keeps its effort even when it matches the new Full default", () => {
+  const model = "openai/gpt-6.2-sol#medium"
+  assert.equal(resolveOptions({ model, quickPass: true }).quickModel, model)
+  assert.equal(resolveOptions({ model, quickPass: true, quickVariant: "low" }).quickModel, "openai/gpt-6.2-sol#low")
+})
+
 test("reads the options, and names a bad one", () => {
-  assert.equal(resolveOptions({}).mode, "log")
-  assert.equal(resolveOptions({ model: "openai/gpt-6-luna", mode: "enforce" }).model, "openai/gpt-6-luna")
   assert.throws(() => resolveOptions({ mode: "on" }), /expected mode "log" or "enforce", got "on"/)
-  assert.equal(resolveOptions({ fallbackModel: null }).fallbackModel, null)
-  assert.equal(resolveOptions({}).quickPass, false)
-  assert.equal(resolveOptions({ quickPass: true }).quickPass, true)
-  assert.equal(resolveOptions({ quickVariant: "low" }).quickVariant, "low")
   for (const quickVariant of [false, "", " ", "a/other", "#low", "low\nhigh"]) {
     assert.throws(() => resolveOptions({ quickVariant }), /quickVariant/)
   }
   assert.throws(() => resolveOptions({ quickPass: "a/fast" }), /quickPass/)
-  assert.throws(() => resolveOptions({ quickModel: "a/fast" }), /Remove quickModel.*quickPass/)
   assert.throws(() => resolveOptions({ model: "oops", quickPass: true }), /provider\/model/)
-  assert.throws(() => resolveOptions({ fallbackModel: "oops", quickPass: true }), /provider\/model/)
-  assert.throws(() => resolveOptions({ fallbackModel: 5 }), /fallbackModel as text or null/)
+  assert.throws(() => resolveOptions({ quickModel: "oops" }), /provider\/model/)
+  assert.throws(() => resolveOptions({ fullModel: "oops" }), /provider\/model/)
+  assert.throws(() => resolveOptions({ quickModel: 5 }), /quickModel/)
+  assert.throws(() => resolveOptions({ fullModel: null }), /fullModel/)
   assert.throws(() => resolveOptions({ timeoutMs: 0 }), /timeoutMs/)
   assert.throws(() => parseModel("sonnet"), /expected a model as "provider\/model"/)
   assert.deepEqual(parseModel("openrouter/meta/llama"), { providerID: "openrouter", id: "meta/llama" })

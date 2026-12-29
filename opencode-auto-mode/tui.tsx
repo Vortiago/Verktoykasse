@@ -6,7 +6,7 @@ import type { ReviewStatus, Status } from "./rpc.ts"
 import { click } from "./sidecar-core/click.ts"
 import { DialogHeader, fitContent } from "./sidecar-core/dialog-frame.tsx"
 import { useWatch } from "./sidecar-core/use-watch.tsx"
-import { decisionLabel, watchStatus, type StatusContext } from "./status-line.ts"
+import { decisionLabel, reviewSettings, watchStatus, type StatusContext } from "./status-line.ts"
 
 type Colour = JSX.IntrinsicElements["text"]["fg"]
 interface Colours {
@@ -83,25 +83,21 @@ function Details(props: { context: Context; status: Status; sessionID?: string }
       <DialogHeader text={text()} close={() => context.ui.dialog.clear()}><strong>Auto mode</strong> · {LABEL[props.status.mode]}</DialogHeader>
       <scrollbox focused height={body.height()} scrollX={false}>
         <box flexShrink={0} gap={1} onSizeChange={body.measure}>
-          <Show when={props.status.model} fallback={
+          <Show when={reviewSettings(props.status)} fallback={
             <text fg={text().feedback.warning.base}>Check the auto mode options in opencode.jsonc. The reviewer cannot run.</text>
           }>
-            {(model) => (
+            {(settings) => (
               <box gap={1}>
                 <box gap={1}>
-                  <text fg={text().base}><strong>This session</strong> · Quick pass {props.status.quickPass ? "on" : "off"}</text>
+                  <text fg={text().base}><strong>This session</strong></text>
                   <Index each={props.status.reviews} fallback={<text fg={text().muted}>{empty()}</text>}>
                     {(review) => <ReviewRow review={review} mode={props.status.mode} text={text()} />}
                   </Index>
                 </box>
                 <box>
-                  <text fg={text().base}><strong>{"Full review "}</strong>{plain(model())}</text>
-                  <Show when={props.status.quickPass ? props.status.quickVariant : undefined}>
-                    {(variant) => <text fg={text().base}><strong>{"Quick pass  "}</strong>Same model, #{plain(variant())}</text>}
-                  </Show>
-                  <text fg={text().base}><strong>{"Fallback    "}</strong>{props.status.fallbackModel && props.status.fallbackModel !== model() ? `${plain(props.status.fallbackModel)} · on refusal` : "Off"}</text>
-                  <text fg={text().muted}>{props.status.quickPass ? "The quick pass uses no tools. Unclear calls get a full review." : "Every reviewed call gets a full review."}</text>
-                  <text fg={text().muted}>Full review: up to {MAX_REQUESTS} read-only requests. Each can read up to {MAX_FILES_PER_REQUEST} files.</text>
+                  <text fg={text().base}><strong>{"Reviewer "}</strong>{plain(settings().model)}</text>
+                  <text fg={text().base}>{plain(settings().passes)}</text>
+                  <text fg={text().muted}>Only full review can use tools: up to {MAX_REQUESTS} read-only requests, {MAX_FILES_PER_REQUEST} files each.</text>
                   <text fg={text().muted}>
                     {props.status.mode === "log" ? "Log only. OpenCode keeps its own decisions." :
                       props.status.attended ? "Without a verdict, auto mode asks you." : "Unattended. Without a verdict, auto mode denies the call."}
