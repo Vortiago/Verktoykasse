@@ -27,7 +27,7 @@ import { splitUnread, takeBatch } from "./transcript.js";
 /**
  * What a tool provides.
  * @typedef {object} Host
- * @property {(sessionID: string) => Promise<Message[]>} readMessages
+ * @property {(sessionID: string, signal?: AbortSignal) => Promise<Message[]>} readMessages
  * @property {(prompt: string, signal: AbortSignal) => Promise<string>} generate
  * @property {(sessionID: string) => SavedState | undefined} load
  * @property {(sessionID: string, state: SavedState) => void} save
@@ -169,7 +169,7 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
   async function lookOnce(sessionID, run, stop, request) {
     const turn = run.turn;
     const isTurnFinished = turn.isFinished;
-    const messages = await host.readMessages(sessionID);
+    const messages = await host.readMessages(sessionID, stop);
     if (!isCurrentTurn(sessionID, run, turn)) return;
     const { state, seen, earlier, isComplete } = rememberUnread(sessionID, run, messages);
     if (request instanceof Set && ![...request].some(id => run.backlog.get(id)?.role === "user")) return;

@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/sidecar.js@21c1fbe sha256:e08c3983731282e715cd0c6e11e818f4a27e861176e6d3ca0638bc7852ce4bb1 - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/sidecar.js@72c0517 sha256:48c1e18e0cfe5b22b2df4a7e6c9deef2a823ebae729121fe7e64047dc23322c6 - @generated vendored copy, do not edit here
 // The loop every sidecar shares: when to look at a conversation, what is new in it, and when to
 // speak up. A job says what to do with the text. A host connects the loop to one tool.
 import timers from "node:timers/promises";
@@ -28,7 +28,7 @@ import { splitUnread, takeBatch } from "./transcript.js";
 /**
  * What a tool provides.
  * @typedef {object} Host
- * @property {(sessionID: string) => Promise<Message[]>} readMessages
+ * @property {(sessionID: string, signal?: AbortSignal) => Promise<Message[]>} readMessages
  * @property {(prompt: string, signal: AbortSignal) => Promise<string>} generate
  * @property {(sessionID: string) => SavedState | undefined} load
  * @property {(sessionID: string, state: SavedState) => void} save
@@ -170,7 +170,7 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
   async function lookOnce(sessionID, run, stop, request) {
     const turn = run.turn;
     const isTurnFinished = turn.isFinished;
-    const messages = await host.readMessages(sessionID);
+    const messages = await host.readMessages(sessionID, stop);
     if (!isCurrentTurn(sessionID, run, turn)) return;
     const { state, seen, earlier, isComplete } = rememberUnread(sessionID, run, messages);
     if (request instanceof Set && ![...request].some(id => run.backlog.get(id)?.role === "user")) return;

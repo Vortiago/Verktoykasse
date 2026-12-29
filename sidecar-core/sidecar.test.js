@@ -690,6 +690,17 @@ test("a stopped sidecar does not wait for the next try", async () => {
   await look;
 });
 
+test("reading the conversation and generating a reply share the same deadline", async (t) => {
+  const { host, records } = fakeHost();
+  const read = t.mock.method(host, "readMessages");
+  const generate = t.mock.method(host, "generate");
+  const timeout = { ms: 540_000, problem: "Update timed out." };
+  const sidecar = createSidecar({ job: echoJob(), host, timeout });
+  records.messages = [message("1", "user", "one")];
+  await sidecar.refresh(SESSION);
+  assert.equal(read.mock.calls[0].arguments[1], generate.mock.calls[0].arguments[1]);
+});
+
 test("a transport retry has only the time left from the first attempt", async (t) => {
   const deadline = new AbortController();
   const timer = t.mock.method(AbortSignal, "timeout", () => deadline.signal);

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { after, test } from "node:test"
+import { after, test, type TestContext } from "node:test"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { Status } from "./rpc.ts"
 
@@ -20,6 +20,12 @@ const answer = {
 }
 const settle = () => new Promise<void>(resolve => setImmediate(resolve))
 
+function mockDeadline(t: TestContext) {
+  const deadline = new AbortController()
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal, { times: 1 })
+  return deadline
+}
+
 async function load(sessionID: string, options: object = {}, workspaceID?: string, register = async () => {}) {
   const stream = new TransformStream<object, object>()
   const writer = stream.writable.getWriter()
@@ -30,7 +36,7 @@ async function load(sessionID: string, options: object = {}, workspaceID?: strin
   const session = { location: { directory: "/work" }, time: {} }
   let types: string[] = []
   let methods: Record<string, (input: { sessionID: string }) => Promise<Status>> = {}
-  let generate = async () => JSON.stringify(summary)
+  let generate: (signal: AbortSignal) => Promise<string> = async () => JSON.stringify(summary)
   const context = {
     options,
     location: { ...session.location, workspaceID },
@@ -55,7 +61,7 @@ async function load(sessionID: string, options: object = {}, workspaceID?: strin
         text: async (input: { prompt: string, model: object }, { signal }: { signal: AbortSignal }) => {
           calls.push(input)
           signals.push(signal)
-          return { text: await generate() }
+          return { text: await generate(signal) }
         },
       },
     },
@@ -72,8 +78,8 @@ async function load(sessionID: string, options: object = {}, workspaceID?: strin
   }
   const stop = await plugin.setup(context as unknown as Context)
   return {
-    calls, messages, signals, updates, stop,
-    reply: (next: () => Promise<string>) => { generate = next },
+    calls, messages, signals, updates, stop, session: context.session,
+    reply: (next: typeof generate) => { generate = next },
     get: (id = sessionID) => methods.get({ sessionID: id }),
     refresh: (id = sessionID) => methods.refresh({ sessionID: id }),
     async emit(type: string, data = {}, location: object | null = context.location) {
@@ -201,6 +207,58 @@ test("a different model without effort keeps its own default", async () => {
   assert.equal((app.calls[0].model as { variant?: string }).variant, undefined)
 })
 
+test("timeoutMinutes alone applies to automatic checks and Refresh with the default model and effort", async t => {
+  const timer = t.mock.method(AbortSignal, "timeout")
+  const app = await load("custom-timeout", { timeoutMinutes: 25 })
+  await app.emit("session.inbox.delivered")
+  app.messages.push(answer)
+  await app.emit("session.execution.succeeded")
+  await app.refresh()
+  await settle()
+  assert.equal(timer.mock.callCount(), 3)
+  for (const call of timer.mock.calls) assert.deepEqual(call.arguments, [25 * 60_000])
+  assert.equal(app.calls.length, 3)
+  for (const call of app.calls) {
+    assert.deepEqual(call.model, { providerID: "koishi", id: "current", variant: "low" })
+  }
+})
+
+test("the timeout warning uses each workspace's own setting alongside model and effort", async t => {
+  const deadline = new AbortController()
+  const timer = t.mock.method(AbortSignal, "timeout", () => deadline.signal)
+  const short = await load("short", { timeoutMinutes: 1 }, "first")
+  const long = await load("long", { timeoutMinutes: 30, model: "local/team/small", effort: "high" }, "second")
+  const wait = Promise.withResolvers<string>()
+  short.reply(() => wait.promise)
+  long.reply(() => wait.promise)
+  await short.emit("session.inbox.delivered")
+  await long.refresh()
+  await settle()
+  assert.deepEqual(timer.mock.calls.map(call => call.arguments[0]), [60_000, 30 * 60_000])
+  assert.deepEqual(long.calls[0].model, { providerID: "local", id: "team/small", variant: "high" })
+  deadline.abort()
+  await settle()
+  assert.equal((await short.get()).problem, "Summary update timed out after 1 minute. Refresh to try again.")
+  assert.equal((await long.get()).problem, "Summary update timed out after 30 minutes. Refresh to try again.")
+})
+
+test("the largest supported timeout keeps a custom model's default effort", async t => {
+  const timer = t.mock.method(AbortSignal, "timeout")
+  const app = await load("maximum-timeout", { model: "other/custom", timeoutMinutes: 35_791 })
+  await app.emit("session.inbox.delivered")
+  assert.deepEqual(timer.mock.calls[0].arguments, [35_791 * 60_000])
+  assert.deepEqual(app.calls[0].model, { providerID: "other", id: "custom", variant: undefined })
+})
+
+test("an invalid timeoutMinutes cannot replace a working subscription", async () => {
+  const app = await load("valid-timeout")
+  for (const timeoutMinutes of [0, -1, 1.5, "15", null, false, 35_792]) {
+    await assert.rejects(load("invalid-timeout", { timeoutMinutes }), /expected timeoutMinutes.*1 to 35791.*got/)
+  }
+  await app.emit("session.inbox.delivered")
+  assert.equal(app.calls.length, 1)
+})
+
 test("Refresh can format a plain pitch and reopening reads its saved Markdown without a model call", async () => {
   const app = await load("markdown")
   await app.emit("session.inbox.delivered")
@@ -321,7 +379,7 @@ test("the pitch survives unchanged replies, a broken answer and a reload, indepe
   await settle()
   const failed = await app.get()
   assert.deepEqual(failed.summary, summary)
-  assert.ok(failed.problem)
+  assert.match(failed.problem ?? "", /invalid summary/i)
   assert.doesNotMatch(JSON.stringify(failed), /private/)
   assert.equal((await app.get("another")).summary, undefined)
   await app.stop?.()
@@ -330,6 +388,179 @@ test("the pitch survives unchanged replies, a broken answer and a reload, indepe
   assert.equal(next.calls.length, 0)
   await next.emit("session.deleted")
   assert.equal((await next.get()).summary, undefined)
+})
+
+test("a queued summary can wait 15 minutes without restarting the model request", async t => {
+  const timeout = t.mock.method(AbortSignal, "timeout")
+  const app = await load("queued")
+  const wait = Promise.withResolvers<string>()
+  app.reply(() => wait.promise)
+  await app.emit("session.inbox.delivered")
+  assert.deepEqual(timeout.mock.calls.map(call => call.arguments), [[15 * 60_000]])
+  await app.refresh()
+  assert.equal((await app.get()).busy, true)
+  wait.resolve(JSON.stringify(summary))
+  await settle()
+  assert.equal(app.calls.length, 1)
+  assert.deepEqual((await app.get()).summary, summary)
+})
+
+test("a refresh that times out keeps both dates and the pitch until the next successful check", async t => {
+  const app = await load("timeout")
+  await app.emit("session.inbox.delivered")
+  const saved = await app.get()
+  const deadline = mockDeadline(t)
+  app.reply(signal => new Promise((_, reject) => {
+    signal.addEventListener("abort", () => reject(new Error("All fibers interrupted without error")))
+  }))
+  await app.refresh()
+  await settle()
+  deadline.abort()
+  await settle()
+  const { problem, ...after } = await app.get()
+  assert.match(problem ?? "", /timed out after 15 minutes/i)
+  assert.deepEqual(after, saved)
+  assert.equal(app.calls.length, 2)
+  assert.equal((await app.get("other")).problem, undefined)
+  app.reply(async () => JSON.stringify(updated))
+  app.messages.push(answer)
+  await app.emit("session.execution.succeeded")
+  const recovered = await app.get()
+  assert.equal(recovered.problem, undefined)
+  assert.deepEqual(recovered.summary, updated)
+})
+
+test("a provider that ignores cancellation cannot publish a late reply", async t => {
+  const app = await load("late-timeout")
+  const deadline = mockDeadline(t)
+  const wait = Promise.withResolvers<string>()
+  app.reply(() => wait.promise)
+  await app.emit("session.inbox.delivered")
+  deadline.abort()
+  await settle()
+  const expired = await app.get()
+  assert.equal(expired.busy, false)
+  assert.equal(expired.summary, undefined)
+  assert.equal(expired.checkedAt, undefined)
+  assert.match(expired.problem ?? "", /timed out after 15 minutes/i)
+  wait.resolve(JSON.stringify(summary))
+  await settle()
+  assert.deepEqual(await app.get(), expired)
+})
+
+test("a model request failure hides provider details", async () => {
+  const app = await load("provider-failure")
+  app.reply(async () => { throw new Error("private provider details") })
+  await app.emit("session.inbox.delivered")
+  const status = await app.get()
+  assert.match(status.problem ?? "", /model request failed/i)
+  assert.doesNotMatch(JSON.stringify(status), /private/)
+  assert.equal(app.calls.length, 1)
+})
+
+test("an unsupported figure is an invalid summary even when the reply is valid JSON", async () => {
+  const app = await load("invalid-figure")
+  app.reply(async () => JSON.stringify(updated))
+  await app.emit("session.inbox.delivered")
+  const status = await app.get()
+  assert.match(status.problem ?? "", /invalid summary/i)
+  assert.equal(status.summary, undefined)
+})
+
+test("a failed conversation read reports the stage without exposing the error", async t => {
+  const app = await load("read-failure")
+  t.mock.method(app.session, "context", async () => { throw new Error("private session details") })
+  await app.refresh()
+  await settle()
+  const status = await app.get()
+  assert.match(status.problem ?? "", /read the conversation/i)
+  assert.doesNotMatch(JSON.stringify(status), /private/)
+  assert.equal(app.calls.length, 0)
+})
+
+test("the refresh deadline also releases a stuck conversation read", async t => {
+  const deadline = mockDeadline(t)
+  const app = await load("read-timeout")
+  const read = Promise.withResolvers<typeof app.messages>()
+  t.mock.method(app.session, "context", () => read.promise, { times: 1 })
+  await app.refresh()
+  await settle()
+  deadline.abort()
+  await settle()
+  const expired = await app.get()
+  assert.equal(expired.busy, false)
+  assert.match(expired.problem ?? "", /timed out after 15 minutes/i)
+  await app.refresh()
+  await settle()
+  read.resolve(app.messages)
+  await settle()
+  assert.equal(app.calls.length, 1)
+  assert.deepEqual((await app.get()).summary, summary)
+  assert.equal((await app.get()).problem, undefined)
+})
+
+test("refresh rebuilds a damaged message index and keeps the saved pitch", async () => {
+  const app = await load("damaged-seen")
+  const path = join(home, ".opencode", "summary-sidecar", "damaged-seen.json")
+  writeFileSync(path, JSON.stringify({ data: summary, seen: {} }))
+  app.reply(async () => '{"unchanged":true}')
+  await app.refresh()
+  await settle()
+  assert.equal(app.calls.length, 1)
+  const checked = await app.get()
+  assert.equal(checked.problem, undefined)
+  assert.deepEqual(checked.summary, summary)
+  assert.ok(checked.checkedAt)
+})
+
+test("an automatic check can recover from a failed read without logging conversation details", async t => {
+  const app = await load("automatic-read")
+  const errors = t.mock.method(console, "error", () => {})
+  t.mock.method(app.session, "context", async () => { throw new Error("private session details") }, { times: 1 })
+  await app.emit("session.inbox.delivered")
+  assert.match((await app.get()).problem ?? "", /read the conversation/i)
+  assert.equal(errors.mock.callCount(), 0)
+  assert.equal(app.calls.length, 0)
+  app.messages.push(answer)
+  await app.emit("session.execution.succeeded")
+  assert.equal((await app.get()).problem, undefined)
+  assert.deepEqual((await app.get()).summary, summary)
+})
+
+test("an older reply cannot clear a failed read of a newer request", async t => {
+  const app = await load("missed-request")
+  await app.emit("session.inbox.delivered")
+  const saved = await app.get()
+  const wait = Promise.withResolvers<string>()
+  app.reply(() => wait.promise)
+  app.messages.push(answer)
+  await app.emit("session.execution.succeeded")
+  app.messages.push({ ...user, id: "next", text: "Build a sidebar." })
+  t.mock.method(app.session, "context", async () => { throw new Error("read failed") }, { times: 1 })
+  await app.emit("session.inbox.delivered", { inboxID: "next" })
+  wait.resolve(JSON.stringify(updated))
+  await settle()
+  const { problem, ...after } = await app.get()
+  assert.match(problem ?? "", /read the conversation/i)
+  assert.deepEqual(after, saved)
+  assert.equal(app.signals[1].aborted, true)
+})
+
+test("a failed write keeps the saved summary and hides the file path", async t => {
+  const app = await load("save-failure")
+  await app.emit("session.inbox.delivered")
+  const saved = await app.get()
+  // Reserve the writer's temporary path without changing permissions on the saved pitch.
+  t.mock.method(Math, "random", () => 0.5)
+  const suffix = Math.random().toString(36).slice(2)
+  mkdirSync(join(home, ".opencode", "summary-sidecar", `save-failure.json.${suffix}.tmp`))
+  app.messages.push(answer)
+  app.reply(async () => JSON.stringify(updated))
+  await app.emit("session.execution.succeeded")
+  const { problem, ...after } = await app.get()
+  assert.match(problem ?? "", /save the summary/i)
+  assert.ok(!problem?.includes(home))
+  assert.deepEqual(after, saved)
 })
 
 test("a slow model runs once at a time and catches up to the final result", async () => {
