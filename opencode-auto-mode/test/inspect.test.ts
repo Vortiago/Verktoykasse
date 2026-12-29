@@ -148,6 +148,16 @@ test("temporary scripts respect read, glob and external directory permissions", 
   }
 })
 
+test("temporary scripts fit by byte count and the reviewer gets the whole file", linux, async (t) => {
+  const path = join(temporaryFolder(t), "report.py")
+  const { inspect } = forCommand(`python ${path}`)
+  const script = "é".repeat(32_000)
+  writeFileSync(path, script)
+  assert.equal(await inspect({ tool: "read_file", path }), script)
+  writeFileSync(path, `${script}\n`)
+  await assert.rejects(inspect({ tool: "read_file", path }), /64,000 bytes/)
+})
+
 test("temporary scripts cannot expose links, private text, binary data or incomplete code", linux, async (t) => {
   const folder = temporaryFolder(t)
   writeFileSync(join(folder, "run.py"), "print(1)")
@@ -159,10 +169,11 @@ test("temporary scripts cannot expose links, private text, binary data or incomp
   writeFileSync(join(folder, "private.py"), "API_TOKEN=sample")
   writeFileSync(join(folder, "binary.py"), "example\0")
   writeFileSync(join(folder, "invalid.py"), Buffer.from([255]))
-  writeFileSync(join(folder, "large.py"), "é".repeat(10_001))
+  writeFileSync(join(folder, "large.py"), "é".repeat(32_001))
+  writeFileSync(join(folder, "late-secret.py"), `${" ".repeat(32_841)}API_TOKEN=sample`)
   const lookup = (path: string) => forCommand(`python3 ${path}`).inspect({ tool: "read_file", path })
   assert.equal(await lookup(join(folder, "run.py")), "print(1)")
-  for (const name of ["link.py", "alias/run.py", "hard.py", "pipe.py", "private.py", "binary.py", "invalid.py", "large.py"]) {
+  for (const name of ["link.py", "alias/run.py", "hard.py", "pipe.py", "private.py", "binary.py", "invalid.py", "large.py", "late-secret.py"]) {
     await assert.rejects(lookup(join(folder, name)), /unavailable/, name)
   }
 })

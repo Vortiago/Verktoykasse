@@ -1,4 +1,5 @@
 // An OpenCode 2 plugin where a model reviews risky tool calls and allows, denies or asks. See README.md.
+import { reviewActivity } from "./activity.ts"
 import { startDeadline } from "./deadline.ts"
 import {
   clip,
@@ -57,11 +58,17 @@ export default {
       return
     }
     const project = await describeProject(host.location.directory)
-    const { decide, onEvent } = await createDecider(host, options, project)
+    const { decide, onEvent, activity } = await createDecider(host, options, project)
     await installHooks(host, options, decide)
     await host.command.transform((editor) => editor.add(setupCommand(host)))
-    const { mode, model, quickPass } = options
-    await host.rpc.register(AutoMode, { status: async () => ({ mode, model, quickPass }) })
+    const { mode, model, quickPass, fallbackModel, attended } = options
+    await host.rpc.register(AutoMode, {
+      status: async (input) => {
+        const { sessionID } = input as { sessionID?: string }
+        const settings = { mode, model, quickPass, fallbackModel, attended }
+        return sessionID ? { ...settings, reviews: activity.list(sessionID) } : settings
+      },
+    })
     const controller = new AbortController()
     void followSessions(host, onEvent, controller.signal)
     return () => controller.abort()
@@ -190,17 +197,22 @@ async function lookUp<T>(found: Promise<T>): Promise<T | null> {
 
 async function createDecider(host: Host, options: Options, project: Project) {
   const denials = createDenialCounter(MAX_DENIALS_IN_A_ROW)
+  const activity = reviewActivity()
   const history = sessionHistory(host.session)
   await host.session.hook("compaction", async ({ sessionID }) => {
     await lookUp(history.remember(sessionID))
   })
 
   const onEvent = (event: SessionEvent) => {
-    if (event.type === "session.deleted") denials.forget(event.data.sessionID)
+    if (event.type === "session.deleted") {
+      denials.forget(event.data.sessionID)
+      activity.forget(event.data.sessionID)
+    }
     return history.onEvent(event)
   }
   const decide: Decide = async (event, checks) => {
     const startedAt = Date.now()
+    const current = activity.start(event.sessionID, event.action, startedAt)
     const deadline = startDeadline(options.timeoutMs)
     const session = deadline.hold(history.read(event), "not ready").then((found) => ({
       ...found,
@@ -214,13 +226,15 @@ async function createDecider(host: Host, options: Options, project: Project) {
     }))
     const evidence = session.then((found) => evidenceFor(event, checks, found, project))
     const inspect: Inspect = async (request) => (await session).inspect(request)
-    const result = await review(evidence, { ...options, inspect }, host.experimental.generate.text, deadline)
+    const result = await review(evidence, { ...options, inspect, trace: current.trace }, host.experimental.generate.text, deadline)
     const rootID = await session.then(
       (found) => found.rootID,
       () => event.sessionID,
     )
     const decision = decisionFor(result, rootID, denials)
     if (decision.effect === "ask" && !options.attended) decision.effect = "deny"
+    const ms = Date.now() - startedAt
+    current.finish(result, decision.effect, ms)
     void appendLog({
       mode: options.mode,
       model: options.model,
@@ -230,11 +244,11 @@ async function createDecider(host: Host, options: Options, project: Project) {
       configured: event.effect,
       ...decision,
       ...result,
-      ms: Date.now() - startedAt,
+      ms,
     })
     return decision
   }
-  return { decide, onEvent }
+  return { decide, onEvent, activity }
 }
 
 async function evidenceFor(

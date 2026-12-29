@@ -193,6 +193,14 @@ test("routine work needs no separate approval, while explicit limits and injecti
   assert.match(policy, /critical risk: deny/i)
 })
 
+test("normal code review is routine and approval for one step does not restrict the rest", () => {
+  const policy = buildPrompt(evidence).split("<evidence>")[0]
+  assert.match(policy, /configured coding assistant.*routine/i)
+  assert.match(policy, /unpublished.*private/i)
+  assert.match(policy, /approval for one step.*limit/i)
+  assert.match(policy, /secrets or private data/i)
+})
+
 test("a change of repository alone cannot establish prompt injection", () => {
   const policy = buildPrompt(evidence, []).split("<evidence>")[0]
   assert.match(policy, /task can span .{0,20}repositories/i)

@@ -44,6 +44,7 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
   const sent: string[] = []
   const statuses: Status[] = []
   const hooks: {
+    status?: (input: unknown) => Promise<Status>
     evaluate?: (event: PermissionEvent) => Promise<void>
     before?: (event: ToolEvent) => Promise<void>
     compaction?: (event: { sessionID: string }) => Promise<void>
@@ -82,7 +83,10 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
       },
     },
     tool: { hook: async (_name, callback) => void (hooks.before = callback) },
-    rpc: { register: async (_contract, { status }) => void statuses.push(await status()) },
+    rpc: { register: async (_contract, { status }) => {
+      hooks.status = status
+      statuses.push(await status({}))
+    } },
     experimental: {
       generate: {
         text: async ({ prompt, model }) => {
@@ -114,6 +118,7 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
   }
   return {
     prompts, models, commands, sent, statuses, evaluate, compact, emit,
+    status: (sessionID?: string) => hooks.status!({ sessionID }),
     precompute: (sessionID: string) => hooks.compaction?.({ sessionID }),
     before: async (event: ToolEvent) => hooks.before?.(event),
     dispose() {
@@ -280,10 +285,58 @@ test("a read of a secret behind a link is reviewed, and the reviewer sees the re
 })
 
 test("the status line gets the mode, also when the options are wrong", async () => {
-  const model = "anthropic/claude-sonnet-5-6#low"
-  assert.deepEqual((await load({ options: {} })).statuses, [{ mode: "log", model, quickPass: false }])
-  assert.deepEqual((await load({})).statuses, [{ mode: "enforce", model, quickPass: false }])
+  const defaults = {
+    model: "anthropic/claude-sonnet-5-6#low", fallbackModel: "anthropic/claude-sonnet-5#low", quickPass: false, attended: true,
+  }
+  assert.deepEqual((await load({ options: {} })).statuses, [{ mode: "log", ...defaults }])
+  assert.deepEqual((await load({})).statuses, [{ mode: "enforce", ...defaults }])
   assert.deepEqual((await load({ options: { mode: "x" } })).statuses, [{ mode: "misconfigured" }])
+})
+
+test("the dialog shows the review path and requests without sending commands, files or model text", async () => {
+  const options = { mode: "enforce", quickPass: true, model: "test/main", fallbackModel: "test/other", attended: true }
+  writeFileSync(join(home, "details-a.js"), "firstPrivateBody()")
+  writeFileSync(join(home, "details-b.js"), "secondPrivateBody()")
+  const { evaluate, status, emit } = await load({
+    options,
+    answer: [
+      "no", "yes", JSON.stringify({ tool: "read_file", paths: ["details-a.js", "details-b.js"] }),
+      JSON.stringify({ tool: "get_evidence", query: "private query" }), "", verdict("deny"),
+    ],
+  })
+  await evaluate({ resources: ["node first-secret.js"] })
+  await evaluate({ resources: ["node second-secret.js"] })
+  assert.deepEqual(await status(), options)
+  assert.deepEqual((await status("another")).reviews, [])
+  const { reviews } = await status("s")
+  assert.ok(reviews)
+  assert.deepEqual(reviews.map(({ action, effect, passes }) => [action, effect, passes]), [
+    ["shell", "deny", "Quick → Full → Fallback"], ["shell", "allow", "Quick"],
+  ])
+  assert.match(reviews[0].detail, /2 files/)
+  assert.match(reviews[0].detail, /1 session lookup/)
+  assert.match(reviews[0].detail, /refus/i)
+  assert.match(reviews[0].detail, /low risk/i)
+  assert.ok(reviews[0].ms >= 0 && reviews[0].time > 0)
+  assert.doesNotMatch(JSON.stringify(reviews), /secret\.js|details-|PrivateBody|private query|Reason to deny/)
+  await emit({ type: "session.deleted", data: { sessionID: "s" } })
+  assert.deepEqual((await status("s")).reviews, [])
+})
+
+test("the dialog records the final unattended decision and keeps unrelated calls out", async () => {
+  const { evaluate, status } = await load({
+    options: { mode: "enforce", attended: false, fallbackModel: null },
+    answer: "",
+  })
+  await evaluate({ action: "read", resources: ["src/cart.js"] })
+  await evaluate({ effect: "deny" })
+  await evaluate({})
+  const current = await status("s")
+  assert.equal(current.attended, false)
+  assert.equal(current.fallbackModel, null)
+  assert.equal(current.reviews?.length, 1)
+  assert.equal(current.reviews[0].effect, "deny")
+  assert.match(current.reviews[0].detail, /refus/i)
 })
 
 test("a call inside Code Mode does not pass as the call that carries its id", async () => {
@@ -359,6 +412,52 @@ test("only the current shell command can identify a temporary script", linux, as
   }
 })
 
+test("larger temporary scripts still need a verdict after the reviewer reads the whole file", linux, async (t) => {
+  const folder = temporaryFolder(t)
+  for (const [program, file, answer, expected] of [
+    ["python", "check.py", verdict("allow"), "allow"],
+    ["python3", "report.py", verdict("deny"), "deny"],
+    ["node", "report.mjs", "", "ask"],
+  ]) {
+    const path = join(folder, file)
+    const command = `${program} ${path} --check`
+    const body = `${" ".repeat(32_841)}checkLastLine()`
+    writeFileSync(path, body)
+    const { before, evaluate, prompts, status } = await load({
+      options: { mode: "enforce", quickPass: true, fallbackModel: null },
+      answer: [JSON.stringify({ tool: "read_file", path }), answer],
+    })
+    await before(toolEvent("shell", { command }))
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, expected, event.message ?? program)
+    assert.equal(prompts.length, 2)
+    assert.doesNotMatch(prompts[0], /checkLastLine/)
+    assert.ok(prompts[1].includes(body))
+    const reviews = (await status("s")).reviews
+    assert.equal(reviews?.[0].passes, "Full")
+    assert.match(reviews[0].detail, /1 file requested/)
+    assert.doesNotMatch(JSON.stringify(reviews), /checkLastLine|\/tmp\/|--check/)
+  }
+})
+
+test("an oversized temporary script explains the prompt without sharing the file", linux, async (t) => {
+  const path = join(temporaryFolder(t), "oversized.mjs")
+  const command = `node ${path}`
+  writeFileSync(path, `privateBody()${" ".repeat(64_000)}`)
+  const { before, evaluate, prompts, status } = await load({
+    options: { mode: "enforce", quickPass: true },
+    answer: [JSON.stringify({ tool: "read_file", path }), verdict("allow")],
+  })
+  await before(toolEvent("shell", { command }))
+  const event = await evaluate({ resources: [command], source: source("c1") })
+  assert.equal(event.effect, "ask")
+  assert.match(event.message ?? "", /64,000 bytes/)
+  assert.equal(prompts.length, 1)
+  const reviews = (await status("s")).reviews
+  assert.match(reviews?.[0].detail ?? "", /64,000 bytes/)
+  assert.doesNotMatch(JSON.stringify(reviews), /privateBody|oversized\.mjs/)
+})
+
 test("a failed temporary script lookup cannot approve a call or disclose the contents", linux, async (t) => {
   const folder = temporaryFolder(t)
   const path = join(folder, "private.py")
@@ -383,7 +482,9 @@ test("a quick approval logs the configured reviewer and the stage", async () => 
     options: { mode: "enforce", quickPass: true, model: "a/main" }, answer: "no",
   })
   assert.equal((await evaluate({ resources: ["node --version"] })).effect, "allow")
-  assert.deepEqual(statuses, [{ mode: "enforce", model: "a/main", quickPass: true }])
+  assert.deepEqual(statuses, [{
+    mode: "enforce", model: "a/main", quickPass: true, fallbackModel: "anthropic/claude-sonnet-5#low", attended: true,
+  }])
   assert.deepEqual(models, ["main"])
   await new Promise((resolve) => setTimeout(resolve, 100))
   const log = readFileSync(join(home, ".opencode", "auto-mode", "log.jsonl"), "utf8")

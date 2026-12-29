@@ -30,7 +30,7 @@ const SCRIPT_FOLDER = "/tmp/opencode/"
 // Linux names are case-sensitive. A versioned interpreter can also live in a virtual environment.
 const SCRIPT_INTERPRETER = /^(?:[\w./+-]*\/)?(python|node)(?:\d+(?:\.\d+)*)?$/
 // Give the reviewer the whole script or decline the lookup. Clipping could hide a side effect.
-const MAX_SCRIPT_BYTES = 20_000
+const MAX_SCRIPT_BYTES = 64_000
 const MAX_CHARS = 8_000
 const MAX_ENTRIES = 60
 const MAX_RECENT = 50
@@ -39,6 +39,12 @@ const MAX_EXCERPT = 1_000
 const MAX_RESULT_CHARS = 64_000
 const MAX_SEARCH_CHARS = 256_000
 const PRIVATE_TEXT = /\0|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|secret|token|api[_-]?key)["']?\s*[:=]\s*\S|bearer\s+\S|:\/\/[^/\s]+:[^/\s]+@/i
+
+export class ScriptTooLarge extends Error {
+  constructor() {
+    super(`temporary script unavailable: exceeds ${MAX_SCRIPT_BYTES.toLocaleString("en-GB")} bytes`)
+  }
+}
 
 export function inspector(context: Context) {
   const calls = priorInputs(context.messages, context.source)
@@ -65,7 +71,8 @@ export function inspector(context: Context) {
       const text = await readShownFile(target)
       if (PRIVATE_TEXT.test(text)) throw new Error()
       return clip(text, MAX_CHARS)
-    } catch {
+    } catch (error) {
+      if (error instanceof ScriptTooLarge) throw error
       // Neither a file's existence nor its absolute path belongs in a failed lookup.
       throw new Error("requested project evidence is unavailable")
     }
@@ -106,7 +113,8 @@ async function readTemporaryScript(path: string): Promise<string> {
     // A parent folder in /tmp can change between realpath and open. Check the file we actually opened.
     if (await readlink(`/proc/self/fd/${file.fd}`) !== path) throw new Error()
     const info = await file.stat()
-    if (!info.isFile() || info.nlink !== 1 || info.size > MAX_SCRIPT_BYTES) throw new Error()
+    if (!info.isFile() || info.nlink !== 1) throw new Error()
+    if (info.size > MAX_SCRIPT_BYTES) throw new ScriptTooLarge()
     const bytes = Buffer.alloc(info.size + 1)
     const { bytesRead } = await file.read(bytes)
     if (bytesRead !== info.size) throw new Error()

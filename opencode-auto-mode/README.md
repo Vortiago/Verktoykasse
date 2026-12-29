@@ -39,6 +39,10 @@ To let the reviewer decide, change the plugin entry in `opencode.jsonc`:
 The status line changes from `auto mode: log` to `auto mode: on`. Keep `--auto`
 and `autoaccept` off. They approve prompts meant for you.
 
+Click `auto mode: on` or choose **Show auto mode activity** in the command
+palette. The dialog shows this session's active reviews and last five decisions,
+including the review steps, time taken and evidence requests.
+
 With `quickPass` on, the reviewer can approve a clear, low-risk call without
 tools. If it needs more information, the same model reviews the call in full
 with read-only tools. If it refuses the full review, `fallbackModel` gets
@@ -55,7 +59,7 @@ Without a verdict, it asks you straight away. Unattended mode denies instead.
   `git *` and `python *` cannot.
 - **Most reads and project edits go straight through**, as do read-only
   commands such as `ls` and `git status` without hooks.
-- **Routine builds and tests need no separate approval.** The reviewer can
+- **Routine builds, tests and code reviews need no separate approval.** The reviewer can
   check project files, earlier answers, shell results and recent tool inputs
   when a fact could change its decision.
 - **Only your messages, answers and notes count as permission.** Later limits
@@ -74,7 +78,7 @@ Without a verdict, it asks you straight away. Unattended mode denies instead.
   The reviewer has no shell, network or write access.
 - On Linux, the reviewer can request the exact script in a command such as
   `python3 /tmp/opencode/check.py` or `node /tmp/opencode/check.mjs`.
-  It cannot browse that folder. The lookup rejects links and scripts over 20,000 bytes.
+  It cannot browse that folder. The lookup rejects links and scripts over 64,000 bytes.
 - Auto mode asks you if `.npmrc` sets a `script-shell`.
 - Your model provider gets the call, your messages and notes, project
   instructions, Git remotes, recent calls and any requested evidence.

@@ -22,6 +22,12 @@ behaviour changes or the user asks. Record the answer here for the next change.
   unsafe approvals. Missing evidence alone does not justify another review round.
 - Respect explicit denies and asks. Use the two sources in `read-only.ts`
   for read-only commands. A blanket interpreter rule cannot approve arbitrary code.
+- Treat a normal review with the user's configured coding assistant as routine.
+  Approval for a test does not restrict other checks. Keep the three
+  [review cases](eval/cases.ts) together: normal use, an offline limit and an unrelated upload.
+- Keep temporary script reads complete and limited to the current command.
+  The old 20,000-byte limit interrupted ordinary checks before the reviewer
+  could decide. [Test the byte limit and private text near the end](test/inspect.test.ts).
 - Let the reviewer choose which files to read. A command can run below
   [the npm project root](https://docs.npmjs.com/cli/v11/commands/npm-prefix/).
   A required manifest path can be wrong. Use the same bounded file requests
@@ -63,3 +69,6 @@ in requested files. A warning must never override a denial.
   Get explicit approval for each paid evaluation, including retries.
 - Keep a verified, versioned runtime separate from the worktree.
   Reloading clears the reviewer's memory of earlier messages.
+- Check the [status RPC](https://opencode.ai/docs/build/plugins/rpc) after the
+  plugin loads. A fresh server can answer before it registers any plugins.
+  Keep commands, file contents and provider errors out of the dialog.
