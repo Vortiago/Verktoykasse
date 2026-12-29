@@ -31,6 +31,9 @@ does not resolve on the user's machine.
 - Each plugin's gate fails on drift, and so does the gate of the core.
 - `tools/gate.mjs` is imported from the core and not vendored, because the gate only runs in
   a full checkout.
+- The Claude Code sidecars use the same canon. What only they need sits in
+  `sidecar-core/claude-code/`, and a copy keeps that folder. One plugin directory serves both
+  tools: the job is shared, and each tool has its own `adapters/<tool>/`.
 - A file that `opencode-auto-mode` uses types OpenCode by its structure. That plugin
   has no runtime packages, and its type check installs none of OpenCode's.
 

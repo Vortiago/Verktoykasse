@@ -1,7 +1,11 @@
 # summary-sidecar
 
-One line in the [OpenCode](https://opencode.ai) sidebar describes the current
-work. Click it to open **Elevator pitch**. The pitch leads with the main
+A small model describes the current work in one line and a short pitch.
+
+- **Claude Code** shows both in a pane beside the conversation.
+- **[OpenCode](https://opencode.ai)** shows the line in the sidebar. Click it to open **Elevator pitch**.
+
+The pitch leads with the main
 finding, decision or goal in **bold**. It explains why the work matters,
 how it works and what changed. Confirmed outcomes replace earlier plans.
 
@@ -23,6 +27,15 @@ it sent to the model. Check the interpretation against the original results.
 
 ## Install
 
+### Claude Code
+
+```sh
+claude plugin marketplace add Vortiago/Verktoykasse
+claude plugin install summary-sidecar@verktoykasse
+```
+
+### OpenCode
+
 Install the plugin on the machine that runs OpenCode 2.6.7 or later:
 
 ```sh
@@ -32,6 +45,13 @@ opencode plugin add 'github:Vortiago/Verktoykasse#main::path:summary-sidecar'
 The plugin runs independently of `tasklist-sidecar`.
 
 ## Settings
+
+### Claude Code
+
+Open `/config` and set **Model** to `haiku`, `sonnet` or `opus`. The default is
+`haiku`. The sidecar runs on your Claude Code login at low effort.
+
+### OpenCode
 
 The default model is `koishi/current` at `low` effort. If you use another
 provider, choose a model from `opencode models`. Set the options on the
@@ -57,6 +77,18 @@ model and effort.
 refresh, including time in the model queue. The default is 15 minutes.
 Use a whole number from 1 to 35,791. For example, `"options": { "timeoutMinutes": 30 }`
 allows 30 minutes and keeps the default model and effort.
+
+## Claude Code pane
+
+The two sidecars share one pane, beside the conversation in the fullscreen
+layout. It opens with the session in a terminal of 144 columns or more.
+Each plugin also works alone.
+
+- Click **Refresh** for a fresh check.
+- `/summary` opens the pane at any width.
+- The time limit is five minutes.
+- The summary is saved with the session. It survives a resume, and `/clear` removes it.
+- A run without a person, such as `claude -p`, has no sidecar.
 
 ## When it updates
 
@@ -109,6 +141,11 @@ OpenCode deletes the session or commits a revert. The next check uses the
 remaining conversation.
 
 ## Development
+
+- `jobs/summary/` holds the prompt and the checks. It knows nothing about the tool.
+- `jobs/summary/vendor/` holds [marked](https://github.com/markedjs/marked) 18.4.4,
+  because a Claude Code plugin cannot import a package.
+- `adapters/opencode/` and `adapters/claude-code/` connect it to each tool.
 
 Run `node tools/check.mjs` with Node 24. The gate checks the types and runs
 the tests without calling a model.
