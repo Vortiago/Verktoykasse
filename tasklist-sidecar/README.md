@@ -33,22 +33,21 @@ Set the model and its effort in `opencode.jsonc`:
 | `model` | `anthropic/claude-haiku-5-5` | any model from `opencode models`, as `provider/model` |
 | `effort` | `low` for the default model | the name of a variant of that model |
 
-If you set `model` without `effort`, the model uses its own default. If a look
-fails, the sidebar shows the reason, for example an effort the model does not
-have. The sidebar also shows the model and the effort in use.
+If you set `model` without `effort`, the model uses its own default.
+The sidebar shows the model and effort in use.
 
 ## What it does
 
-The sidecar looks at the session:
+The sidecar looks when OpenCode delivers a user message and when a turn ends.
+Tool steps, automatic reminders and notices wait for the next look.
+Before compaction, the sidecar keeps unread results in memory for that look.
+Compaction alone does not call the sidecar model.
 
-- after each user prompt
-- after the first step with a tool in a turn, and every third one after that
-- after a step that ends a minute or more after the last look
-- when the turn ends
-
-Each look sends the new messages and the current list to the model. The model
-returns changes: `add`, `start`, `block`, `wait`, `complete` or `drop`.
-The sidecar retries a failed look after 2 seconds and again after 10 seconds.
+Each look sends one standalone prompt. Fixed instructions and earlier messages
+come first so the model server can reuse the unchanged part.
+The omitted message count, new messages, previous wait and task list follow.
+The list includes all open tasks and up to 100 recent completions.
+The model returns changes: `add`, `start`, `block`, `wait`, `complete` or `drop`.
 The model reviews every open task, so it can close one that an earlier look missed.
 
 - **Every change needs a quote from the conversation.** The sidecar rejects
@@ -57,9 +56,12 @@ The model reviews every open task, so it can close one that an earlier look miss
   as a file or a web page, counts as proof of a result and nothing else.
 - **One look runs at a time in each session.** Triggers that arrive meanwhile
   become one more look, so a slow model looks less often.
-- **A failed look loses nothing.** Its messages are part of the next look. A long
-  backlog goes to the model in batches, oldest first.
-- **A finished list clears** when the user asks for new work.
+- **A failed look leaves its messages unread.** The running sidecar keeps them
+  in memory across compaction until it saves a successful update.
+  It sends each message once per attempt, in batches if needed, oldest first.
+- **Completed tasks stay in the session** across new requests and compactions.
+  The sidecar can reopen a task that needs more work. It can drop only open tasks.
+  If you ask to repeat finished work, it can add a new task with the same name.
 - **Subagents get no list.** Their work is part of the parent's task.
 
 ### Task statuses
@@ -83,9 +85,20 @@ The sidebar shows all open tasks first, followed by the five most recent
 completions, newest first. For saved tasks without a recorded completion
 order, it uses reverse creation order.
 
-Click the count of older completed tasks to show or hide them.
+The sixth completion adds a heading, **▸ 1 older completed task**.
+Click the heading to show or hide older tasks.
 You can also press `Ctrl+P` and choose **Toggle older completed tasks**.
 Neither action calls a model.
+
+### Slow or failed updates
+
+Each update has nine minutes, including retries. A slow request can keep its
+place in a busy local model's queue. If a call fails earlier, the sidecar
+retries after 2 seconds and again after 10 seconds. When time runs out,
+the next trigger starts a fresh update.
+
+If the update times out or all attempts fail, the sidebar keeps the saved
+tasks and shows the reason until the next successful update.
 
 ### Reminders
 
@@ -95,8 +108,8 @@ model decides whether the main model overlooked work it can do now. It sets
 tasks still pending or in progress after the changes. A blocked or waiting
 task does not prevent a reminder about independent work.
 
-Only the final look can request a reminder. If a step already read the last
-message, the model can review the open tasks again without changing the list.
+Only the final look can request a reminder. If a delayed delivery already
+included the last message, the model can review open tasks again without changing the list.
 The sidecar never saves permission to send a reminder in a later turn.
 
 The sidecar checks that OpenCode is still idle before it queues the reminder.
@@ -121,8 +134,9 @@ the remaining reminders available when the result arrives.
 
 ### After a compaction
 
-The first model call after a finished compaction gets the list once, as its last
-message.
+The first model call after a finished compaction gets all open tasks and the
+100 most recent completions once, as its last message.
+The saved list and sidebar keep all completions.
 
 ## Files
 
@@ -156,12 +170,14 @@ Run the gate with `node tools/check.mjs`.
 
 - `opencode run --standalone` stops its server when the turn ends, so the last
   look and the reminder do not run there.
+- Reloading the plugin clears the backlog in memory. The next update can still
+  read any unread messages that OpenCode keeps in context.
 - A quote does not prove that the task name matches it. The names come from a
   model that also reads tool output, so a hostile file can still influence them.
   Each name is one short line, and the reminder says that names are no
   instructions.
 - A local server that takes one request at a time makes the sidecar and the main
-  model wait for each other. A look stops after three minutes.
+  model wait for each other.
 
 ## Licence
 

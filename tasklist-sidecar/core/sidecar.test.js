@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { test } from "node:test";
 import * as core from "./sidecar.js";
 
@@ -165,7 +166,64 @@ test("triggers during a running look become one more look", async () => {
   assert.equal(calls, 2);
 });
 
-test("the first step of a turn is looked at, then every third", async () => {
+test("a notice cannot mask a user delivery queued during an update", async () => {
+  const { host, records } = fakeHost();
+  const generate = host.generate;
+  const sidecar = createSidecar({ job: echoJob(), host });
+  const request = message("2", "user", "Check the build");
+  const notice = message("3", "notice", "Build passed");
+  host.generate = async (prompt, signal) => {
+    host.generate = generate;
+    records.messages.push(request, notice);
+    void sidecar.promptDelivered(SESSION, request.id);
+    void sidecar.promptDelivered(SESSION, notice.id);
+    return generate(prompt, signal);
+  };
+  const first = message("1", "user", "Prepare the release");
+  records.messages = [first];
+  await sidecar.promptDelivered(SESSION, first.id);
+  assert.deepEqual(records.prompts.map(prompt => prompt.unread), [[first], [request, notice]]);
+});
+
+test("a notice during a failed delivery does not cancel the retry", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host, retryDelaysMs: [0] });
+  const generate = host.generate;
+  const request = message("1", "user", "Check the build");
+  const notice = message("2", "notice", "Build passed");
+  host.generate = async () => {
+    host.generate = generate;
+    records.messages.push(notice);
+    void sidecar.promptDelivered(SESSION, notice.id);
+    throw new Error("connection lost");
+  };
+  records.messages = [request];
+  await sidecar.promptDelivered(SESSION, request.id);
+  assert.deepEqual(records.logs.map(entry => Object.keys(entry)[0]), ["retry", "report"]);
+  assert.deepEqual(records.prompts.map(prompt => prompt.unread), [[request, notice]]);
+});
+
+test("a failed turn cannot retry on an automatic notice from a new turn", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host, retryDelaysMs: [0] });
+  const generate = host.generate;
+  const result = message("1", "assistant", "I ran the build");
+  const notice = message("2", "notice", "Build passed");
+  host.generate = async () => {
+    host.generate = generate;
+    sidecar.turnStarted(SESSION);
+    records.messages = [notice];
+    void sidecar.promptDelivered(SESSION, notice.id);
+    throw new Error("connection lost");
+  };
+  records.messages = [result];
+  await sidecar.turnEnded(SESSION);
+  assert.equal(records.prompts.length, 0);
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.prompts.map(prompt => prompt.unread), [[result, notice]]);
+});
+
+test("tool steps leave the messages for the end of the turn", async () => {
   const { host, records } = fakeHost();
   const sidecar = createSidecar({ job: echoJob(), host });
   sidecar.turnStarted(SESSION);
@@ -173,7 +231,10 @@ test("the first step of a turn is looked at, then every third", async () => {
     records.messages.push(message(String(step), "assistant", "work"));
     await sidecar.stepEnded(SESSION);
   }
-  assert.deepEqual(records.prompts.map((p) => p.unread.length), [1, 3, 3]);
+  assert.equal(records.prompts.length, 0);
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.prompts.map((p) => p.unread.length), [7]);
+  assert.equal(records.prompts[0].hasTurnEnded, true);
 });
 
 test("a failed call leaves its messages unread for the next look", async () => {
@@ -192,6 +253,50 @@ test("a failed call leaves its messages unread for the next look", async () => {
   assert.match(records.logs[0].problem, /model is down/);
   await sidecar.turnEnded(SESSION);
   assert.deepEqual(records.prompts[0].unread.map((/** @type {any} */ m) => m.id), ["1"]);
+});
+
+test("a failed request survives compaction and merges overlapping messages exactly once", async () => {
+  const { host, records } = fakeHost();
+  const generate = host.generate;
+  host.generate = async () => { throw new Error("model timed out"); };
+  const sidecar = createSidecar({ job: echoJob(), host });
+  const request = message("1", "user", "Fix the login");
+  const result = message("2", "tool", "Tests passed");
+  records.messages = [request, result];
+  await sidecar.promptDelivered(SESSION, request.id);
+  assert.equal(records.states.size, 0);
+  host.generate = generate;
+  const answer = message("3", "assistant", "Fixed");
+  records.messages = [{ ...result, text: "Shortened output" }, answer];
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.prompts[0].unread, [request, result, answer]);
+  assert.deepEqual(records.states.get(SESSION).seen, ["1", "2", "3"]);
+  const next = message("4", "user", "Update the guide");
+  records.messages.push(next);
+  await sidecar.promptDelivered(SESSION);
+  assert.deepEqual(records.prompts[1].unread, [next]);
+});
+
+test("a failed backlog drains oldest first even if the transcript disappears before retry", async () => {
+  const { host, records } = fakeHost();
+  const generate = host.generate;
+  host.generate = async () => "invalid reply";
+  const sidecar = createSidecar({ job: echoJob(), host });
+  const backlog = ["1", "2", "3"].map((id) => message(id, "tool", "x".repeat(450)));
+  records.messages = backlog;
+  await sidecar.turnEnded(SESSION);
+  assert.equal(records.states.size, 0);
+  host.generate = generate;
+  sidecar.turnStarted(SESSION);
+  const request = message("4", "user", "Continue");
+  records.messages = [request];
+  await sidecar.promptDelivered(SESSION, request.id);
+  assert.deepEqual(records.prompts.map(prompt => prompt.unread), [backlog.slice(0, 2), [backlog[2], request]]);
+  assert.deepEqual(records.states.get(SESSION).seen, ["1", "2", "3", "4"]);
+  records.messages = [...backlog, request];
+  await sidecar.turnStopped(SESSION);
+  assert.equal(records.prompts.length, 2);
+  assert.deepEqual(records.reminders, []);
 });
 
 test("a reply without JSON is a problem, never a reminder", async () => {
@@ -276,7 +381,7 @@ test("a slow read leaves the next turn's messages for its own final decision", a
     return records.messages;
   };
   const sidecar = createSidecar({ job: echoJob(), host });
-  const first = sidecar.stepEnded(SESSION);
+  const first = sidecar.promptDelivered(SESSION);
   await reading.promise;
   sidecar.turnStarted(SESSION);
   records.messages = [message("1", "assistant", "I left the README unchanged.")];
@@ -287,30 +392,30 @@ test("a slow read leaves the next turn's messages for its own final decision", a
   assert.equal(records.reminders.length, 1);
 });
 
-/** Ends a turn whose last step already started the look that reads the final message. */
-async function endTurnDuringStepLook() {
+/** A delayed prompt delivery can include the final message of a short turn. */
+async function endTurnDuringDelivery() {
   const { host, records } = fakeHost();
   const sidecar = createSidecar({ job: echoJob(), host });
   sidecar.turnStarted(SESSION);
   records.messages = [message("1", "assistant", "stopped")];
-  void sidecar.stepEnded(SESSION);
+  void sidecar.promptDelivered(SESSION);
   await sidecar.turnEnded(SESSION);
   return { sidecar, records };
 }
 
-test("only a fresh final decision can nudge when the last step read everything", async () => {
-  const { records } = await endTurnDuringStepLook();
+test("only a fresh final decision can nudge when delivery already read everything", async () => {
+  const { records } = await endTurnDuringDelivery();
   assert.deepEqual(records.prompts.map((p) => p.hasTurnEnded), [false, true]);
   assert.deepEqual(records.prompts[1].unread, []);
   assert.equal(records.prompts[1].earlier[0].text, "stopped");
   assert.equal(records.reminders.length, 1);
 });
 
-test("a final no overrides a positive step decision without new messages", async () => {
+test("a final no overrides a positive delivery decision without new messages", async () => {
   const { host, records } = fakeHost({ generate: async (prompt) => JSON.stringify({ isDone: JSON.parse(prompt).hasTurnEnded }) });
   const sidecar = createSidecar({ job: echoJob(), host });
   records.messages = [message("1", "assistant", "Waiting for the background command.")];
-  await sidecar.stepEnded(SESSION);
+  await sidecar.promptDelivered(SESSION);
   await sidecar.turnEnded(SESSION);
   assert.deepEqual(records.reminders, []);
 });
@@ -323,7 +428,7 @@ test("a turn without open work needs no second look at the same messages", async
   };
   const sidecar = createSidecar({ job: echoJob(), host });
   records.messages = [message("1", "assistant", "Finished.")];
-  await sidecar.stepEnded(SESSION);
+  await sidecar.promptDelivered(SESSION);
   await sidecar.turnEnded(SESSION);
   assert.equal(records.prompts.length, 1);
   assert.deepEqual(records.reminders, []);
@@ -333,19 +438,19 @@ test("a host that cannot accept a reminder needs no second look at the same mess
   const { host, records } = fakeHost({ canRemind: async () => false });
   const sidecar = createSidecar({ job: echoJob(), host });
   records.messages = [message("1", "assistant", "I have a plan.")];
-  await sidecar.stepEnded(SESSION);
+  await sidecar.promptDelivered(SESSION);
   await sidecar.turnEnded(SESSION);
   assert.equal(records.prompts.length, 1);
   assert.deepEqual(records.reminders, []);
 });
 
-test("the repeat limit skips a fresh decision when the step already read everything", async () => {
+test("the repeat limit skips a fresh decision when delivery already read everything", async () => {
   const { host, records } = fakeHost();
   const sidecar = createSidecar({ job: echoJob(), host });
   for (let turn = 1; turn <= 3; turn++) {
     sidecar.turnStarted(SESSION);
     records.messages.push(message(String(turn), "tool", "Read the file."));
-    if (turn === 3) await sidecar.stepEnded(SESSION);
+    if (turn === 3) await sidecar.promptDelivered(SESSION);
     await sidecar.turnEnded(SESSION);
   }
   assert.equal(records.reminders.length, 2);
@@ -356,7 +461,7 @@ test("a saved decision from another turn never prompts a reminder", async () => 
   const { host, records } = fakeHost();
   const sidecar = createSidecar({ job: echoJob(), host });
   records.messages = [message("1", "assistant", "Old result")];
-  await sidecar.stepEnded(SESSION);
+  await sidecar.promptDelivered(SESSION);
   sidecar.turnStarted(SESSION);
   await sidecar.turnEnded(SESSION);
   assert.deepEqual(records.reminders, []);
@@ -397,7 +502,7 @@ for (const action of /** @type {const} */ (["promptDelivered", "turnStopped", "s
 }
 
 test("a later trigger does not remind again about the same turn", async () => {
-  const { sidecar, records } = await endTurnDuringStepLook();
+  const { sidecar, records } = await endTurnDuringDelivery();
   await sidecar.promptDelivered(SESSION);
   assert.equal(records.reminders.length, 1);
 });
@@ -412,7 +517,7 @@ test("a retry that also serves a queued turn end gets one final decision", async
     throw new Error("connection lost");
   };
   records.messages = [message("1", "assistant", "Stopped.")];
-  await sidecar.stepEnded(SESSION);
+  await sidecar.promptDelivered(SESSION);
   assert.equal(records.reminders.length, 1);
   assert.equal(records.prompts.length, 1);
   assert.equal(records.prompts[0].hasTurnEnded, true);
@@ -427,7 +532,7 @@ test("a turn end that arrives before the last retry gets its own retries", async
     if (records.logs.length === 2) void sidecar.turnEnded(id);
   };
   records.messages = [message("1", "assistant", "Stopped.")];
-  await sidecar.stepEnded(SESSION);
+  await sidecar.promptDelivered(SESSION);
   assert.equal(records.reminders.length, 1);
   assert.deepEqual(records.logs.map((entry) => Object.keys(entry)[0]), ["retry", "retry", "retry", "report", "reminder"]);
 });
@@ -506,6 +611,28 @@ test("an answer that did work can get another reminder", async () => {
   assert.equal(records.reminders.length, 2);
 });
 
+test("a reminder in a failed batch cannot silence a new user request", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  const generate = host.generate;
+  host.generate = async () => "invalid reply";
+  records.messages = [message("1", "reminder", "Still open"), message("2", "assistant", "Waiting")];
+  await sidecar.turnEnded(SESSION);
+  host.generate = generate;
+  sidecar.turnStarted(SESSION);
+  records.messages = [message("3", "user", "Check the build"), message("4", "assistant", "I will check")];
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.reminders, ["still open"]);
+});
+
+test("a tool from before a reminder cannot count as work done in response", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: echoJob(), host });
+  records.messages = [message("1", "tool", "Build passed"), message("2", "reminder", "Still open"), message("3", "assistant", "Waiting")];
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.reminders, []);
+});
+
 test("a stopped sidecar drops the look it is in, and starts no other", async () => {
   const controller = new AbortController();
   const { host, records } = fakeHost({
@@ -563,6 +690,70 @@ test("a stopped sidecar does not wait for the next try", async () => {
   await look;
 });
 
+test("a transport retry has only the time left from the first attempt", async (t) => {
+  const deadline = new AbortController();
+  const timer = t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  const { host, records } = flakyHost(1);
+  const timeout = { ms: 540_000, problem: "Update timed out after 9 minutes." };
+  const sidecar = createSidecar({ job: echoJob(), host, timeout, retryDelaysMs: [0, 0] });
+  records.messages = [message("1", "user", "one")];
+  const retry = Promise.withResolvers();
+  const generate = t.mock.method(host, "generate");
+  generate.mock.mockImplementationOnce(async (_prompt, signal) => {
+    retry.resolve(undefined);
+    await once(signal, "abort");
+    throw new Error("interrupted");
+  }, 1);
+  const look = sidecar.promptDelivered(SESSION);
+  await retry.promise;
+  assert.equal(generate.mock.callCount(), 2);
+  deadline.abort();
+  await look;
+  assert.equal(timer.mock.callCount(), 1);
+  assert.equal(records.logs[1].problem, timeout.problem);
+  assert.equal(records.states.size, 0);
+});
+
+test("a turn ending during a timed out delivery still reads the missing request and the result once", async (t) => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal, { times: 1 });
+  const { host, records } = fakeHost();
+  const timeout = { ms: 540_000, problem: "Update timed out after 9 minutes." };
+  const sidecar = createSidecar({ job: echoJob(), host, timeout });
+  const request = message("1", "user", "Check the build");
+  const result = message("2", "assistant", "Build passed");
+  const generate = host.generate;
+  host.generate = async () => {
+    host.generate = generate;
+    records.messages = [result];
+    void sidecar.turnEnded(SESSION);
+    void sidecar.promptDelivered(SESSION, "notice");
+    deadline.abort();
+    throw new Error("interrupted");
+  };
+  records.messages = [request];
+  await sidecar.promptDelivered(SESSION, request.id);
+  assert.equal(records.logs[0].problem, timeout.problem);
+  assert.deepEqual(records.prompts.map(prompt => prompt.unread), [[request, result]]);
+  assert.deepEqual(records.states.get(SESSION).seen, ["1", "2"]);
+});
+
+test("forgetting a session ends its retry delay immediately", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { host, records } = flakyHost(1);
+  const sidecar = createSidecar({ job: echoJob(), host, retryDelaysMs: [10_000] });
+  records.messages = [message("1", "user", "one")];
+  let finished = false;
+  const look = sidecar.promptDelivered(SESSION).then(() => { finished = true; });
+  await new Promise(setImmediate);
+  sidecar.forget(SESSION);
+  await new Promise(setImmediate);
+  assert.equal(finished, true);
+  await look;
+  assert.equal(records.logs.length, 1);
+  assert.equal(records.states.size, 0);
+});
+
 test("a reminder that could not be sent is tried again", async () => {
   const { host, records } = fakeHost();
   const send = host.remind;
@@ -578,7 +769,7 @@ test("a reminder that could not be sent is tried again", async () => {
   assert.equal(records.reminders.length, 1);
 });
 
-test("a long step gets a look, also when it is not the third one", async (t) => {
+test("even a long step waits for a new request or the end of the turn", async (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
   const { host, records } = fakeHost();
   const sidecar = createSidecar({ job: echoJob(), host });
@@ -588,10 +779,14 @@ test("a long step gets a look, also when it is not the third one", async (t) => 
     await sidecar.stepEnded(SESSION);
     return records.logs.length;
   };
-  assert.equal(await endStep("1"), 1);
-  assert.equal(await endStep("2"), 1);
+  assert.equal(await endStep("1"), 0);
+  assert.equal(await endStep("2"), 0);
   t.mock.timers.tick(60_000);
-  assert.equal(await endStep("3"), 2);
+  assert.equal(await endStep("3"), 0);
+  records.messages.push(message("4", "user", "Check the tests"));
+  await sidecar.promptDelivered(SESSION);
+  assert.equal(records.prompts.length, 1);
+  assert.equal(records.prompts[0].unread.length, 4);
 });
 
 test("a sidecar that stops while it asks whether it may remind sends no reminder", async () => {

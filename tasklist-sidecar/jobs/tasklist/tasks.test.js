@@ -44,6 +44,33 @@ test("the same subject is not added twice", () => {
   assert.match(apply([add({ subject: "fix the  login bug" })], list).rejected[0].reason, /already/);
 });
 
+test("a fresh request can repeat finished work without reopening the earlier result", () => {
+  const { list } = apply([add({ status: "completed" })]);
+  const again = message("user", "Fix the login bug on the release branch");
+  const repeated = add({ evidence: again.text });
+  const next = applyChanges(list, [repeated, repeated], { earlier: [REQUEST], unread: [again] });
+  assert.deepEqual(next.list.tasks.map(task => [task.id, task.status]), [["1", "completed"], ["2", "pending"]]);
+  assert.match(next.rejected[0].reason, /already/);
+});
+
+test("an old quote cannot duplicate a completed task, nor can two additions in one reply", () => {
+  const done = add({ status: "completed" });
+  const { list, rejected } = apply([done, done]);
+  assert.equal(list.tasks.length, 1);
+  assert.match(rejected[0].reason, /already/);
+  const stale = applyChanges(list, [done], { earlier: [REQUEST], unread: [message("user", "Any news?")] });
+  assert.match(stale.rejected[0].reason, /already/);
+  assert.deepEqual(stale.list, list);
+});
+
+test("an assistant recap cannot add a second copy of a completed task", () => {
+  const { list } = apply([add({ status: "completed" })]);
+  const recap = message("assistant", "The login fix passed.");
+  const next = apply([add({ status: "completed", evidence: recap.text })], list, [recap]);
+  assert.deepEqual(next.list, list);
+  assert.match(next.rejected[0].reason, /already/);
+});
+
 test("start, complete and drop change the task they name", () => {
   let { list } = apply([add(), add({ subject: "Update the README", evidence: "update the README" })]);
   const evidence = "fix the login bug";
@@ -181,10 +208,30 @@ test("malformed changes are rejected one by one, and the rest still apply", () =
   assert.equal(list.tasks.length, 1);
 });
 
-test("new work after a user prompt clears a finished list, and never reuses an id", () => {
+test("new work after a user prompt keeps completed tasks and never reuses an id", () => {
   const { list } = apply([add({ status: "completed" })]);
   const next = apply([add({ subject: "Update the README", evidence: "update the README" })], list).list;
-  assert.deepEqual(next.tasks.map((task) => task.id), ["2"]);
+  assert.deepEqual(next.tasks.map((task) => [task.id, task.status]), [["1", "completed"], ["2", "pending"]]);
+  assert.deepEqual(next.tasks[0], list.tasks[0]);
+});
+
+test("a saved request to clear the list cannot erase completions on the next addition", () => {
+  const { list } = apply([add({ status: "completed" })]);
+  const saved = { ...list, clearsOnAdd: true };
+  const next = apply([add({ subject: "Update the README", status: "completed" })], saved).list;
+  assert.deepEqual(next.tasks.map((task) => [task.id, task.completionOrder]), [["1", 1], ["2", 2]]);
+});
+
+test("a drop cannot erase a completed task, even in the reply that completes it", () => {
+  const target = { id: "#1", evidence: "fix the login bug" };
+  const done = { op: "complete", ...target };
+  const drop = { op: "drop", ...target };
+  const { list } = apply([add()]);
+  const result = apply([done, drop], list);
+  assert.deepEqual(result.applied, [done]);
+  assert.match(result.rejected[0].reason, /completed/);
+  assert.equal(result.list.tasks[0].status, "completed");
+  assert.deepEqual(apply([drop], result.list).list, result.list);
 });
 
 test("a finished list stays while the user has said nothing new", () => {
@@ -206,12 +253,12 @@ test("an id may be written the way the list shows it", () => {
   assert.deepEqual(rejected, []);
 });
 
-test("a finished list clears when the new task comes in a later look than the user prompt", () => {
+test("a finished list stays when the new task comes in a later look than the user prompt", () => {
   let { list } = apply([add({ status: "completed" })]);
   ({ list } = apply([], list));
   const messages = [message("assistant", "Next I update the README")];
   const plan = add({ subject: "Update the README", evidence: "update the README" });
-  assert.deepEqual(apply([plan], list, messages).list.tasks.map((task) => task.id), ["2"]);
+  assert.deepEqual(apply([plan], list, messages).list.tasks.map((task) => task.id), ["1", "2"]);
 });
 
 test("the message that holds the quote decides who wanted the task", () => {

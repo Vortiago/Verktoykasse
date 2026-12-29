@@ -1,4 +1,5 @@
 // The sidebar keeps open work above recent results. Older results remain available on demand.
+import { isOpen, newestCompletions } from "../../jobs/tasklist/tasks.js"
 import type { WireList, WireTask } from "./rpc.ts"
 
 const RECENT_COMPLETIONS = 5
@@ -10,10 +11,8 @@ export function taskListKey(list?: WireList, previous?: WireList, key?: string) 
 }
 
 export function sidebarTasks(tasks: readonly WireTask[]) {
-  const open = tasks.filter(task => task.status !== "completed")
-  // Saved tasks without a completion order fall back to the last ones added.
-  const completed = tasks.filter(task => task.status === "completed").reverse()
-  completed.sort((a, b) => (b.completionOrder ?? 0) - (a.completionOrder ?? 0))
+  const open = tasks.filter(isOpen)
+  const completed = newestCompletions(tasks)
   return {
     visible: [...open, ...completed.slice(0, RECENT_COMPLETIONS)],
     older: completed.slice(RECENT_COMPLETIONS),

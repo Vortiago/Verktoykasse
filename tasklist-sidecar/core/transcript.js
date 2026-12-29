@@ -21,16 +21,19 @@ export function splitUnread(messages, seen) {
 
 /**
  * The oldest messages that fit in `maxChars` together, and always at least one.
- * @param {readonly Message[]} messages
+ * @param {Iterable<Message>} messages
  * @param {number} maxChars
  */
 export function takeBatch(messages, maxChars) {
+  if (maxChars === Infinity) return [...messages];
+  const batch = [];
   let left = maxChars;
-  const end = messages.findIndex((message, index) => {
+  for (const message of messages) {
     left -= labelFor(message).length + message.text.length;
-    return left < 0 && index > 0;
-  });
-  return messages.slice(0, end === -1 ? messages.length : end);
+    if (left < 0 && batch.length) break;
+    batch.push(message);
+  }
+  return batch;
 }
 
 /** @param {Message} message */
@@ -44,7 +47,7 @@ const labelFor = (message) => `[${message.role}]\n`;
 export function formatTranscript(messages, maxChars) {
   const { omitted, text } = transcriptExcerpt(messages, maxChars);
   if (!omitted) return text;
-  return `(${omitted} older ${omitted === 1 ? "message" : "messages"} left out)\n\n${text}`;
+  return `${text}\n\n(${omitted} older ${omitted === 1 ? "message" : "messages"} left out)`;
 }
 
 /**
@@ -56,7 +59,8 @@ export function transcriptExcerpt(messages, maxChars) {
   /** @type {string[]} */
   const blocks = [];
   let left = maxChars;
-  for (const message of messages.toReversed()) {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
     const label = labelFor(message);
     const block = label + message.text;
     if (block.length > left && blocks.length > 0) break;

@@ -11,6 +11,8 @@ export const TURN_EVENTS = [
   "session.inbox.cancelled",
   "session.inbox.delivered",
   "session.shell.started",
+  "session.compaction.started",
+  "session.step.started",
   "session.step.ended",
   "session.execution.succeeded",
   "session.execution.interrupted",
@@ -24,6 +26,7 @@ type Idle = { observedAt: number, idleAt?: number }
 export async function followTurns(ctx: Context, signal: AbortSignal) {
   const idle = new Map<string, Idle>()
   const inbox = new Map<string, Set<string>>()
+  const execution = new Map<string, "model" | "compaction">()
   const pending = new Map<string, Promise<void>>()
   const starts = new Set<Promise<void>>()
 
@@ -70,8 +73,23 @@ export async function followTurns(ctx: Context, signal: AbortSignal) {
   /** Returns true when the event also changes the session tree. */
   function accept(sidecar: Sidecar, event: TurnEvent): boolean {
     const { sessionID } = event.data
-    if (event.type === "session.step.ended" && event.data.finish !== "tool-calls") return true
+    // A manual compaction has its own execution. A model step on either side still needs a final look.
+    if (event.type === "session.compaction.started") {
+      if (event.data.reason === "manual" && !execution.has(sessionID)) execution.set(sessionID, "compaction")
+      return false
+    }
+    if (event.type === "session.step.started" || event.type === "session.step.ended") {
+      execution.set(sessionID, "model")
+      if (event.type === "session.step.started") return false
+      if (event.data.finish !== "tool-calls") return true
+    }
     if (event.type !== "session.execution.succeeded") invalidate(sessionID, event.created)
+    if (event.type === "session.execution.started") execution.delete(sessionID)
+    if (event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted" || event.type === "session.execution.failed") {
+      const onlyCompaction = execution.get(sessionID) === "compaction"
+      execution.delete(sessionID)
+      if (onlyCompaction) return true
+    }
     if (event.type === "session.inbox.enqueued") {
       const queued = inbox.get(sessionID) ?? new Set<string>()
       inbox.set(sessionID, queued.add(event.data.inboxID))
@@ -96,7 +114,8 @@ export async function followTurns(ctx: Context, signal: AbortSignal) {
     return true
   }
 
-  async function dispatch(sidecar: Sidecar, { type, created, data: { sessionID } }: TurnEvent, observation?: Idle) {
+  async function dispatch(sidecar: Sidecar, { type, created, data }: TurnEvent, observation?: Idle) {
+    const { sessionID } = data
     if (signal.aborted || !pending.has(sessionID)) return
     let session
     try {
@@ -116,7 +135,7 @@ export async function followTurns(ctx: Context, signal: AbortSignal) {
       case "session.execution.started":
         return sidecar.turnStarted(sessionID)
       case "session.inbox.delivered":
-        return void sidecar.promptDelivered(sessionID)
+        return void sidecar.promptDelivered(sessionID, data.inboxID)
       case "session.step.ended":
         return void sidecar.stepEnded(sessionID)
       case "session.execution.succeeded": {
@@ -138,6 +157,7 @@ export async function followTurns(ctx: Context, signal: AbortSignal) {
   function forget(sessionID: string) {
     idle.delete(sessionID)
     inbox.delete(sessionID)
+    execution.delete(sessionID)
     pending.delete(sessionID)
   }
 

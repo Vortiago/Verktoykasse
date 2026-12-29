@@ -11,8 +11,7 @@ test("a transcript labels each message with its role", () => {
 
 test("a transcript over budget keeps the newest messages and says so", () => {
   const text = formatTranscript([said("1", "old ".repeat(20)), said("2", "newest")], 40);
-  assert.match(text, /^\(1 older message left out\)/);
-  assert.match(text, /newest$/);
+  assert.equal(text, "[assistant]\nnewest\n\n(1 older message left out)");
 });
 
 test("a single message over budget is shortened, not left out", () => {

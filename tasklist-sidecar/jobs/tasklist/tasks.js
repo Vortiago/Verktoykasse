@@ -6,8 +6,7 @@ import { shorten } from "../../core/transcript.js";
 /** @typedef {typeof STATUSES[number]} Status */
 /** `source` says who wanted the task: the user asked for it, or the main model planned it. */
 /** @typedef {{ id: string, subject: string, status: Status, source: "user" | "model", completionOrder?: number }} Task */
-/** `clearsOnAdd` is true once the user speaks while nothing is open: the next task starts a new list. */
-/** @typedef {{ tasks: Task[], nextID: number, clearsOnAdd: boolean }} TaskList */
+/** @typedef {{ tasks: Task[], nextID: number }} TaskList */
 /** @typedef {{ change: unknown, reason: string }} Rejection */
 
 const STATUS_BY_OP = /** @type {const} */ ({ start: "in_progress", block: "blocked", wait: "waiting", complete: "completed" });
@@ -22,10 +21,18 @@ const DECIDING_ROLES = ["user", "assistant"];
 const RESULT_ROLES = [...DECIDING_ROLES, "tool", "notice"];
 
 /** @returns {TaskList} */
-export const emptyList = () => ({ tasks: [], nextID: 1, clearsOnAdd: false });
+export const emptyList = () => ({ tasks: [], nextID: 1 });
 
-/** @param {Task} task */
+/** @param {Pick<Task, "status">} task */
 export const isOpen = (task) => task.status !== "completed";
+
+/** Saved tasks without a completion order fall back to the last ones added.
+ * @template {Pick<Task, "status" | "completionOrder">} T
+ * @param {readonly T[]} tasks */
+export function newestCompletions(tasks) {
+  const completed = tasks.filter((task) => !isOpen(task)).reverse();
+  return completed.sort((a, b) => (b.completionOrder ?? 0) - (a.completionOrder ?? 0));
+}
 
 /** @param {Task} task */
 export const isActionable = (task) => task.status === "pending" || task.status === "in_progress";
@@ -46,13 +53,15 @@ export function formatTasks(tasks) {
  * @param {{ unread: Message[], earlier: Message[] }} look
  */
 export function applyChanges(list, changes, { unread, earlier }) {
+  if (!changes.length) return { list, applied: [], rejected: [] };
   const messages = [...earlier, ...unread].map(({ role, text }) => ({ role, text: comparable(text) }));
   // A reply can change the same task twice. Only messages after a pause can justify a restart.
   const resumeFrom = new Map(list.tasks.filter((task) => isPaused(task.status)).map((task) => [task.id, earlier.length]));
-  const conversation = { messages, firstNew: earlier.length, resumeFrom };
-  const isNewRequest = unread.some((message) => message.role === "user") && !list.tasks.some(isOpen);
+  // A fresh request can repeat finished work. Two additions in one reply are still duplicates.
+  const priorCompletions = new Set(list.tasks.filter((task) => !isOpen(task)));
+  const conversation = { messages, firstNew: earlier.length, resumeFrom, priorCompletions };
 
-  let next = isNewRequest ? { ...list, clearsOnAdd: true } : list;
+  let next = list;
   /** @type {unknown[]} */
   const applied = [];
   /** @type {Rejection[]} */
@@ -69,16 +78,17 @@ export function applyChanges(list, changes, { unread, earlier }) {
 }
 
 /** @typedef {{ role: Role, text: string }[]} Messages The text is `comparable`. */
-/** @typedef {{ messages: Messages, firstNew: number, resumeFrom: Map<string, number> }} Conversation */
+/** @typedef {{ messages: Messages, firstNew: number, resumeFrom: Map<string, number>, priorCompletions: Set<Task> }} Conversation */
 
 /** @param {TaskList} list @param {Record<string, unknown>} change @param {Conversation} conversation @returns {TaskList} */
-function applyChange(list, change, { messages, firstNew, resumeFrom }) {
+function applyChange(list, change, { messages, firstNew, resumeFrom, priorCompletions }) {
   switch (change.op) {
     case "add": {
       const startsPaused = isPaused(change.status);
       const quote = findQuote(change.evidence, messages, DECIDING_ROLES, startsPaused ? firstNew : 0);
-      const userAsked = messages.some(({ role, text }) => role === "user" && text.includes(quote.text));
-      const next = addTask(list, change, userAsked ? "user" : "model");
+      const request = messages.findLastIndex(({ role, text }) => role === "user" && text.includes(quote.text));
+      const history = request >= firstNew ? priorCompletions : undefined;
+      const next = addTask(list, change, request >= 0 ? "user" : "model", history);
       if (startsPaused) resumeFrom.set(String(list.nextID), quote.index + 1);
       return next;
     }
@@ -94,23 +104,27 @@ function applyChange(list, change, { messages, firstNew, resumeFrom }) {
       if (pauses) resumeFrom.set(task.id, quote.index + 1);
       return setStatus(list, task, status);
     }
-    case "drop":
+    case "drop": {
       findQuote(change.evidence, messages, DECIDING_ROLES);
-      return { ...list, tasks: list.tasks.filter((task) => task !== findTask(list, change.id)) };
+      const target = findTask(list, change.id);
+      if (!isOpen(target)) throw new Error(`expected an open task to drop, got completed task #${target.id}`);
+      return { ...list, tasks: list.tasks.filter((task) => task !== target) };
+    }
     default:
       throw new Error(`expected op add, start, block, wait, complete or drop, got ${JSON.stringify(change.op)}`);
   }
 }
 
-/** @param {TaskList} list @param {Record<string, unknown>} change @param {Task["source"]} source @returns {TaskList} */
-function addTask(list, { subject, status = "pending" }, source) {
+/** @param {TaskList} list @param {Record<string, unknown>} change @param {Task["source"]} source
+ * @param {Set<Task> | undefined} priorCompletions @returns {TaskList} */
+function addTask({ tasks, nextID }, { subject, status = "pending" }, source, priorCompletions) {
   if (typeof subject !== "string" || !subject.trim()) throw new Error("expected a subject, got none");
   if (!isStatus(status)) throw new Error(`expected status ${STATUSES.join(", ")}, got ${JSON.stringify(status)}`);
-  const tasks = list.clearsOnAdd ? list.tasks.filter(isOpen) : list.tasks;
-  const known = tasks.find((task) => comparable(task.subject) === comparable(subject));
+  const name = comparable(subject);
+  const known = tasks.find((task) => !priorCompletions?.has(task) && comparable(task.subject) === name);
   if (known) throw new Error(`already on the list as #${known.id}`);
-  const task = withStatus(tasks, { id: String(list.nextID), subject: oneLine(subject), source }, status);
-  return { tasks: [...tasks, task], nextID: list.nextID + 1, clearsOnAdd: false };
+  const task = withStatus(tasks, { id: String(nextID), subject: oneLine(subject), source }, status);
+  return { tasks: [...tasks, task], nextID: nextID + 1 };
 }
 
 /** Several tasks can finish in one reply. Their order leaves the list in the model's prompt unchanged.
