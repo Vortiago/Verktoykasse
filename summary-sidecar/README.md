@@ -5,6 +5,10 @@ work. Click it to open **Elevator pitch**. The pitch leads with the main
 finding, decision or goal in **bold**. It explains why the work matters,
 how it works and what changed. Confirmed outcomes replace earlier plans.
 
+The headline and pitch describe the work in a neutral voice. An investigation
+describes the symptom and what remains unknown. A proposal explains what
+would change. A request for status keeps the focus on the underlying work.
+
 The model aims for 80 to 120 words in two or three short paragraphs.
 The pitch can be shorter when little is known. The limit is 150 words.
 Short lists separate distinct findings, changes or comparisons.
@@ -72,8 +76,10 @@ output from successful shell commands. It excludes reasoning, system messages
 and tool inputs. The sidecar writes nothing to the conversation.
 
 One reply updates the headline, pitch and results together. The model can
-keep the existing wording. If the check fails, the last valid summary stays
-visible. Click **Refresh** to try again.
+keep an accurate pitch that follows the format and voice. Each check asks
+the model to rewrite first-person narration and progress reports, even
+when the facts stay the same. If the check fails, the last valid summary
+stays visible. Click **Refresh** to try again.
 
 The server saves the summary and the IDs of messages it has read in
 `~/.opencode/summary-sidecar/<sessionID>.json`. It removes that file when
