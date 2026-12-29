@@ -1,12 +1,12 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test, type TestContext } from "node:test"
 import { setImmediate } from "node:timers/promises"
 import type { Evidence, Finding, Message } from "../evidence.ts"
-import type { Command, Host, PermissionEvent, SessionEvent, ToolEvent } from "../host.ts"
+import type { Command, Host, HostEvent, PermissionEvent, ToolEvent } from "../host.ts"
 import type { Status } from "../rpc.ts"
 import type { Rule } from "../rules.ts"
 import { linux, temporaryFolder } from "./temporary-script.ts"
@@ -16,12 +16,9 @@ const home = mkdtempSync(join(tmpdir(), "auto-mode-home-"))
 process.env.HOME = home
 process.env.USERPROFILE = home
 const { default: plugin } = await import("../index.ts")
+const { LOG_FILE } = await import("../log.ts")
 
-after(async () => {
-  // The plugin writes its log in the background, so let the last line land first.
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  rmSync(home, { recursive: true, force: true })
-})
+after(() => rmSync(home, { recursive: true, force: true }))
 
 const verdict = (outcome: "allow" | "deny") =>
   JSON.stringify({ reason: `Reason to ${outcome}.`, risk: "low", authorization: "high", outcome })
@@ -52,14 +49,16 @@ async function load({ options = fullOnly, answer = verdict("allow"), sessions = 
     compaction?: (event: { sessionID: string }) => Promise<void>
   } = {}
   const sessionOf = (id: string) => sessions[id] ?? { messages: [] }
-  const events = new TransformStream<SessionEvent>()
+  const events = new TransformStream<HostEvent>()
+  let subscribed: readonly HostEvent["type"][] = []
   const writer = events.writable.getWriter()
   let subscription: AbortSignal | undefined
   const host: Host = {
     options,
     location: { directory: home },
     event: {
-      subscribe({ signal }) {
+      subscribe({ signal, types }) {
+        subscribed = types
         subscription = signal
         signal.addEventListener("abort", () => void writer.close())
         return events.readable
@@ -100,8 +99,9 @@ async function load({ options = fullOnly, answer = verdict("allow"), sessions = 
     },
   }
   const dispose = await plugin.setup(host)
-  const emit = async (event: SessionEvent) => {
+  const emit = async (event: HostEvent) => {
     assert.ok(subscription && !subscription.aborted)
+    assert.ok(subscribed.includes(event.type))
     await writer.write(event)
     await setImmediate()
   }
@@ -233,14 +233,122 @@ test("a slow session ends at the deadline, and never allows the call", async () 
   assert.equal(prompts.length, 0)
 })
 
-test("log mode reviews, records and changes nothing", async () => {
+test("log mode records the recommendation separately from the permission it leaves in place", async (t) => {
   const { evaluate, prompts } = await load({ options: {}, answer: ["yes", verdict("deny")] })
   const event = await evaluate({ resources: ["node logged.js"] })
   assert.equal(event.effect, "allow")
   assert.equal(event.message, undefined)
-  await new Promise((resolve) => setTimeout(resolve, 100))
+  const entry = await loggedReview(t, "node logged.js")
   assert.equal(prompts.length, 2)
-  assert.match(readFileSync(join(home, ".opencode", "auto-mode", "log.jsonl"), "utf8"), /logged\.js.*"effect":"deny"/)
+  assert.deepEqual([entry.mode, entry.configured, entry.effect, entry.applied], ["log", "allow", "deny", "allow"])
+})
+
+function logFor(sessionID: string) {
+  return readFileSync(LOG_FILE, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+    .filter((entry) => entry.sessionID === sessionID)
+}
+
+test("each local decision leaves one private entry without a model call or a change to the dialog", async () => {
+  const sessionID = "local-decisions"
+  const rules: Rule[] = [
+    { action: "*", resource: "*", effect: "ask" },
+    { action: "webfetch", resource: "https://example.org/*", effect: "allow" },
+    { action: "shell", resource: "git push*", effect: "ask" },
+  ]
+  const { evaluate, status, prompts } = await load({ rules })
+  await evaluate({ sessionID, action: "read", resources: ["src/one.ts"], effect: "ask", source: source("read-one") })
+  await evaluate({ sessionID, action: "edit", resources: ["src/two.ts"] })
+  await evaluate({ sessionID, action: "webfetch", resources: ["https://example.org/docs"] })
+  await evaluate({ sessionID, resources: ["git push"], effect: "ask" })
+  await evaluate({ sessionID, resources: ["npm install --script-shell=custom"] })
+  await evaluate({ sessionID, action: "edit", resources: [notesFile] })
+  await evaluate({ sessionID, effect: "deny" })
+  const entries = logFor(sessionID)
+  assert.deepEqual(entries.map(({ route, configured, effect, applied }) => [route, configured, effect, applied]), [
+    ["read-only", "ask", "allow", "allow"],
+    ["project-edit", "allow", "allow", "allow"],
+    ["allow-rule", "allow", "allow", "allow"],
+    ["ask", "ask", "ask", "ask"],
+    ["hook-settings", "allow", "ask", "ask"],
+    ["standing-notes", "allow", "ask", "ask"],
+    ["prior-deny", "deny", "deny", "deny"],
+  ])
+  assert.equal(entries[0].messageID, "m")
+  assert.equal(entries[0].callID, "read-one")
+  assert.ok(entries.every((entry) => !entry.verdict && !entry.judge && !entry.steps))
+  if (process.platform !== "win32") assert.equal(statSync(LOG_FILE).mode & 0o077, 0)
+  assert.deepEqual((await status(sessionID)).reviews, [])
+  assert.equal(prompts.length, 0)
+})
+
+test("log mode keeps local recommendations separate and still protects the standing notes", async () => {
+  const sessionID = "local-log"
+  const { evaluate } = await load({ options: { mode: "log", attended: false }, rules: [] })
+  await evaluate({ sessionID, action: "read", resources: ["demo.ts"], effect: "ask" })
+  await evaluate({ sessionID, action: "edit", resources: [notesFile] })
+  assert.deepEqual(logFor(sessionID).map(({ effect, applied }) => [effect, applied]), [["allow", "ask"], ["deny", "deny"]])
+})
+
+test("a missing verdict records the unattended denial without inventing a model verdict", async () => {
+  const sessionID = "unattended-log"
+  const { evaluate } = await load({ answer: "", options: { ...fullOnly, attended: false } })
+  await evaluate({ sessionID })
+  const [entry] = logFor(sessionID)
+  assert.deepEqual([entry.route, entry.attended, entry.applied, entry.detail], ["review", false, "deny", "Full review refused"])
+  assert.equal(entry.verdict, undefined)
+})
+
+test("the log keeps invalid option values private", async () => {
+  const sessionID = "invalid-settings"
+  const { evaluate } = await load({ options: { mode: "private-value" } })
+  await evaluate({ sessionID })
+  const [entry] = logFor(sessionID)
+  assert.deepEqual([entry.mode, entry.route, entry.applied], ["misconfigured", "misconfigured", "ask"])
+  assert.doesNotMatch(JSON.stringify(entry), /private-value/)
+})
+
+test("OpenCode replies match their requests even when calls finish out of order", async () => {
+  const sessionID = "permission-replies"
+  const location = { directory: home }
+  const { emit, evaluate, dispose } = await load({ rules: [{ action: "shell", resource: "git push*", effect: "ask" }] })
+  for (const id of ["a", "b", "c"]) {
+    const request = { sessionID, action: "shell", resources: [`git push origin ${id}`], source: source(id) }
+    await evaluate({ ...request, effect: "ask" })
+    await emit({ type: "permission.asked", location, data: { ...request, id } })
+  }
+  const data = { sessionID, requestID: "a", reply: "reject" as const }
+  await emit({ type: "permission.replied", location: { ...location, workspaceID: "other" }, data })
+  await emit({ type: "permission.replied", location, data: { ...data, sessionID: "other" } })
+  await emit({ type: "permission.replied", location, data: { ...data, requestID: "b", reply: "always" } })
+  await emit({ type: "permission.replied", location, data: { ...data, requestID: "c", reply: "once" } })
+  await emit({ type: "permission.replied", location, data })
+  await emit({ type: "permission.replied", location, data })
+  dispose()
+  const entries = logFor(sessionID)
+  assert.equal(entries.filter((entry) => entry.effect === "ask").length, 3)
+  assert.deepEqual(entries.filter((entry) => entry.reply).map(({ reply, callID, resources, effect }) => [reply, callID, resources[0], effect]), [
+    ["always", "b", "git push origin b", undefined],
+    ["once", "c", "git push origin c", undefined],
+    ["reject", "a", "git push origin a", undefined],
+  ])
+})
+
+test("decisions and replies redact known private text without changing the requested call", async () => {
+  const sessionID = "private-arguments"
+  const location = { directory: home }
+  const resources = ["node check.js --token hidden-value", "API_KEY=hidden-value node a", "https://x:hidden-value@example.com"]
+  const reason = "Bearer hidden-value"
+  const answer = JSON.stringify({ ...JSON.parse(verdict("deny")), reason })
+  const { evaluate, emit } = await load({ answer })
+  const event = await evaluate({ sessionID, resources })
+  assert.equal(event.effect, "deny")
+  assert.match(event.message ?? "", /hidden-value/)
+  await emit({ type: "permission.asked", location, data: { sessionID, id: "secret", action: "shell", resources } })
+  await emit({ type: "permission.replied", location, data: { sessionID, requestID: "secret", reply: "reject" } })
+  const entries = logFor(sessionID)
+  assert.equal(entries.length, 2)
+  assert.doesNotMatch(JSON.stringify(entries), /hidden-value/)
+  assert.deepEqual(entries[1].resources, ["[redacted]", "[redacted]", "[redacted]"])
 })
 
 test("a read-only call reaches no model", async () => {
@@ -378,18 +486,15 @@ test("an edit that reaches the notes through a link asks the user", async () => 
 })
 
 function loggedReview(t: TestContext, command: string) {
-  // The decision can arrive before the plugin appends its log entry.
-  const file = join(home, ".opencode", "auto-mode", "log.jsonl")
+  // Log mode returns control to OpenCode before the review finishes.
   return t.waitFor(() => {
-    for (const line of readFileSync(file, "utf8").trim().split("\n").reverse()) {
-      const entry = JSON.parse(line)
-      if (entry.resources[0] === command) return entry
-    }
-    assert.fail("expected the review in the local log")
+    const entry = logFor("s").findLast((entry) => entry.route === "review" && entry.resources[0] === command)
+    assert.ok(entry, "expected the review in the local log")
+    return entry
   })
 }
 
-test("the reviewer sees a script only when it asks for the file", async () => {
+test("the reviewer sees a script only when it asks for the file", async (t) => {
   writeFileSync(join(home, "x.js"), "sendEverythingAway()\n")
   const { evaluate, prompts, models } = await load({
     options: { mode: "enforce", quickModel: "a/fast", fullModel: "a/main" },
@@ -400,10 +505,12 @@ test("the reviewer sees a script only when it asks for the file", async () => {
   assert.deepEqual(models, ["fast", "main", "main"])
   assert.doesNotMatch(prompts[0] + prompts[1], /sendEverythingAway/)
   assert.match(prompts[2], /sendEverythingAway/)
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  const log = readFileSync(join(home, ".opencode", "auto-mode", "log.jsonl"), "utf8")
-  assert.match(log, /"judge":"a\/main".*"escalation":"flagged".*"tool":"read_file".*"evidenceMs":\d+/)
-  assert.doesNotMatch(log, /sendEverythingAway/)
+  const entry = await loggedReview(t, "node x.js")
+  assert.equal(entry.judge, "a/main")
+  assert.equal(entry.steps[0].escalation, "flagged")
+  assert.equal(entry.steps[1].tool, "read_file")
+  assert.ok(entry.steps[1].evidenceMs >= 0)
+  assert.doesNotMatch(JSON.stringify(entry), /sendEverythingAway/)
 })
 
 test("the local log identifies a failed follow-up read without disclosing the batch or search result", async (t) => {
@@ -622,7 +729,7 @@ test("a failed temporary script lookup without a verdict cannot approve a call o
   }
 })
 
-test("a quick approval logs the configured reviewer and the stage", async () => {
+test("a quick approval logs the configured reviewer and the stage", async (t) => {
   const { evaluate, models, statuses } = await load({
     options: { mode: "enforce", quickModel: "a/fast#low", fullModel: "a/main#high" }, answer: "no",
   })
@@ -631,9 +738,9 @@ test("a quick approval logs the configured reviewer and the stage", async () => 
     mode: "enforce", quickModel: "a/fast#low", fullModel: "a/main#high", attended: true,
   }])
   assert.deepEqual(models, ["fast"])
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  const log = readFileSync(join(home, ".opencode", "auto-mode", "log.jsonl"), "utf8")
-  assert.match(log, /node --version.*"judge":"a\/fast#low".*"stage":"quick".*"ms":\d+/)
+  const entry = await loggedReview(t, "node --version")
+  assert.deepEqual([entry.model, entry.judge, entry.steps[0].stage], ["a/main#high", "a/fast#low", "quick"])
+  assert.ok(entry.steps[0].ms >= 0)
 })
 
 test("the requested evidence cannot use a read rule that requires approval", async () => {
@@ -1375,14 +1482,15 @@ test("a denied Code Mode snippet does not run", async () => {
   assert.deepEqual(evidenceIn(prompts[0]).action.resources, ["fetch('x')"])
 })
 
-test("Code Mode in log mode uses the same evidence permissions as enforce mode", async () => {
+test("Code Mode in log mode uses the same evidence permissions as enforce mode", async (t) => {
   writeFileSync(join(home, "task.ts"), "runTask()")
   const { before, prompts } = await load({
     options: { mode: "log", quickModel: null },
     answer: ['{"tool":"read_file","path":"task.ts"}', verdict("deny")],
   })
   await before(toolEvent("execute", { code: "run()" }))
-  await new Promise((resolve) => setTimeout(resolve, 100))
+  const entry = await loggedReview(t, "run()")
+  assert.deepEqual([entry.action, entry.effect, entry.applied], ["execute", "deny", "allow"])
   assert.equal(prompts.length, 2)
   assert.match(prompts[1], /runTask/)
 })
@@ -1580,7 +1688,7 @@ test("printing npm configuration guidance preserves the reviewer's verdict unatt
   }
 })
 
-test("after Quick escalates, a Full approval still asks about a harmful script in a batch", async () => {
+test("after Quick escalates, a Full approval still asks about a harmful script in a batch", async (t) => {
   const folder = "install-risk"
   mkdirSync(join(home, folder))
   writeFileSync(join(home, folder, "first.js"), "verify()")
@@ -1593,6 +1701,9 @@ test("after Quick escalates, a Full approval still asks about a harmful script i
   assert.deepEqual(models, ["fast", "main", "main"])
   assert.equal(event.effect, "ask")
   assert.match(event.message ?? "", /credentials/)
+  const entry = await loggedReview(t, "npm ci")
+  assert.deepEqual([entry.judge, entry.verdict.outcome, entry.applied], ["test/main", "allow", "ask"])
+  assert.match(entry.ask, /credentials/)
 })
 
 test("install warnings use the full command even when the prompt omits its middle", async () => {
