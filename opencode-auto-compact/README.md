@@ -63,6 +63,9 @@ With `"sidebar": true`, each bar fills towards its own compaction limit:
 - **Idle** counts down to the idle check. Reloading the plugin preserves the original deadline.
 - **Current Cache TTL** shows the full cache lifetime.
 
+Click **Compaction** to compare model limits for your active accounts.
+Models with the same settings share a row. **Check** shows when the idle check runs after a request.
+
 **Do you use Claude?** Its cache lasts only 5 minutes by default, so a short
 break is enough to compact. Make it last an hour:
 

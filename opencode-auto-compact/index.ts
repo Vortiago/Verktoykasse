@@ -8,8 +8,8 @@ import type { Context } from "@opencode/plugin/promise/plugin"
 import { createCompactor, type Host } from "./core/compactor.js"
 import { createLog } from "./core/log.js"
 import { replacePrompt } from "./core/prompt.js"
-import { cacheLifetime, effectiveWindow, idleMinimum, turnEndLimit } from "./core/limits.js"
-import { readLog, readSidebar } from "./core/settings.js"
+import { cacheLifetime, effectiveWindow, idleMinimum, turnEndLimit, type Window } from "./core/limits.js"
+import { readLog, readSidebar, type Settings } from "./core/settings.js"
 import { createWindows } from "./windows.ts"
 import { Compaction } from "./rpc.ts"
 import { recoverTimers } from "./recovery.ts"
@@ -29,6 +29,17 @@ const EVENT_TYPES = [
 type Log = Host["log"]
 type Compactor = ReturnType<typeof createCompactor>
 type SessionEvent = ReturnType<typeof subscribe> extends AsyncIterable<infer Event> ? Event : never
+
+function limits(providerID: string, settings: Settings, input: Window, ttl?: string) {
+  const window = effectiveWindow(input)
+  const lifetime = cacheLifetime(providerID, ttl)
+  return {
+    ...(Number.isFinite(window) ? { window } : {}),
+    limit: Math.ceil(turnEndLimit(input, settings)),
+    ...(settings.idle ? { min: idleMinimum(input, settings.idle) } : {}),
+    ...(lifetime ? { lifetime } : {}),
+  }
+}
 
 export default Plugin.define({
   id: "auto-compact",
@@ -50,16 +61,28 @@ export default Plugin.define({
         if (!followed || !model) return {}
         const info = await host.readModel(model)
         if (!info) return {}
-        const settings = settingsFor(model)
-        const window = effectiveWindow(info.window)
-        const lifetime = cacheLifetime(model.providerID, info.ttl)
         return {
           ...compactor.status(sessionID, model),
-          ...(Number.isFinite(window) ? { window } : {}),
-          limit: Math.ceil(turnEndLimit(info.window, settings)),
-          ...(settings.idle ? { min: idleMinimum(info.window, settings.idle) } : {}),
-          ...(lifetime ? { lifetime } : {}),
+          ...limits(model.providerID, settingsFor(model), info.window, info.ttl),
         }
+      },
+      models: async (input) => {
+        if (!changed) return []
+        const { sessionID } = input as { sessionID: string }
+        if (!(await host.readSession(sessionID)).followed) return []
+        const { data } = await ctx.model.list()
+        return data.filter(model => model.enabled !== false && (!model.type || model.type === "chat"))
+          .map(({ providerID, id, name, limit, settings }) => {
+            const options = settingsFor({ providerID, id })
+            const account = windows.accountFor(providerID)
+            return {
+              providerID, id,
+              ...(name ? { name } : {}),
+              ...(account ? { account } : {}),
+              waitForSubagents: options.waitForSubagents,
+              ...limits(providerID, options, limit, settings?.cache?.ttl),
+            }
+          })
       },
     })
     function notify(sessionID: string) {

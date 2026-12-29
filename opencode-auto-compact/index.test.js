@@ -147,9 +147,14 @@ test("switching accounts changes both limits, even for the same model and sessio
   const stop = await plugin.setup(ctx);
   t.after(() => stop?.());
   const status = () => register.mock.calls[0].arguments[1].status({ sessionID: "s" });
+  const list = () => register.mock.calls[0].arguments[1].models({ sessionID: "s" });
   assert.equal((await status()).window, 400_000);
   assert.equal((await status()).min, 120_000);
   assert.equal((await status()).limit, 300_000);
+  assert.deepEqual(await list(), [{
+    ...astra, account: "Subscription", window: 400_000, limit: 300_000, min: 120_000, lifetime: 1_800_000,
+    waitForSubagents: false,
+  }]);
   assert.equal((await ctx.model.list()).data[0].limit.context, 528_000);
   method = "key";
   changes.resolve();
@@ -158,6 +163,51 @@ test("switching accounts changes both limits, even for the same model and sessio
   assert.equal((await status()).window, 272_000);
   assert.equal((await status()).min, 81_600);
   assert.equal((await status()).limit, 220_000);
+  assert.deepEqual(await list(), [{
+    ...astra, account: "API key", window: 272_000, limit: 220_000, min: 81_600, lifetime: 1_800_000,
+    waitForSubagents: false,
+  }]);
+});
+
+test("the dialog reads only compaction settings for enabled chat models in one lookup", async (t) => {
+  const readModels = t.mock.fn(async () => ({ data: [
+    { ...model, name: "Opus", type: "chat", limit: { context: 528_000, input: 400_000 },
+      settings: { cache: { ttl: "1h" }, headers: { private: "not for display" } } },
+    { providerID: "local", id: "small", limit: { context: 0 } },
+    { ...model, id: "disabled", enabled: false, limit: { context: 1 } },
+    { ...model, id: "image", type: "image", limit: { context: 1 } },
+  ] }));
+  const compact = t.mock.fn();
+  const ctx = fakeContext({ async *subscribe() {}, compact, readModels });
+  ctx.options = {
+    sidebar: true, idle: { share: "30%", min: 40_000 },
+    models: { "anthropic/*": { threshold: "80%", max: 320_000 }, "local/*": { idle: false, waitForSubagents: true } },
+  };
+  const register = t.mock.method(ctx.rpc, "register");
+  const stop = await plugin.setup(ctx);
+  t.after(() => stop?.());
+  const { models } = register.mock.calls[0].arguments[1];
+  assert.equal(readModels.mock.callCount(), 0);
+  assert.deepEqual(await models({ sessionID: "s" }), [
+    { ...model, name: "Opus", window: 400_000, limit: 320_000, min: 120_000, lifetime: 3_600_000, waitForSubagents: false },
+    { providerID: "local", id: "small", limit: 300_000, waitForSubagents: true },
+  ]);
+  assert.equal(readModels.mock.callCount(), 1);
+  assert.equal(compact.mock.callCount(), 0);
+});
+
+test("a disabled sidebar or a session outside this location cannot list model settings", async (t) => {
+  for (const sidebar of [true, false]) {
+    const readModels = t.mock.fn();
+    const ctx = fakeContext({ async *subscribe() {}, compact: t.mock.fn(), readModels });
+    ctx.options = { sidebar };
+    if (sidebar) ctx.session.get = async () => ({ time: {}, location: { directory: "/other" }, model });
+    const register = t.mock.method(ctx.rpc, "register");
+    const stop = await plugin.setup(ctx);
+    t.after(() => stop?.());
+    assert.deepEqual(await register.mock.calls[0].arguments[1].models({ sessionID: "s" }), []);
+    assert.equal(readModels.mock.callCount(), 0);
+  }
 });
 
 test("recovery and the sidebar use the same idle share of the input window", async (t) => {
