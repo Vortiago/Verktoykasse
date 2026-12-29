@@ -64,6 +64,12 @@ Click **Refresh** in the dialog for a fresh check, even during a long turn.
 Opening the dialog reads the saved summary. Press **Esc** or click **Close**
 to return to the session.
 
+**Updated** shows when the summary last changed, in your local time.
+If a later check confirms the same summary, **Checked** shows how long ago.
+The age changes while the dialog is open. A failed check leaves both times
+unchanged. Older summaries show **Update time unknown** until the next
+successful check.
+
 Tool calls, timers, compaction, task reminders and opening a session do
 not trigger checks. Subagents have no summary. Each session runs one check
 at a time and combines changes that arrive during a check.
@@ -81,7 +87,7 @@ the model to rewrite first-person narration and progress reports, even
 when the facts stay the same. If the check fails, the last valid summary
 stays visible. Click **Refresh** to try again.
 
-The server saves the summary and the IDs of messages it has read in
+The server saves the summary, both times and the IDs of messages it has read in
 `~/.opencode/summary-sidecar/<sessionID>.json`. It removes that file when
 OpenCode deletes the session or commits a revert. The next check uses the
 remaining conversation.
