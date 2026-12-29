@@ -4,9 +4,12 @@ import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
-import { createFileStore } from "../../core/file-store.js"
-import { readSettings } from "../../core/settings.js"
-import { createSidecar, type Host, type Message } from "../../core/sidecar.js"
+import { createFileStore } from "../../sidecar-core/file-store.js"
+import { textGenerator } from "../../sidecar-core/generate.ts"
+import { claimLocation } from "../../sidecar-core/ownership.ts"
+import { isOwnRootSession } from "../../sidecar-core/session.ts"
+import { describeSettings, readSettings } from "../../sidecar-core/settings.js"
+import { createSidecar, type Host, type Message } from "../../sidecar-core/sidecar.js"
 import { summaryJob, type Summary } from "../../jobs/summary/index.ts"
 import { atDelivery, atTurnEnd, toMessages } from "./messages.ts"
 import { SummarySidecar, type SummaryTimes } from "./rpc.ts"
@@ -28,26 +31,9 @@ const TIMEOUT_MS = 180_000
 const MAX_DATE_MS = 8_640_000_000_000_000
 const DEFAULTS = { model: "koishi/current", effort: "low" }
 
-// Reloads can overlap or skip cleanup. Only a newer, registered plugin can replace an owner.
-type Owner = { revision: number, controller: AbortController }
-const RUNNING = Symbol.for("summary-sidecar.owners")
-const shared = globalThis as { [RUNNING]?: { revision: number, owners: Map<string, Owner> } }
-const running = (shared[RUNNING] ??= { revision: 0, owners: new Map<string, Owner>() })
-
-function takeOver({ directory, workspaceID }: Context["location"], owner: Owner) {
-  const key = JSON.stringify([directory, workspaceID])
-  const previous = running.owners.get(key)
-  if (previous && previous.revision > owner.revision) return false
-  previous?.controller.abort()
-  running.owners.set(key, owner)
-  owner.controller.signal.addEventListener("abort", () => running.owners.delete(key))
-  return true
-}
-
 async function follows(ctx: Context, sessionID: string) {
   try {
-    const { parentID, time, location } = await ctx.session.get({ sessionID })
-    return !parentID && time.archived === undefined && location.directory === ctx.location.directory
+    return isOwnRootSession(await ctx.session.get({ sessionID }), ctx.location.directory)
   } catch {
     return false // The session can disappear between an event and its lookup.
   }
@@ -69,23 +55,15 @@ function cachedSummary(saved?: SummaryTimes & { data: Summary }) {
 export default Plugin.define({
   id: "summary-sidecar",
   async setup(ctx) {
-    const { model, effort } = readSettings(ctx.options.model === undefined ? { ...DEFAULTS, ...ctx.options } : ctx.options)
-    const revision = ++running.revision
-    const controller = new AbortController()
-    const { signal } = controller
+    const settings = readSettings(ctx.options, DEFAULTS)
+    const { signal, takeOver, release } = claimLocation("summary-sidecar", ctx.location)
     const store = createFileStore(join(homedir(), ".opencode", "summary-sidecar"))
     const active = new Map<string, Promise<void>>()
-    const loaded = new Map<string, ReturnType<typeof cachedSummary>>()
     const failed = new Set<string>()
     const pending = new Map<string, { messages: Message[], hasRequest: boolean }>()
 
     const host: Host = {
       ...store,
-      load(sessionID) {
-        const saved = store.load(sessionID)
-        loaded.set(sessionID, cachedSummary(saved))
-        return saved
-      },
       async readMessages(sessionID) {
         const next = pending.get(sessionID)
         pending.delete(sessionID)
@@ -94,36 +72,30 @@ export default Plugin.define({
       save(sessionID, state) {
         // A new user request can change the goal while the model is still writing the old pitch.
         if (pending.get(sessionID)?.hasRequest) return
-        const previous = loaded.get(sessionID)
+        const previous = cachedSummary(store.load(sessionID))
         const checkedAt = Date.now()
         const updatedAt = isDeepStrictEqual(previous?.summary, state.data) ? previous?.updatedAt : checkedAt
         // Only data goes into the model prompt. Dates must never count as evidence for measurements.
         const saved = { ...state, updatedAt, checkedAt }
         store.save(sessionID, saved)
       },
-      async generate(prompt, forgotten) {
-        const result = await ctx.experimental.generate.text(
-          { prompt, model: { ...model, variant: effort } },
-          { signal: AbortSignal.any([signal, forgotten, AbortSignal.timeout(TIMEOUT_MS)]) },
-        )
-        return result.text
-      },
+      generate: textGenerator(ctx, settings),
       log(sessionID, entry) {
         // Parser errors can quote the model reply. Keep those out of the UI and logs.
         if (entry.problem) failed.add(sessionID)
         else failed.delete(sessionID)
       },
-      canRemind: async () => false,
-      remind: async () => false,
     }
-    const sidecar = createSidecar({ job: summaryJob, host, signal, retryDelaysMs: [] })
+    const sidecar = createSidecar({
+      job: summaryJob, host, signal, retryDelaysMs: [],
+      timeout: { ms: TIMEOUT_MS, problem: "The update timed out." },
+    })
     const rpc = await ctx.rpc.register(SummarySidecar, {
       async get(input) {
         const { sessionID } = input as { sessionID: string }
         if (!(await follows(ctx, sessionID))) return {}
         return {
-          busy: active.has(sessionID), model: `${model.providerID}/${model.id}`,
-          ...(effort ? { effort } : {}), ...cachedSummary(store.load(sessionID)),
+          busy: active.has(sessionID), ...describeSettings(settings), ...cachedSummary(store.load(sessionID)),
           ...(failed.has(sessionID) ? { problem: "Could not update the summary. Refresh to try again." } : {}),
         }
       },
@@ -143,7 +115,6 @@ export default Plugin.define({
     function forget(sessionID: string) {
       sidecar.forget(sessionID)
       active.delete(sessionID)
-      loaded.delete(sessionID)
       pending.delete(sessionID)
     }
 
@@ -204,12 +175,8 @@ export default Plugin.define({
       }
     }
 
-    if (!takeOver(ctx.location, { revision, controller })) {
-      controller.abort()
-      await rpc.dispose()
-      return
-    }
+    if (!takeOver()) return rpc.dispose()
     void followSessions().catch(report)
-    return () => controller.abort()
+    return release
   },
 })

@@ -1,37 +1,36 @@
 // The server sends changes. Only the visible countdown ticks locally.
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import { useTerminalDimensions } from "@opentui/solid"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { contextSize } from "./core/limits.js"
+import { isSameModel } from "./core/settings.js"
 import { modelColumns, modelGroups, rows, type ModelLimits, type Native, type Status } from "./core/sidebar.js"
-import { click, openModels } from "./dialog.ts"
+import { openModels } from "./dialog.ts"
 import { Compaction, sessionStatus } from "./rpc.ts"
+import { click } from "./sidecar-core/click.ts"
+import { DialogHeader, fitContent } from "./sidecar-core/dialog-frame.tsx"
+import { watchEvents, watchSession } from "./sidecar-core/watch.ts"
 
 function Models(props: { sessionID: string, models?: ModelLimits[] | null, native: Native }) {
   const context = usePlugin()
   const text = () => context.theme.surface("dialog").text
-  const dimensions = useTerminalDimensions()
   const [width, setWidth] = createSignal(0)
-  const [height, setHeight] = createSignal(1)
   const groups = createMemo(() => modelGroups(props.models ?? [], context.data.session.get(props.sessionID)?.model, props.native))
   // Reserve four cells for the padding and two for the scrollbar.
   const columns = createMemo(() => modelColumns(groups(), width() - 6))
   // Leave room for the title, headings, footer and the host's dialog margins.
-  const bodyHeight = () => Math.min(height(), Math.max(2, dimensions().height - 11))
+  const body = fitContent(11)
   const message = () => props.models === null ? "Could not load model limits."
     : props.models ? "No models available." : "Loading model limits…"
   return (
     <box paddingX={2} paddingY={1} gap={1} onSizeChange={function () { setWidth(this.width) }}>
-      <box flexDirection="row" justifyContent="space-between">
-        <text fg={text().base}><strong>Compaction by model</strong></text>
-        <text selectable={false} fg={text().muted} onMouse={click(() => context.ui.dialog.clear())}>Close · esc</text>
-      </box>
+      <DialogHeader text={text()} close={() => context.ui.dialog.clear()}><strong>Compaction by model</strong></DialogHeader>
       <Show when={groups().length > 0} fallback={<text fg={text().muted}>{message()}</text>}>
         <box>
           <Show when={columns().header}>
             <text fg={text().muted}>{columns().header}</text>
           </Show>
-          <scrollbox height={bodyHeight()} scrollX={false} focused>
-            <box gap={1} flexShrink={0} onSizeChange={function () { setHeight(this.height) }}>
+          <scrollbox height={body.height()} scrollX={false} focused>
+            <box gap={1} flexShrink={0} onSizeChange={body.measure}>
               <For each={groups()}>
                 {group => (
                   <box flexShrink={0}>
@@ -98,38 +97,18 @@ function Panel(props: { sessionID: string }) {
     const location = directory()
     setState(undefined)
     if (!location) return
-    let revision = 0
-    const refresh = async () => {
-      const request = ++revision
-      try {
-        const result = await sessionStatus(rpc, sessionID, location)
-        if (request !== revision) return
-        setState(result.limit ? result : undefined)
-      } catch {
-        // A disconnected server cannot confirm that the timer is still active.
-        if (request !== revision) return
-        setState(undefined)
-      }
-    }
-    let stop: (() => void) | undefined
-    function connect() {
-      stop?.()
-      stop = rpc.events.on("updated", ({ data }) => {
-        if (data.sessionID === sessionID) void refresh()
-      })
-      void refresh()
-    }
-    connect()
-    const off = context.data.on("server.connected", connect)
-    const updated = context.data.on("config.updated", connect)
-    const models = context.data.on("model.updated", refresh)
-    onCleanup(() => {
-      revision++
-      stop?.()
-      off()
-      updated()
-      models()
+    const watch = watchSession({
+      data: context.data,
+      events: ["model.updated"],
+      updates: rpc.events,
+      sessionID,
+      directory: location,
+      read: () => sessionStatus(rpc, sessionID, location),
+      show: status => setState(status.limit ? status : undefined),
+      // A disconnected server cannot confirm that the timer is still active.
+      lost: () => setState(undefined),
     })
+    onCleanup(watch.dispose)
   })
 
   const visible = createMemo(() => Boolean(state()))
@@ -144,28 +123,21 @@ function Panel(props: { sessionID: string }) {
   createEffect(() => {
     const location = { directory: directory() }
     if (!visible()) return
-    let revision = 0
-    async function readNative() {
-      const request = ++revision
-      const options: Native = {}
-      try {
-        const entries = await context.client.config.get({ location })
-        for (const entry of entries) {
+    const watch = watchEvents({
+      data: context.data,
+      events: ["config.updated", "server.connected"],
+      async read() {
+        const options: Native = {}
+        for (const entry of await context.client.config.get({ location })) {
           if (entry.type === "document") Object.assign(options, entry.info.compaction)
         }
-      } catch {
-        // Older servers may only support the default estimate.
-      }
-      if (request === revision) setNative(options)
-    }
-    void readNative()
-    const off = context.data.on("config.updated", readNative)
-    const connected = context.data.on("server.connected", readNative)
-    onCleanup(() => {
-      revision++
-      off()
-      connected()
+        return options
+      },
+      show: setNative,
+      // Older servers may only support the default estimate.
+      lost: () => setNative({}),
     })
+    onCleanup(watch.dispose)
   })
 
   createEffect(() => {
@@ -184,9 +156,9 @@ function Panel(props: { sessionID: string }) {
       const message = messages[i]
       if (message.type === "compaction" && message.status === "completed") break
       if (message.type !== "assistant" || !message.tokens) continue
-      if (model && (message.model.id !== model.id || message.model.providerID !== model.providerID)) break
-      const { input, output, cache } = message.tokens
-      if (input + cache.read + cache.write > 0) return { ...status, size: input + output + cache.read + cache.write }
+      if (model && !isSameModel(message.model, model)) break
+      const { input, cache } = message.tokens
+      if (input + cache.read + cache.write > 0) return { ...status, size: contextSize(message.tokens) }
     }
     return status
   }

@@ -1,20 +1,14 @@
 // A single line opens the cached pitch. The dialog shares updates with the sidebar.
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import { SyntaxStyle, type MouseEvent } from "@opentui/core"
-import { useTerminalDimensions } from "@opentui/solid"
+import { SyntaxStyle } from "@opentui/core"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import type { Results, Summary } from "../../jobs/summary/index.ts"
+import { click } from "../../sidecar-core/click.ts"
+import { DialogHeader, fitContent } from "../../sidecar-core/dialog-frame.tsx"
+import { modelLabel } from "../../sidecar-core/settings.js"
 import type { Status } from "./rpc.ts"
 import { watchSummary } from "./sidebar.ts"
 import { watchTimestamp } from "./timestamp.ts"
-
-function click(action: () => void) {
-  return (event: MouseEvent) => {
-    if (event.button !== 0 || event.isDragging) return
-    event.stopPropagation()
-    action()
-  }
-}
 
 function Measurements(props: { results: Results }) {
   const context = usePlugin()
@@ -77,25 +71,20 @@ function PitchText(props: { summary: Summary }) {
 
 function Pitch(props: { status: Status, refresh: () => void }) {
   const context = usePlugin()
-  const dimensions = useTerminalDimensions()
   const theme = () => context.theme.surface("dialog")
   const [hovered, setHovered] = createSignal(false)
-  const [contentHeight, setContentHeight] = createSignal(1)
   const [timestamp, setTimestamp] = createSignal("")
   createEffect(() => {
     if (props.status.summary) onCleanup(watchTimestamp(props.status, setTimestamp))
   })
   const button = () => ({ disabled: props.status.busy, hovered: hovered() })
   // Reserve six rows for the title, actions and gaps, and four for the dialog margins.
-  const bodyHeight = () => Math.min(contentHeight(), Math.max(2, dimensions().height - 10))
+  const body = fitContent(10)
   return (
     <box paddingX={2} paddingY={1} gap={1}>
-      <box flexDirection="row" justifyContent="space-between">
-        <text fg={theme().text.base}><strong>Elevator pitch</strong></text>
-        <text selectable={false} fg={theme().text.muted} onMouseUp={click(() => context.ui.dialog.clear())}>Close · esc</text>
-      </box>
-      <scrollbox height={bodyHeight()} scrollX={false}>
-        <box gap={1} flexShrink={0} onSizeChange={function () { setContentHeight(this.height) }}>
+      <DialogHeader text={theme().text} close={() => context.ui.dialog.clear()}><strong>Elevator pitch</strong></DialogHeader>
+      <scrollbox height={body.height()} scrollX={false}>
+        <box gap={1} flexShrink={0} onSizeChange={body.measure}>
           <Show when={props.status.summary} fallback={
             <text fg={theme().text.muted}>
               {props.status.busy ? "Writing the pitch…" : "Send a message or click Refresh to create a summary."}
@@ -121,7 +110,7 @@ function Pitch(props: { status: Status, refresh: () => void }) {
       </scrollbox>
       <box flexDirection="row" gap={1} justifyContent="space-between">
         <text fg={theme().text.muted} flexShrink={1} wrapMode="none" truncate>
-          {props.status.model} · {props.status.effort ?? "default effort"}
+          {modelLabel(props.status)}
         </text>
         <box
           flexShrink={0}
@@ -129,7 +118,7 @@ function Pitch(props: { status: Status, refresh: () => void }) {
           backgroundColor={theme().background.action.primary.state(button())}
           onMouseOver={() => setHovered(true)}
           onMouseOut={() => setHovered(false)}
-          onMouseUp={click(props.refresh)}
+          onMouse={click(props.refresh)}
         >
           <text selectable={false} fg={theme().text.action.primary.state(button())}>
             {props.status.busy ? "Refreshing…" : "Refresh"}
@@ -169,7 +158,7 @@ function Sidebar(props: { sessionID: string }) {
           flexDirection="row"
           height={1}
           flexShrink={0}
-          onMouseUp={click(showPitch)}
+          onMouse={click(showPitch)}
           onMouseOver={() => setHovered(true)}
           onMouseOut={() => setHovered(false)}
           backgroundColor={hovered() ? context.theme.background.raised.high : undefined}

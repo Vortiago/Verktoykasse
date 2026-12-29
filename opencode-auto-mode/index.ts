@@ -242,7 +242,7 @@ async function createDecider(host: Host, options: Options, project: Project) {
     if (decision.effect === "ask" && !options.attended) decision.effect = "deny"
     const ms = Date.now() - startedAt
     current.finish(result, decision.effect, ms)
-    void appendLog({
+    appendLog({
       mode: options.mode,
       model: options.model,
       sessionID: event.sessionID,

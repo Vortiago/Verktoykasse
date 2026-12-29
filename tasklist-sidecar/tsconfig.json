@@ -17,5 +17,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["core", "jobs", "adapters"]
+  "include": ["sidecar-core", "jobs", "adapters"]
 }

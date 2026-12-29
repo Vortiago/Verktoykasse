@@ -1,10 +1,10 @@
 // Turns OpenCode's messages into the plain ones the sidecar reads.
 import type { SessionMessageInfo } from "@opencode/client"
-import type { Message } from "../../core/sidecar.js"
-import { shorten } from "../../core/transcript.js"
+import { isSidecarPrompt, reminderMetadata } from "../../sidecar-core/reminder.ts"
+import type { Message } from "../../sidecar-core/sidecar.js"
+import { shorten } from "../../sidecar-core/transcript.js"
 
-/** Marks a reminder in the metadata of its prompt, so the sidecar never reads it as the user. */
-export const REMINDER_METADATA = { source: "tasklist-sidecar" }
+export const REMINDER_METADATA = reminderMetadata("tasklist-sidecar")
 
 const MAX_MESSAGE_CHARS = 6_000
 const MAX_TOOL_INPUT_CHARS = 200
@@ -18,7 +18,7 @@ export function toMessages(infos: readonly SessionMessageInfo[]): Message[] {
   return infos.flatMap((info): Message[] => {
     switch (info.type) {
       case "user":
-        return [message(info.id, info.metadata?.source === REMINDER_METADATA.source ? "reminder" : "user", info.text)]
+        return [message(info.id, promptRole(info), info.text)]
       case "synthetic":
         return [message(info.id, "notice", info.text)]
       case "assistant":
@@ -27,6 +27,12 @@ export function toMessages(infos: readonly SessionMessageInfo[]): Message[] {
         return []
     }
   })
+}
+
+/** Only this sidecar's own reminder counts towards its limit. */
+function promptRole(info: Extract<SessionMessageInfo, { type: "user" }>): Message["role"] {
+  if (info.metadata?.source === REMINDER_METADATA.source) return "reminder"
+  return isSidecarPrompt(info) ? "notice" : "user"
 }
 
 function message(id: string, role: Message["role"], text: string): Message {

@@ -17,5 +17,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["core", "index.ts", "tui.tsx"]
+  "include": ["core", "sidecar-core", "index.ts", "tui.tsx"]
 }

@@ -31,6 +31,10 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: vanilla-components
         run: node tools/check.mjs
+      - name: gate — sidecar-core
+        if: ${{ !cancelled() }}
+        working-directory: sidecar-core
+        run: node tools/check.mjs
       - name: gate — opencode-plan-accept
         if: ${{ !cancelled() }}
         working-directory: opencode-plan-accept

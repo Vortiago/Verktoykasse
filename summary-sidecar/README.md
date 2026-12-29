@@ -97,10 +97,10 @@ remaining conversation.
 Run `node tools/check.mjs` with Node 24. The gate checks the types and runs
 the tests without calling a model.
 
-The Git subdirectory must install on its own. `core/` contains vendored
-copies of the shared files in `tasklist-sidecar/core/`. Edit those files
-there and run `node tools/sync-core.mjs` here. The gate checks the copies
-and their stamps in a full checkout.
+The Git subdirectory must install on its own. `sidecar-core/` contains
+vendored copies of the files that the sidecars share. Edit them in
+[`sidecar-core`](../sidecar-core/README.md) and run
+`node sidecar-core/tools/vendor.mjs` from the repo root.
 
 ## Licence
 

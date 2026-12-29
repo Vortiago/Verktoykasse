@@ -1,6 +1,7 @@
 // The server owns the idle timer and resolves model limits for the active account.
 import { Rpc } from "@opencode/plugin/rpc"
 import type { Status } from "./core/sidebar.js"
+import { SESSION_INPUT } from "./sidecar-core/session.ts"
 
 type StatusClient = {
   status(input: { sessionID: string }, options: { location: { directory: string } }): Promise<unknown>
@@ -10,13 +11,6 @@ type StatusClient = {
 export async function sessionStatus(rpc: StatusClient, sessionID: string, directory: string) {
   return await rpc.status({ sessionID }, { location: { directory } }) as Status
 }
-
-const session = {
-  type: "object",
-  properties: { sessionID: { type: "string" } },
-  required: ["sessionID"],
-  additionalProperties: false,
-} as const
 
 const limits = {
   window: { type: "number" },
@@ -29,7 +23,7 @@ export const Compaction = Rpc.define({
   id: "auto-compact",
   methods: {
     status: {
-      input: session,
+      input: SESSION_INPUT,
       output: {
         type: "object",
         properties: {
@@ -42,7 +36,7 @@ export const Compaction = Rpc.define({
       },
     },
     models: {
-      input: session,
+      input: SESSION_INPUT,
       output: {
         type: "array",
         items: {
@@ -61,5 +55,5 @@ export const Compaction = Rpc.define({
       },
     },
   },
-  events: { updated: { schema: session } },
+  events: { updated: { schema: SESSION_INPUT } },
 })

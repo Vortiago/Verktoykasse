@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setImmediate } from "node:timers/promises"
 import type { Status } from "../rpc.ts"
-import { click, decisionLabel, watchStatus, type StatusContext } from "../status-line.ts"
+import { decisionLabel, watchStatus, type StatusContext } from "../status-line.ts"
 
 function pendingStatus() {
   let resolve!: (status: Status) => void
@@ -142,19 +142,6 @@ test("the home screen never requests another session's activity", async (t) => {
   t.mock.timers.tick(5_000)
   assert.deepEqual(app.reads, [[{}, { location: { directory: "/work" } }]])
   app.watch.dispose()
-})
-
-test("only a left click without a drag opens the dialog", () => {
-  let opened = 0
-  let stopped = 0
-  const open = click(() => opened++)
-  const stopPropagation = () => stopped++
-  open({ button: 2, isDragging: false, stopPropagation })
-  open({ button: 0, isDragging: true, stopPropagation })
-  assert.equal(opened, 0)
-  open({ button: 0, isDragging: false, stopPropagation })
-  assert.equal(opened, 1)
-  assert.equal(stopped, 1)
 })
 
 test("log mode distinguishes recommendations from actions taken", () => {

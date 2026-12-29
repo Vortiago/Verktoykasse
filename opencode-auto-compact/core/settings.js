@@ -4,6 +4,9 @@
 /** @typedef {{ input?: number, threshold: string | number, max: number, idle: Idle | false, waitForSubagents: boolean }} Settings */
 /** @typedef {{ providerID: string, id: string }} ModelRef */
 
+/** @param {ModelRef | undefined} a @param {ModelRef | undefined} b */
+export const isSameModel = (a, b) => a?.providerID === b?.providerID && a?.id === b?.id;
+
 /** @type {Settings} */
 const DEFAULTS = { threshold: "70%", max: 300_000, idle: { min: 150_000 }, waitForSubagents: false };
 

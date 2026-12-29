@@ -144,8 +144,7 @@ A directory is a skill when it holds a `SKILL.md`.
 - **[tasklist-sidecar](tasklist-sidecar/README.md)**: a small model that follows
   an OpenCode 2 session, keeps its task list in the TUI sidebar, and reminds the
   main model of what is open. The main model has no task tools. The model and
-  its effort are plugin options. The core and the job are free of OpenCode, as a
-  base for other sidecars and other tools. Install it with
+  its effort are plugin options. Install it with
   `opencode plugin add` from the path in its
   [README](tasklist-sidecar/README.md).
 
@@ -153,6 +152,11 @@ A directory is a skill when it holds a `SKILL.md`.
   sidebar describes the current work. Click it for an elevator pitch and any
   measured results. The summary updates after your message and at the end of
   the turn. Click **Refresh** for an update during a long turn.
+
+- **[sidecar-core](sidecar-core/README.md)**: the code that the OpenCode
+  plugins share, and the steps to add a new sidecar. Not a plugin itself: each
+  plugin carries a vendored copy of the files it uses
+  ([ADR 0009](docs/adr/0009-opencode-plugins-vendor-a-sidecar-core.md)).
 
 - **[opencode-auto-compact](opencode-auto-compact/README.md)**: an OpenCode 2
   plugin that compacts a session when a turn ends with a large context, or when

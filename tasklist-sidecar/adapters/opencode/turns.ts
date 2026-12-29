@@ -2,7 +2,7 @@
 // A reminder needs an idle hook and a successful end to the same turn.
 import type { OpenCodeEvent } from "@opencode/client"
 import type { Context } from "@opencode/plugin/promise/plugin"
-import type { createSidecar, Host } from "../../core/sidecar.js"
+import type { createSidecar, Host } from "../../sidecar-core/sidecar.js"
 import { REMINDER_METADATA } from "./messages.ts"
 
 export const TURN_EVENTS = [
@@ -73,36 +73,63 @@ export async function followTurns(ctx: Context, signal: AbortSignal) {
   /** Returns true when the event also changes the session tree. */
   function accept(sidecar: Sidecar, event: TurnEvent): boolean {
     const { sessionID } = event.data
-    // A manual compaction has its own execution. A model step on either side still needs a final look.
-    if (event.type === "session.compaction.started") {
-      if (event.data.reason === "manual" && !execution.has(sessionID)) execution.set(sessionID, "compaction")
-      return false
+    switch (event.type) {
+      // A manual compaction has its own execution. A model step on either side still needs a final look.
+      case "session.compaction.started":
+        if (event.data.reason === "manual" && !execution.has(sessionID)) execution.set(sessionID, "compaction")
+        return false
+      case "session.step.started":
+        execution.set(sessionID, "model")
+        return false
+      case "session.step.ended":
+        execution.set(sessionID, "model")
+        if (event.data.finish !== "tool-calls") return true
+        break
+      case "session.execution.started":
+        execution.delete(sessionID)
+        break
+      // The idle hook belongs to this same ending, so it stays valid.
+      case "session.execution.succeeded":
+        if (!endedCompaction(sessionID)) schedule(sidecar, event)
+        return true
     }
-    if (event.type === "session.step.started" || event.type === "session.step.ended") {
-      execution.set(sessionID, "model")
-      if (event.type === "session.step.started") return false
-      if (event.data.finish !== "tool-calls") return true
+    invalidate(sessionID, event.created)
+    switch (event.type) {
+      case "session.execution.interrupted":
+      case "session.execution.failed":
+        if (endedCompaction(sessionID)) return true
+        break
+      case "session.inbox.enqueued":
+        inbox.set(sessionID, (inbox.get(sessionID) ?? new Set<string>()).add(event.data.inboxID))
+        return false
+      case "session.inbox.cancelled":
+        leaveInbox(sessionID, event.data.inboxID)
+        return false
+      case "session.inbox.delivered":
+        leaveInbox(sessionID, event.data.inboxID)
+        break
+      case "session.shell.started":
+        return false
     }
-    if (event.type !== "session.execution.succeeded") invalidate(sessionID, event.created)
-    if (event.type === "session.execution.started") execution.delete(sessionID)
-    if (event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted" || event.type === "session.execution.failed") {
-      const onlyCompaction = execution.get(sessionID) === "compaction"
-      execution.delete(sessionID)
-      if (onlyCompaction) return true
-    }
-    if (event.type === "session.inbox.enqueued") {
-      const queued = inbox.get(sessionID) ?? new Set<string>()
-      inbox.set(sessionID, queued.add(event.data.inboxID))
-      return false
-    }
-    if (event.type === "session.inbox.cancelled" || event.type === "session.inbox.delivered") {
-      const queued = inbox.get(sessionID)
-      if (queued?.delete(event.data.inboxID) && !queued.size) inbox.delete(sessionID)
-      if (event.type === "session.inbox.cancelled") return false
-    }
-    if (event.type === "session.shell.started") return false
+    schedule(sidecar, event)
+    return true
+  }
 
-    // Preserve turn order per session without holding up activity in the event stream.
+  /** Ends the execution, and tells whether it was only a manual compaction. */
+  function endedCompaction(sessionID: string) {
+    const kind = execution.get(sessionID)
+    execution.delete(sessionID)
+    return kind === "compaction"
+  }
+
+  function leaveInbox(sessionID: string, inboxID: string) {
+    const queued = inbox.get(sessionID)
+    if (queued?.delete(inboxID) && !queued.size) inbox.delete(sessionID)
+  }
+
+  /** Keeps the order of turns per session without holding up activity in the event stream. */
+  function schedule(sidecar: Sidecar, event: TurnEvent) {
+    const { sessionID } = event.data
     const observation = event.type === "session.execution.succeeded" ? idle.get(sessionID) : undefined
     const previous = pending.get(sessionID) ?? Promise.resolve()
     const turn = previous.then(() => dispatch(sidecar, event, observation)).finally(() => {
@@ -111,7 +138,6 @@ export async function followTurns(ctx: Context, signal: AbortSignal) {
     })
     pending.set(sessionID, turn)
     if (event.type === "session.execution.started") starts.add(turn)
-    return true
   }
 
   async function dispatch(sidecar: Sidecar, { type, created, data }: TurnEvent, observation?: Idle) {

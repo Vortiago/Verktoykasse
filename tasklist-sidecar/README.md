@@ -155,14 +155,14 @@ Each session has these files in `~/.opencode/tasklist-sidecar/`:
 
 ## Layout
 
-- `core/` holds the loop: triggers, unread messages, one look at a time, and the
-  reminder limit.
+- `sidecar-core/` holds vendored copies of the files that the sidecars share,
+  such as the loop. Edit them in [`sidecar-core`](../sidecar-core/README.md).
 - `jobs/tasklist/` holds the prompt, the checks on each change, and the reminder
   text. Every function is pure.
 - `adapters/opencode/` connects both to OpenCode, and draws the sidebar.
 
-To build another sidecar, write a `Job`. To support another tool, write a
-`Host`. `core/sidecar.js` defines both types.
+To build another sidecar, follow the steps in
+[`sidecar-core`](../sidecar-core/README.md).
 
 Run the gate with `node tools/check.mjs`.
 

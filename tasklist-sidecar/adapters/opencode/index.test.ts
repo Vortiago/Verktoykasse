@@ -8,7 +8,7 @@ import type { Context } from "@opencode/plugin/promise/plugin"
 import { REMINDER_METADATA } from "./messages.ts"
 import { sidebarTasks } from "./sidebar.ts"
 import type { WireList } from "./rpc.ts"
-import { createFileStore } from "../../core/file-store.js"
+import { createFileStore } from "../../sidecar-core/file-store.js"
 
 // The plugin finds its state under the home directory when it loads, so the home moves first.
 const home = mkdtempSync(join(tmpdir(), "tasklist-sidecar-"))

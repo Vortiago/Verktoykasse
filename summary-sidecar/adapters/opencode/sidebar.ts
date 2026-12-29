@@ -1,6 +1,8 @@
 // One subscription owns the sidebar and its open dialog for the visible session.
 import type { Plugin } from "@opencode/plugin/tui"
 import type { JSX } from "@opentui/solid"
+import { openDialog } from "../../sidecar-core/dialog.ts"
+import { watchSession } from "../../sidecar-core/watch.ts"
 import { SummarySidecar, type Status } from "./rpc.ts"
 
 export function watchSummary(
@@ -11,72 +13,48 @@ export function watchSummary(
 ) {
   const rpc = context.client.rpc(SummarySidecar)
   let current: Status | undefined
-  let revision = 0
-  let disposed = false
-  let isOpen = false
-  let stop: (() => void) | undefined
-
-  function close() {
-    if (isOpen) context.ui.dialog.clear()
-  }
+  let closeDialog: (() => void) | undefined
 
   function publish(status: Status | undefined) {
-    if (!status) close()
+    if (!status) closeDialog?.()
     current = status
     show(status)
   }
 
-  function disconnected() {
+  function lost() {
     if (current) publish({ ...current, busy: false, problem: "Could not reach the summary sidecar." })
   }
 
-  async function read() {
-    const request = ++revision
-    try {
-      const status = await rpc.get({ sessionID }, { location }) as Status
-      if (!disposed && request === revision) publish(status.model ? status : undefined)
-    } catch {
-      if (!disposed && request === revision) disconnected()
-    }
-  }
-
-  function connect() {
-    stop?.()
-    stop = rpc.events.on("updated", event => {
-      if (event.data.sessionID !== sessionID) return
-      if (event.location && event.location.directory !== location.directory) return
-      void read()
-    })
-    void read()
-  }
-
-  connect()
-  const offConnected = context.data.on("server.connected", connect)
-  const offUpdated = context.data.on("config.updated", connect)
+  const watch = watchSession({
+    data: context.data,
+    updates: rpc.events,
+    sessionID,
+    directory: location.directory,
+    read: async () => await rpc.get({ sessionID }, { location }) as Status,
+    show: status => publish(status.model ? status : undefined),
+    lost,
+  })
   return {
     open(render: () => JSX.Element) {
-      if (disposed || !current || isOpen) return
-      context.ui.dialog.show(render, () => { isOpen = false })
-      isOpen = true
-      context.ui.dialog.set({ size: "large", centered: true })
+      if (!current || closeDialog) return
+      closeDialog = openDialog(context.ui.dialog, render, () => { closeDialog = undefined })
     },
     async refresh() {
-      if (disposed || !current || current.busy) return
-      const request = ++revision
+      if (!current || current.busy) return
+      const isNewest = watch.begin()
       publish({ ...current, busy: true })
       try {
         await rpc.refresh({ sessionID }, { location })
-        if (!disposed && request === revision) await read()
       } catch {
-        if (!disposed && request === revision) disconnected()
+        if (isNewest()) lost()
+        return
       }
+      if (isNewest()) await watch.refresh()
     },
     dispose() {
-      disposed = true
-      close()
-      stop?.()
-      offConnected()
-      offUpdated()
+      current = undefined
+      closeDialog?.()
+      watch.dispose()
     },
   }
 }

@@ -432,3 +432,21 @@ test("a turn that starts while the last one is still checked is not compacted", 
   await settle();
   assert.deepEqual(compacted, []);
 });
+
+test("a reloaded copy stops the one that never got its cleanup, so a turn is compacted once", async (t) => {
+  const compact = t.mock.fn();
+  const turnEnd = Promise.withResolvers();
+  const start = () => plugin.setup(fakeContext({
+    async *subscribe({ signal }) {
+      await turnEnd.promise;
+      if (!signal.aborted) yield* largeTurn;
+    },
+    compact,
+  }));
+  await start();
+  const stop = await start();
+  t.after(() => stop?.());
+  turnEnd.resolve(undefined);
+  await settle();
+  assert.equal(compact.mock.callCount(), 1);
+});
