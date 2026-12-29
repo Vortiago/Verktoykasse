@@ -61,7 +61,7 @@ test("maps all PR states and keeps healthy sources when another endpoint fails",
     ["closed", false, true, "merged"],
   ] as const) {
     const previous = fixture[pull] as object
-    const responses = { ...fixture, [pull]: { ...previous, state, draft, merged } }
+    const responses: Record<string, unknown> = { ...fixture, [pull]: { ...previous, state, draft, merged } }
     delete responses[`${pull}/reviews`]
     const result = await readPullRequest(url, undefined, fakeGitHub(responses))
     assert.equal(result.pullRequest.state, expected)

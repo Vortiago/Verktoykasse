@@ -1,0 +1,205 @@
+import { homedir } from "node:os"
+import { join } from "node:path"
+import { Plugin } from "@opencode/plugin"
+import type { Context } from "@opencode/plugin/promise/plugin"
+import { createFileStore } from "../../sidecar-core/file-store.js"
+import { textGenerator } from "../../sidecar-core/generate.ts"
+import { claimLocation } from "../../sidecar-core/ownership.ts"
+import { reminderMetadata } from "../../sidecar-core/reminder.ts"
+import { isOwnRootSession } from "../../sidecar-core/session.ts"
+import { readSettings } from "../../sidecar-core/settings.js"
+import { createSidecar } from "../../sidecar-core/sidecar.js"
+import { pullRequestJob, pullRequestURLs } from "../../jobs/pullrequests.ts"
+import { createMonitor, type TrackedPullRequests } from "../../scripts/monitor.ts"
+import type { readPullRequest } from "../../scripts/github.ts"
+import { creationEvidence } from "./messages.ts"
+import { PullRequests, type WireList } from "./rpc.ts"
+
+const ID = "opencode-github-pullrequests"
+const DEFAULTS = { model: "koishi/current", effort: "low" }
+const POLL_MS = 60_000
+const EVENTS = [
+  "session.tool.success",
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+  "session.archived",
+  "session.unarchived",
+  "session.deleted",
+  "session.moved",
+] as const
+
+export default Plugin.define({
+  id: ID,
+  setup: ctx => followPullRequests(ctx),
+})
+
+export async function followPullRequests(ctx: Context, read?: typeof readPullRequest) {
+  const { directory, workspaceID } = ctx.location
+  const settings = readSettings(ctx.options, DEFAULTS)
+  const { signal, takeOver, release } = claimLocation(ID, ctx.location)
+  const workspace = workspaceID === undefined ? "local" : `workspace-${encodeURIComponent(workspaceID)}`
+  const stateDirectory = join(homedir(), ".opencode", ID, workspace)
+  const evidence = createFileStore(join(stateDirectory, "evidence"))
+  const tracked = createFileStore(join(stateDirectory, "tracked"))
+  const load = (sessionID: string): TrackedPullRequests => tracked.load(sessionID)?.data ?? {}
+  const problems = new Map<string, string>()
+  const roots = new Map<string, string>()
+
+  async function session(sessionID: string, stop = signal) {
+    if (stop.aborted) return
+    try {
+      return await ctx.session.get({ sessionID }, { signal: stop })
+    } catch {
+      return // A session can disappear between an event and its lookup.
+    }
+  }
+
+  async function follows(sessionID: string, stop = signal) {
+    const info = await session(sessionID, stop)
+    return !stop.aborted && info && isOwnRootSession(info, directory)
+  }
+
+  const rpc = await ctx.rpc.register(PullRequests, {
+    async list(input) {
+      const { sessionID } = input as { sessionID: string }
+      if (!(await follows(sessionID))) return { pullRequests: [] }
+      const pullRequests: WireList["pullRequests"] = Object.entries(load(sessionID))
+        .map(([url, entry]) => entry.pullRequest ?? { url })
+      const problem = problems.get(sessionID)
+      return { pullRequests, ...(problem ? { problem } : {}) }
+    },
+  })
+
+  function report() {
+    if (!signal.aborted) console.error(`${ID}: a session update did not complete`)
+  }
+
+  function updated(sessionID: string) {
+    if (!signal.aborted) void rpc.events.emit("updated", { sessionID }).catch(report)
+  }
+
+  const monitor = createMonitor({
+    load,
+    save: (sessionID, data) => tracked.save(sessionID, { seen: [], data }),
+    read,
+    async notify(sessionID, text, stop) {
+      if (!(await follows(sessionID, stop))) return false
+      await ctx.session.synthetic({
+        sessionID, text, description: "GitHub pull request update",
+        metadata: reminderMetadata(ID), delivery: "queue", resume: true,
+      }, { signal: stop })
+      return true
+    },
+    update(sessionID, changed, problem) {
+      const oldProblem = problems.get(sessionID)
+      if (problem) problems.set(sessionID, problem)
+      else problems.delete(sessionID)
+      if (changed || oldProblem !== problem) updated(sessionID)
+    },
+  }, signal)
+
+  const sidecar = createSidecar({
+    job: pullRequestJob, signal,
+    timeout: { ms: 15 * 60_000, problem: "Pull request recognition timed out" },
+    host: {
+      ...evidence,
+      async readMessages(sessionID, stop = signal) {
+        const info = await session(sessionID, stop)
+        if (!info) return []
+        const messages = await ctx.session.context({ sessionID }, { signal: stop })
+        // A fork inherits conversation history. It did not create the parent's pull requests.
+        return creationEvidence(info.fork
+          ? messages.filter(message => message.type === "assistant" && message.time.created >= info.time.created)
+          : messages)
+      },
+      save(sessionID, state) {
+        const rootID = roots.get(sessionID)
+        if (rootID && monitor.track(rootID, state.data)) {
+          updated(rootID)
+          void monitor.poll(rootID).catch(report)
+        }
+        evidence.save(sessionID, state)
+      },
+      log(_sessionID, entry) {
+        if ("problem" in entry && !signal.aborted) console.error(`${ID}: pull request recognition did not complete`)
+      },
+      generate: textGenerator(ctx, settings),
+    },
+  })
+
+  await ctx.session.hook("compaction", ({ sessionID }) => sidecar.beforeCompaction(sessionID).catch(report))
+  if (!takeOver()) return rpc.dispose()
+
+  async function findRoot(sessionID: string) {
+    let info = await session(sessionID)
+    while (info && info.time.archived === undefined && info.location.directory === directory) {
+      if (!info.parentID) return info.id
+      info = await session(info.parentID)
+    }
+  }
+
+  async function followEvents() {
+    for await (const event of ctx.event.subscribe({ types: [...EVENTS], signal })) {
+      if (signal.aborted) return
+      if (event.location && (event.location.directory !== directory || event.location.workspaceID !== workspaceID)) continue
+      const { sessionID } = event.data
+      switch (event.type) {
+        case "session.deleted":
+        case "session.archived":
+        case "session.moved":
+          sidecar.forget(sessionID)
+          roots.delete(sessionID)
+          monitor.forget(sessionID)
+          problems.delete(sessionID)
+          if (event.type === "session.deleted") {
+            evidence.removeState(sessionID)
+            tracked.removeState(sessionID)
+          }
+          updated(sessionID)
+          continue
+        case "session.unarchived":
+          if (await follows(sessionID)) void monitor.poll(sessionID).catch(report)
+          continue
+        case "session.tool.success":
+          if (!event.data.content.some(part => part.type === "text" && pullRequestURLs(part.text).length)) continue
+      }
+      const rootID = await findRoot(sessionID)
+      if (!rootID || signal.aborted) continue
+      roots.set(sessionID, rootID)
+      // Use the same unread look on a successful, failed or interrupted turn. Review and CI
+      // notices come from the monitor, so no end-of-turn reminder decision is needed here.
+      void sidecar.turnStopped(sessionID).catch(report)
+    }
+  }
+
+  let sweeping = false
+  async function pollSavedSessions() {
+    if (sweeping || signal.aborted) return
+    sweeping = true
+    try {
+      let cursor: string | undefined
+      do {
+        const page = await ctx.session.list({ directory, parentID: null, archived: false, cursor }, { signal })
+        for (const info of page.data) {
+          if (signal.aborted) return
+          if (isOwnRootSession(info, directory)) await monitor.poll(info.id).catch(report)
+        }
+        cursor = page.cursor?.next ?? undefined
+      } while (cursor && !signal.aborted)
+    } finally {
+      sweeping = false
+    }
+  }
+
+  const sweep = () => void pollSavedSessions().catch(report)
+  const timer = setInterval(sweep, POLL_MS)
+  timer.unref()
+  signal.addEventListener("abort", () => clearInterval(timer))
+  void followEvents().catch(report)
+  sweep()
+  return async () => {
+    release()
+    await rpc.dispose()
+  }
+}

@@ -6,7 +6,7 @@ import { pullRequestURLs } from "../../jobs/pullrequests.ts"
 export function creationEvidence(infos: readonly SessionMessageInfo[]): Message[] {
   return infos.flatMap(info => {
     if (info.type !== "assistant") return []
-    return info.content.flatMap((part, index): Message[] => {
+    return info.content.flatMap((part): Message[] => {
       if (part.type !== "tool" || part.state.status !== "completed") return []
       const { input, content, metadata } = part.state
       if (typeof metadata?.exit === "number" && metadata.exit !== 0) return []
@@ -14,7 +14,7 @@ export function creationEvidence(infos: readonly SessionMessageInfo[]): Message[
       const urls = pullRequestURLs(output)
       if (!urls.length) return []
       return [{
-        id: `${info.id}:${index}`,
+        id: `${info.id}:${part.id}`,
         role: "tool",
         text: JSON.stringify({
           tool: part.name,
