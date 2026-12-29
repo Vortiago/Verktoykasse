@@ -3,13 +3,13 @@ import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import { SyntaxStyle } from "@opentui/core"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import type { Results, Summary } from "../../jobs/summary/index.ts"
+import { watchTimestamp } from "../../jobs/summary/timestamp.ts"
 import { click } from "../../sidecar-core/click.ts"
 import { DialogHeader, fitContent } from "../../sidecar-core/dialog-frame.tsx"
 import { useWatch } from "../../sidecar-core/use-watch.tsx"
 import { modelLabel } from "../../sidecar-core/settings.js"
 import type { Status } from "./rpc.ts"
 import { watchSummary } from "./sidebar.ts"
-import { watchTimestamp } from "./timestamp.ts"
 
 function Measurements(props: { results: Results }) {
   const context = usePlugin()

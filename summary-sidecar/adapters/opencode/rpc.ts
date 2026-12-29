@@ -3,11 +3,7 @@ import { Rpc } from "@opencode/plugin/rpc"
 import { SESSION_INPUT } from "../../sidecar-core/session.ts"
 import { STATUS_PROPERTIES, type SidecarStatus } from "../../sidecar-core/settings.js"
 import type { Summary } from "../../jobs/summary/index.ts"
-
-export interface SummaryTimes {
-  updatedAt?: number
-  checkedAt?: number
-}
+import type { SummaryTimes } from "../../jobs/summary/timestamp.ts"
 
 export interface Status extends SummaryTimes, SidecarStatus {
   summary?: Summary

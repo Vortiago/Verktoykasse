@@ -1,5 +1,9 @@
-// The open pitch shows the local update time and the age of any later confirmation.
-import type { SummaryTimes } from "./rpc.ts"
+// A pitch shows the local update time and the age of any later confirmation.
+
+export interface SummaryTimes {
+  updatedAt?: number
+  checkedAt?: number
+}
 
 const MINUTE_MS = 60_000
 const localTime = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" })

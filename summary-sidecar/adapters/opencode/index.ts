@@ -12,7 +12,8 @@ import { describeSettings, readSettings } from "../../sidecar-core/settings.js"
 import { createSidecar, type Host, type Message } from "../../sidecar-core/sidecar.js"
 import { summaryJob, type Summary } from "../../jobs/summary/index.ts"
 import { atDelivery, atTurnEnd, toMessages } from "./messages.ts"
-import { SummarySidecar, type SummaryTimes } from "./rpc.ts"
+import type { SummaryTimes } from "../../jobs/summary/timestamp.ts"
+import { SummarySidecar } from "./rpc.ts"
 
 const EVENTS = [
   "session.inbox.delivered",

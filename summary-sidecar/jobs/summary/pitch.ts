@@ -1,5 +1,5 @@
 // Validate the words and figures the reader sees, including those inside nested emphasis.
-import { lexer, walkTokens } from "marked"
+import { lexer, walkTokens } from "./vendor/marked.js"
 
 export const MAX_WORDS = 150
 // Leave room for technical terms and Markdown while bounding the input to the parser.
