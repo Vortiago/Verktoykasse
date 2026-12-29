@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// canonical source: vanilla-web/previews/new.mjs@2e2ba06 sha256:2aa0fc627969edb20fd3381876e171dc51f19204113de7afb4d7b5a87f2ed726 - vendored copy, do not edit here
+// canonical source: vanilla-web/previews/new.mjs@2e2ba06 sha256:2aa0fc627969edb20fd3381876e171dc51f19204113de7afb4d7b5a87f2ed726 - @generated vendored copy, do not edit here
 // @ts-check
 // Scaffolds a starter <name>.preview.js for one component (see vanilla-web/reference/preview.md).
 // This is a one-time SEED, not generated output: it writes the boilerplate

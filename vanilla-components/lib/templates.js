@@ -1,4 +1,4 @@
-// canonical source: vanilla-web/templates.js@2483c51 sha256:72f624383b8d6a4c58522c6a305014ccda1b018fd5f994124fd16e187a2631ae - vendored copy, do not edit here
+// canonical source: vanilla-web/templates.js@2483c51 sha256:72f624383b8d6a4c58522c6a305014ccda1b018fd5f994124fd16e187a2631ae - @generated vendored copy, do not edit here
 // @ts-check
 // Canonical template + view-lifecycle helpers for the vanilla-web conventions
 // (see vanilla-web/SKILL.md). Copy into <app>/web/lib/templates.js; extend, don't fork.

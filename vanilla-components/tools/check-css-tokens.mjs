@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// canonical source: vanilla-web/tools/check-css-tokens.mjs@2e2ba06 sha256:c7470d69e5c274126ee65344ffe76ccc5f8ef0b45fea35921a2c14c454dcefc1 - vendored copy, do not edit here
+// canonical source: vanilla-web/tools/check-css-tokens.mjs@2e2ba06 sha256:c7470d69e5c274126ee65344ffe76ccc5f8ef0b45fea35921a2c14c454dcefc1 - @generated vendored copy, do not edit here
 // @ts-check
 // check-css-tokens — enforces the closed token vocabulary: raw-color,
 // inline-style, unscoped-css, viewport-media. The rules and their rationale are

@@ -1,4 +1,4 @@
-// canonical source: vanilla-web/tools/js-scan.mjs@773a55e sha256:6dc1116fa7aecd850387e6c35cd6e733f9bd83ea264331508cd9adb8de176e20 - vendored copy, do not edit here
+// canonical source: vanilla-web/tools/js-scan.mjs@773a55e sha256:6dc1116fa7aecd850387e6c35cd6e733f9bd83ea264331508cd9adb8de176e20 - @generated vendored copy, do not edit here
 // @ts-check
 // js-scan — shared quote/backtick/${}-aware scanning helpers for the check-*.mjs
 // static checkers (check-conventions.mjs, check-slots.mjs). Not a gate half

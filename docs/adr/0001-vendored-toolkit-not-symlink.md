@@ -37,7 +37,7 @@ category as the committed, generated `previews/registry.js`), produced by
 `vanilla-components/sync-from-web.sh`:
 
 - Each copy carries an app-safe provenance header
-  (`// canonical source: vanilla-web/<file>@<rev> sha256:<hash> - vendored copy, do not
+  (`// canonical source: vanilla-web/<file>@<rev> sha256:<hash> - @generated vendored copy, do not
   edit here`). You edit canon in `vanilla-web`, and you never edit the copy. ADR 0005 says
   why the hash, and not the rev beside it, identifies the copy.
 - A **repo-local** git config-based `pre-commit` hook runs `sync-from-web.sh --precommit`,

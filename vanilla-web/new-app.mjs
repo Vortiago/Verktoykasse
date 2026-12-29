@@ -63,7 +63,7 @@ const canon = [
  * @returns {Buffer} */
 function stamped(buf, destName, srcPath) {
   const sha256 = createHash("sha256").update(buf).digest("hex");
-  const text = `canonical source: vanilla-web/${srcPath}@${rev} sha256:${sha256} - re-copy to update, don't fork`;
+  const text = `canonical source: vanilla-web/${srcPath}@${rev} sha256:${sha256} - @generated, re-copy to update, don't fork`;
   const line = { ".js": `// ${text}`, ".mjs": `// ${text}`, ".css": `/* ${text} */`, ".html": `<!-- ${text} -->` }[extname(destName)];
   if (!line) return buf; // unknown syntax (.json) — copied byte for byte, unstamped
   const banner = Buffer.from(`${line}\n`, "utf8");
