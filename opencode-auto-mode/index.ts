@@ -12,9 +12,9 @@ import {
 } from "./evidence.ts"
 import { sessionHistory, type SessionEvidence } from "./history.ts"
 import { checkHooks } from "./hooks.ts"
-import type { Host, PermissionEvent, SessionEvent, ToolEvent } from "./host.ts"
+import type { Host, HostEvent, PermissionEvent, SessionEvent, ToolEvent } from "./host.ts"
 import { inspector } from "./inspect.ts"
-import { fileLog, logDecision, logOnly, permissionReplies, type Evaluation } from "./log.ts"
+import { fileLog, isRecommendation, logDecision, permissionReplies, type Evaluation } from "./log.ts"
 import { namesNotes, readNotes, setupCommand } from "./notes.ts"
 import { resolveOptions, type Options } from "./options.ts"
 import { describeProject, instructionPreview, type Project } from "./project.ts"
@@ -41,7 +41,7 @@ interface Checks {
 }
 
 type Decide = (event: PermissionEvent, checks: Checks) => Promise<Evaluation>
-type HookOptions = Pick<Options, "attended" | "classifyAllShell"> & { mode: Status["mode"] }
+type HookOptions = Pick<Options, "attended" | "classifyAllShell" | "logging"> & { mode: Status["mode"] }
 
 export default {
   id: "auto-mode",
@@ -53,41 +53,44 @@ export default {
       // OpenCode skips a plugin whose setup throws, and every call would then run without review.
       const message = `Auto mode is off: ${error instanceof Error ? error.message : error}`
       const attended = host.options.attended !== false
-      await installHooks(host, { mode: "misconfigured", attended, classifyAllShell: true }, async () => ({
+      const logging = host.options.logging === true
+      await installHooks(host, { mode: "misconfigured", attended, logging, classifyAllShell: true }, async () => ({
         route: "misconfigured",
         effect: attended ? "ask" : "deny",
         message,
       }))
-      await host.rpc.register(AutoMode, { status: async () => ({ mode: "misconfigured" }) })
-      return followEvents(host)
+      await host.rpc.register(AutoMode, { status: async () => ({ mode: "misconfigured", logging }) })
+      return followEvents(host, { logging })
     }
     const project = await describeProject(host.location.directory)
     const { decide, onEvent, activity } = await createDecider(host, options, project)
     await installHooks(host, options, decide)
     await host.command.transform((editor) => editor.add(setupCommand(host)))
-    const { mode, quickModel, fullModel, attended } = options
+    const { mode, quickModel, fullModel, attended, logging } = options
     await host.rpc.register(AutoMode, {
       status: async (input) => {
         const { sessionID } = input as { sessionID?: string }
-        const settings = { mode, quickModel, fullModel, attended }
+        const settings = { mode, quickModel, fullModel, attended, logging }
         return sessionID ? { ...settings, reviews: activity.list(sessionID) } : settings
       },
     })
-    return followEvents(host, onEvent)
+    return followEvents(host, options, onEvent)
   },
 }
 
-function followEvents(host: Host, onSession?: (event: SessionEvent) => Promise<void>) {
+function followEvents(host: Host, { logging }: Pick<Options, "logging">, onSession?: (event: SessionEvent) => Promise<void>) {
+  const logReply = logging ? permissionReplies(host.location) : undefined
+  const types: HostEvent["type"][] = []
+  if (logReply) types.push("permission.asked", "permission.replied")
+  if (onSession) types.push(
+    "session.compaction.started", "session.inbox.delivered", "session.tool.success", "session.revert.committed", "session.deleted",
+  )
+  if (!types.length) return
   const controller = new AbortController()
   const { signal } = controller
-  const logReply = permissionReplies(host.location)
-  const types = [
-    "permission.asked", "permission.replied", "session.compaction.started", "session.inbox.delivered",
-    "session.tool.success", "session.revert.committed", "session.deleted",
-  ] as const
   async function follow() {
     for await (const event of host.event.subscribe({ types, signal })) {
-      if (event.type === "permission.asked" || event.type === "permission.replied") logReply(event)
+      if (event.type === "permission.asked" || event.type === "permission.replied") logReply?.(event)
       else if (onSession) await lookUp(onSession(event))
     }
   }
@@ -97,17 +100,17 @@ function followEvents(host: Host, onSession?: (event: SessionEvent) => Promise<v
   return () => controller.abort()
 }
 
-async function installHooks(host: Host, { mode, attended, classifyAllShell }: HookOptions, decide: Decide) {
+async function installHooks(host: Host, { mode, attended, logging, classifyAllShell }: HookOptions, decide: Decide) {
   const calls = new Map<string, ToolEvent>()
   const prompt = attended ? "ask" : "deny"
 
   function finish(event: PermissionEvent, decision: Evaluation) {
     const configured = event.effect
-    if (!logOnly(mode, decision.route)) {
+    if (!isRecommendation(mode, decision.route)) {
       event.effect = decision.effect
       if (decision.route === "review" || decision.message) event.message = decision.message
     }
-    logDecision(event, { mode, attended, directory: host.location.directory, configured, ...decision })
+    if (logging) logDecision(event, { mode, attended, directory: host.location.directory, configured, ...decision })
   }
 
   async function reviewCall(event: PermissionEvent, checks: Checks) {
@@ -241,8 +244,11 @@ async function createDecider(host: Host, options: Options, project: Project) {
       }),
     }))
     const evidence = session.then((found) => evidenceFor(event, checks, found, project))
-    const files = fileLog(current.trace)
-    const inspect: Inspect = async (request) => files.inspect(await session, request)
+    const files = options.logging ? fileLog(current.trace) : undefined
+    const inspect: Inspect = async (request) => {
+      const source = await session
+      return files ? files.inspect(source, request) : source.inspect(request)
+    }
     const result = await review(evidence, { ...options, inspect, trace: current.trace }, host.experimental.generate.text, deadline)
     const rootID = await session.then(
       (found) => found.rootID,
@@ -258,7 +264,7 @@ async function createDecider(host: Host, options: Options, project: Project) {
       rootID: rootID === event.sessionID ? undefined : rootID,
       ...decision,
       ...result,
-      fileRequests: files.snapshot(),
+      fileRequests: files?.snapshot(),
       ms,
     }
   }

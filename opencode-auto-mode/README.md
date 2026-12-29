@@ -25,6 +25,7 @@ To let the reviewer decide, change the plugin entry in `opencode.jsonc`:
   "package": "github:Vortiago/Verktoykasse#main::path:opencode-auto-mode",
   "options": {
     "mode": "enforce",
+    "logging": false,           // true: save decision history on disk
     "quickModel": "openai/gpt-6.2-sol#low",
     "fullModel": "openai/gpt-6.2-sol#medium",
     "attended": true,           // false: deny instead of asking you
@@ -53,7 +54,11 @@ the current call. Choose **Allow once** to approve only that call.
 
 ## Decision history
 
-Keep `~/.opencode/auto-mode/log.jsonl` private. It includes commands and reasons.
+`logging` defaults to `false` in `enforce` mode and `true` in `log` mode.
+Set `"logging": true` to keep the history when you switch to `enforce`.
+Turning it off leaves the live dialog and existing history intact.
+
+Keep `~/.opencode/auto-mode/log.jsonl` private. It includes commands, reasons and technical details.
 Run the report from this folder on the server with Node.js 24. It runs offline.
 
 ```sh
@@ -72,6 +77,7 @@ The report separates log-only recommendations, applied decisions and replies.
 OpenCode can report a cancellation as a rejection. Its explicit `deny` rules
 stop calls before the plugin sees them.
 
+Use the line number to find the technical details in the same log.
 For a failed read, `fileRequests` gives the review step, path and reason.
 `private-text` gives the line number. `too-large` gives the size and limit in bytes.
 

@@ -49,7 +49,10 @@ behaviour changes or the user asks. Record the answer here for the next change.
   Match `step` to `steps[step - 1]`. A later read can fail after a successful
   script read. A [privacy match](test/plugin.test.ts) identifies a line to
   check locally. It does not prove the file contains a credential.
-- To check strictness, start with [`node audit.ts`](audit.ts). Review examples
+- Keep decisions and technical details together. The [report](audit.ts) gives
+  the log line to inspect. [Disk logging](options.ts) defaults off in `enforce`
+  and on in `log`. The live dialog works without it.
+- To check strictness, start with `node audit.ts`. Review examples
   against the original request. Risk scores alone cannot establish an error.
   Earlier logs omit local decisions and replies. Keep commands and reasons private.
 - The [permission hook](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/permission.ts#L254-L272)

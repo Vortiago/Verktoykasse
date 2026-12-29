@@ -28,7 +28,7 @@ interface Settings {
 }
 
 /** The notes steer every later review, so their protection also applies in log mode. */
-export function logOnly(mode: Status["mode"] | undefined, route: Evaluation["route"] = "review") {
+export function isRecommendation(mode: Status["mode"] | undefined, route: Evaluation["route"] = "review") {
   return mode === "log" && route !== "standing-notes" && route !== "prior-deny"
 }
 

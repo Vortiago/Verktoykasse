@@ -3,7 +3,7 @@
 import { createReadStream } from "node:fs"
 import { createInterface } from "node:readline"
 import { parseArgs } from "node:util"
-import { LOG_FILE, logOnly, logText, type Evaluation } from "./log.ts"
+import { isRecommendation, LOG_FILE, logText, type Evaluation } from "./log.ts"
 import type { Status } from "./rpc.ts"
 import type { Effect } from "./rules.ts"
 import type { Verdict } from "./verdict.ts"
@@ -81,7 +81,7 @@ function preview(value: unknown) {
 
 function describe(entry: Entry, line: number) {
   const { time, action, resources, reply, verdict, effect, configured } = entry
-  const result = logOnly(entry.mode, entry.route) ? `would ${effect} (kept ${entry.applied ?? configured})` : effect
+  const result = isRecommendation(entry.mode, entry.route) ? `would ${effect} (kept ${entry.applied ?? configured})` : effect
   const decision = reply ? `OpenCode reply: ${reply}` : `${source(entry)} · ${result}`
   const attempted = Array.isArray(entry.steps) && entry.steps.at(-1)?.model
   const facts = [
@@ -135,7 +135,7 @@ function summary() {
       return
     }
     if (!entry.effect) return
-    const recommendation = logOnly(entry.mode, entry.route)
+    const recommendation = isRecommendation(entry.mode, entry.route)
     const group = `${recommendation ? "Log only" : "Applied"} · ${source(entry)}`
     const counts = groups.get(group) ?? { allow: 0, deny: 0, ask: 0 }
     counts[entry.effect]++

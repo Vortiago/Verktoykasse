@@ -17,6 +17,7 @@ export interface Status {
   quickModel?: string | null
   fullModel?: string
   attended?: boolean
+  logging?: boolean
   reviews?: ReviewStatus[]
 }
 
@@ -37,7 +38,7 @@ export const AutoMode = {
         type: "object",
         properties: {
           mode: text, quickModel: { anyOf: [text, { type: "null" }] }, fullModel: text, attended: { type: "boolean" },
-          reviews: { type: "array", items: review },
+          logging: { type: "boolean" }, reviews: { type: "array", items: review },
         },
         required: ["mode"],
         additionalProperties: false,

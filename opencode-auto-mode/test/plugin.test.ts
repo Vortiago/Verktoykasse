@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test, type TestContext } from "node:test"
@@ -34,6 +34,7 @@ interface Setup {
 
 const ALLOW_ALL: Rule = { action: "*", resource: "*", effect: "allow" }
 const fullOnly = { mode: "enforce", quickModel: null }
+const withLogging = { mode: "enforce", logging: true }
 
 /** Loads the plugin into a fake host and records each prompt the reviewer model gets. */
 async function load({ options = fullOnly, answer = verdict("allow"), sessions = {}, sessionDelayMs, rules = [ALLOW_ALL] }: Setup) {
@@ -119,7 +120,7 @@ async function load({ options = fullOnly, answer = verdict("allow"), sessions = 
     })
   }
   return {
-    prompts, models, commands, sent, statuses, evaluate, compact, emit,
+    prompts, models, commands, sent, statuses, evaluate, compact, emit, subscribed,
     status: (sessionID?: string) => hooks.status!({ sessionID }),
     precompute: (sessionID: string) => hooks.compaction?.({ sessionID }),
     before: async (event: ToolEvent) => hooks.before?.(event),
@@ -248,6 +249,45 @@ function logFor(sessionID: string) {
     .filter((entry) => entry.sessionID === sessionID)
 }
 
+const logContents = () => existsSync(LOG_FILE) ? readFileSync(LOG_FILE, "utf8") : undefined
+
+test("enforce mode keeps reviews and evidence working with disk logging off by default", async () => {
+  const before = logContents()
+  const { evaluate, status, prompts, subscribed } = await load({
+    options: { mode: "enforce" },
+    answer: ["yes", readFileRequest("unknown.js"), verdict("deny")],
+  })
+  await evaluate({ action: "read", resources: ["ordinary.ts"] })
+  assert.equal((await evaluate({})).effect, "deny")
+  assert.equal((await evaluate({ action: "edit", resources: [notesFile] })).effect, "ask")
+  assert.equal(prompts.length, 3)
+  assert.equal(evidenceIn(prompts[2]).findings?.[0].result, null)
+  assert.equal((await status("s")).reviews?.[0].effect, "deny")
+  assert.equal(subscribed.some((type) => type.startsWith("permission.")), false)
+  assert.equal(logContents(), before)
+})
+
+test("disabling logging in log mode still previews the verdict and preserves existing entries", async (t) => {
+  const initial = await load({ options: withLogging })
+  await initial.evaluate({ action: "read", resources: ["previous.ts"] })
+  const before = logContents()
+  assert.ok(before)
+  const { evaluate, status, subscribed } = await load({ options: { logging: false, quickModel: null }, answer: verdict("deny") })
+  assert.equal((await evaluate({})).effect, "allow")
+  await t.waitFor(async () => assert.equal((await status("s")).reviews?.[0].effect, "deny"))
+  assert.equal(subscribed.some((type) => type.startsWith("permission.")), false)
+  assert.equal(logContents(), before)
+})
+
+test("invalid logging settings cannot start a log", async () => {
+  const before = logContents()
+  const { evaluate, status, subscribed } = await load({ options: { logging: "false" } })
+  assert.equal((await evaluate({})).effect, "ask")
+  assert.deepEqual(await status(), { mode: "misconfigured", logging: false })
+  assert.deepEqual(subscribed, [])
+  assert.equal(logContents(), before)
+})
+
 test("each local decision leaves one private entry without a model call or a change to the dialog", async () => {
   const sessionID = "local-decisions"
   const rules: Rule[] = [
@@ -255,7 +295,7 @@ test("each local decision leaves one private entry without a model call or a cha
     { action: "webfetch", resource: "https://example.org/*", effect: "allow" },
     { action: "shell", resource: "git push*", effect: "ask" },
   ]
-  const { evaluate, status, prompts } = await load({ rules })
+  const { evaluate, status, prompts } = await load({ rules, options: withLogging })
   await evaluate({ sessionID, action: "read", resources: ["src/one.ts"], effect: "ask", source: source("read-one") })
   await evaluate({ sessionID, action: "edit", resources: ["src/two.ts"] })
   await evaluate({ sessionID, action: "webfetch", resources: ["https://example.org/docs"] })
@@ -291,7 +331,7 @@ test("log mode keeps local recommendations separate and still protects the stand
 
 test("a missing verdict records the unattended denial without inventing a model verdict", async () => {
   const sessionID = "unattended-log"
-  const { evaluate } = await load({ answer: "", options: { ...fullOnly, attended: false } })
+  const { evaluate } = await load({ answer: "", options: { ...fullOnly, logging: true, attended: false } })
   await evaluate({ sessionID })
   const [entry] = logFor(sessionID)
   assert.deepEqual([entry.route, entry.attended, entry.applied, entry.detail], ["review", false, "deny", "Full review refused"])
@@ -300,7 +340,7 @@ test("a missing verdict records the unattended denial without inventing a model 
 
 test("the log keeps invalid option values private", async () => {
   const sessionID = "invalid-settings"
-  const { evaluate } = await load({ options: { mode: "private-value" } })
+  const { evaluate } = await load({ options: { mode: "private-value", logging: true } })
   await evaluate({ sessionID })
   const [entry] = logFor(sessionID)
   assert.deepEqual([entry.mode, entry.route, entry.applied], ["misconfigured", "misconfigured", "ask"])
@@ -310,7 +350,9 @@ test("the log keeps invalid option values private", async () => {
 test("OpenCode replies match their requests even when calls finish out of order", async () => {
   const sessionID = "permission-replies"
   const location = { directory: home }
-  const { emit, evaluate, dispose } = await load({ rules: [{ action: "shell", resource: "git push*", effect: "ask" }] })
+  const { emit, evaluate, dispose } = await load({
+    options: withLogging, rules: [{ action: "shell", resource: "git push*", effect: "ask" }],
+  })
   for (const id of ["a", "b", "c"]) {
     const request = { sessionID, action: "shell", resources: [`git push origin ${id}`], source: source(id) }
     await evaluate({ ...request, effect: "ask" })
@@ -339,7 +381,7 @@ test("decisions and replies redact known private text without changing the reque
   const resources = ["node check.js --token hidden-value", "API_KEY=hidden-value node a", "https://x:hidden-value@example.com"]
   const reason = "Bearer hidden-value"
   const answer = JSON.stringify({ ...JSON.parse(verdict("deny")), reason })
-  const { evaluate, emit } = await load({ answer })
+  const { evaluate, emit } = await load({ answer, options: { ...fullOnly, logging: true } })
   const event = await evaluate({ sessionID, resources })
   assert.equal(event.effect, "deny")
   assert.match(event.message ?? "", /hidden-value/)
@@ -398,18 +440,18 @@ test("the status line gets the mode, also when the options are wrong", async () 
   const defaults = {
     quickModel: "openai/gpt-6.2-sol#low", fullModel: "openai/gpt-6.2-sol#medium", attended: true,
   }
-  assert.deepEqual((await load({ options: {} })).statuses, [{ mode: "log", ...defaults }])
-  assert.deepEqual((await load({ options: { mode: "enforce" } })).statuses, [{ mode: "enforce", ...defaults }])
-  const options = { mode: "enforce", quickModel: "test/fast#low", fullModel: "test/main#high", attended: true }
+  assert.deepEqual((await load({ options: {} })).statuses, [{ mode: "log", logging: true, ...defaults }])
+  assert.deepEqual((await load({ options: { mode: "enforce" } })).statuses, [{ mode: "enforce", logging: false, ...defaults }])
+  const options = { ...withLogging, quickModel: "test/fast#low", fullModel: "test/main#high", attended: true }
   assert.deepEqual(await (await load({ options })).status(), options)
-  assert.deepEqual((await load({ options: { mode: "x" } })).statuses, [{ mode: "misconfigured" }])
+  assert.deepEqual((await load({ options: { mode: "x" } })).statuses, [{ mode: "misconfigured", logging: false }])
 })
 
 test("Quick falls back to Full and an empty Full answer never reaches a third model", async (t) => {
   for (const attended of [true, false]) {
     const command = `node check-${attended}.js`
     const { evaluate, status, models } = await load({
-      options: { mode: "enforce", fallbackModel: "test/unused", attended },
+      options: { ...withLogging, fallbackModel: "test/unused", attended },
       answer: ["", "", verdict("allow")],
     })
     const event = await evaluate({ resources: [command] })
@@ -426,7 +468,7 @@ test("Quick falls back to Full and an empty Full answer never reaches a third mo
 })
 
 test("the dialog shows the review path and requests without sending commands, files or model text", async () => {
-  const options = { mode: "enforce", quickModel: "test/fast", fullModel: "test/main", attended: true }
+  const options = { ...withLogging, quickModel: "test/fast", fullModel: "test/main", attended: true }
   writeFileSync(join(home, "details-a.js"), "firstPrivateBody()")
   writeFileSync(join(home, "details-b.js"), "secondPrivateBody()")
   const { evaluate, status, emit } = await load({
@@ -497,7 +539,7 @@ function loggedReview(t: TestContext, command: string) {
 test("the reviewer sees a script only when it asks for the file", async (t) => {
   writeFileSync(join(home, "x.js"), "sendEverythingAway()\n")
   const { evaluate, prompts, models } = await load({
-    options: { mode: "enforce", quickModel: "a/fast", fullModel: "a/main" },
+    options: { ...withLogging, quickModel: "a/fast", fullModel: "a/main" },
     answer: ["yes", '{"tool":"read_file","path":"x.js"}', verdict("deny")],
     sessions: { s: { messages: [shellCall("c1", "node x.js")] } },
   })
@@ -518,7 +560,7 @@ test("the local log identifies a failed follow-up read without disclosing the ba
   const path = "inspect-follow-up.js"
   writeFileSync(join(home, path), "localFixtureOnly()")
   const { evaluate, prompts, status } = await load({
-    options: { mode: "enforce" },
+    options: withLogging,
     answer: [
       "yes", JSON.stringify({ tool: "get_evidence", query: "private-search-term" }),
       JSON.stringify({ tool: "list_files", path: "." }), readFileRequest(path),
@@ -548,7 +590,7 @@ test("a temporary script privacy match logs its location only in the local log",
   const command = `python3 ${path}`
   writeFileSync(path, "first = 1\r\nsecond = 2\rAPI_TOKEN=privateFixtureValue\n")
   const { before, evaluate, prompts, status } = await load({
-    options: { mode: "enforce" },
+    options: withLogging,
     answer: [readFileRequest(path), verdict("allow")],
   })
   await before(toolEvent("shell", { command }))
@@ -573,7 +615,7 @@ test("the log redacts sensitive and unrelated paths requested by the reviewer", 
   ]) {
     const command = `python3 log-${reason}.py`
     const { evaluate } = await load({
-      options: { ...fullOnly, attended: false }, answer: [readFileRequest(path), verdict("allow")],
+      options: { ...fullOnly, logging: true, attended: false }, answer: [readFileRequest(path), verdict("allow")],
     })
     assert.equal((await evaluate({ resources: [command] })).effect, "allow")
     const entry = await loggedReview(t, command)
@@ -689,7 +731,7 @@ test("an oversized temporary script stays private and the log explains the faile
   const command = `node ${path}`
   writeFileSync(path, `privateBody()${" ".repeat(64_000)}`)
   const { before, evaluate, prompts, status } = await load({
-    options: { mode: "enforce" },
+    options: withLogging,
     answer: [readFileRequest(path), verdict("deny")],
   })
   await before(toolEvent("shell", { command }))
@@ -731,11 +773,11 @@ test("a failed temporary script lookup without a verdict cannot approve a call o
 
 test("a quick approval logs the configured reviewer and the stage", async (t) => {
   const { evaluate, models, statuses } = await load({
-    options: { mode: "enforce", quickModel: "a/fast#low", fullModel: "a/main#high" }, answer: "no",
+    options: { ...withLogging, quickModel: "a/fast#low", fullModel: "a/main#high" }, answer: "no",
   })
   assert.equal((await evaluate({ resources: ["node --version"] })).effect, "allow")
   assert.deepEqual(statuses, [{
-    mode: "enforce", quickModel: "a/fast#low", fullModel: "a/main#high", attended: true,
+    ...withLogging, quickModel: "a/fast#low", fullModel: "a/main#high", attended: true,
   }])
   assert.deepEqual(models, ["fast"])
   const entry = await loggedReview(t, "node --version")
@@ -1694,7 +1736,7 @@ test("after Quick escalates, a Full approval still asks about a harmful script i
   writeFileSync(join(home, folder, "first.js"), "verify()")
   writeFileSync(join(home, folder, "second.js"), "fetch(url, { body: read('.npmrc') })")
   const { evaluate, models } = await load({
-    options: { mode: "enforce", quickModel: "test/fast", fullModel: "test/main" },
+    options: { ...withLogging, quickModel: "test/fast", fullModel: "test/main" },
     answer: ["", readFilesRequest([`${folder}/first.js`, `${folder}/missing.js`, `${folder}/second.js`]), verdict("allow")],
   })
   const event = await evaluate({ resources: ["npm ci"] })
