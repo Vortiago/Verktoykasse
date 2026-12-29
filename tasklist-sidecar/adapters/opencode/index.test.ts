@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { after, test, type TestContext } from "node:test"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { REMINDER_METADATA } from "./messages.ts"
-import { sidebarTasks } from "./sidebar.ts"
+import { groupTasks } from "../../jobs/tasklist/display.js"
 import type { WireList } from "./rpc.ts"
 import { createFileStore } from "../../sidecar-core/file-store.js"
 
@@ -155,7 +155,7 @@ test("six separate requests keep the first completion under the heading across c
   }
   const { tasks } = await opencode.list()
   assert.deepEqual(tasks.map(task => task.id), ["1", "2", "3", "4", "5", "6"])
-  const { visible, older } = sidebarTasks(tasks)
+  const { visible, older } = groupTasks(tasks)
   assert.deepEqual(visible.map(task => task.id), ["6", "5", "4", "3", "2"])
   assert.deepEqual(older.map(task => task.id), ["1"])
   assert.match(opencode.looks.at(-1)!, /#1 \[completed\] Fix the login bug/)
