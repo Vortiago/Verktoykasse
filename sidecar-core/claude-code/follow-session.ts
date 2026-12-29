@@ -57,17 +57,21 @@ const SESSION = "session"
 const MAX_ROWS = 4_096
 const MAX_REPLY_TOKENS = 8_192
 
-/** Call it once in `register`. Nothing runs until `attachSession`. */
-export function followSession<Data>(on: On, parts: Parts<Data>): Follower<Data> {
+export function createFollower<Data>(parts: Parts<Data>): Follower<Data> {
   const follower: Follower<Data> = { parts, refresh: () => follower.live?.look("refresh") }
+  return follower
+}
+
+/** Call it once in `register`. Nothing runs until `attachSession`. */
+export function followSession<Data>(on: On, follower: Follower<Data>) {
   /** Typed during the turn, and not yet delivered to the model. */
   let typed: string[] = []
 
-  on("prompt.submit", ($, e, next) => {
+  on("prompt.submit", (_, e, next) => {
     if (e.turnId && e.origin.kind !== "plugin") typed.push(e.text)
     return next(e)
   })
-  on("session.append", { door: ["prompt", "delivery"] }, async ($, e, next) => {
+  on("session.append", { door: ["prompt", "delivery"] }, async (_, e, next) => {
     const appended = await next(e)
     if (e.agentId) return appended
     const text = JSON.stringify(e.message.content)
@@ -79,32 +83,31 @@ export function followSession<Data>(on: On, parts: Parts<Data>): Follower<Data> 
     }
     return appended
   })
-  on("turn.start", ($, e, next) => {
+  on("turn.start", (_, e, next) => {
     if (!e.agentId) follower.live?.startTurn()
     return next(e)
   })
-  on("classic.Stop", ($, e, next) => {
+  on("classic.Stop", (_, e, next) => {
     if (follower.live) {
       follower.live.waitsForOthers = Boolean(e.background_tasks?.length || e.session_crons?.length) || e.permission_mode === "plan"
     }
     return next(e)
   })
-  on("turn.complete", ($, e, next) => {
+  on("turn.complete", (_, e, next) => {
     if (!e.agentId) {
       follower.live?.endTurn()
       follower.live?.look(e.reason === "answer" ? "turnEnded" : "turnStopped")
     }
     return next(e)
   })
-  on("session.compact", async ($, e, next) => {
+  on("session.compact", async (_, e, next) => {
     if (!e.agentId) await follower.live?.keepBeforeCompaction()
     return next(e)
   })
-  on("session.end", ($, e, next) => {
+  on("session.end", (_, e, next) => {
     follower.live?.forget()
     return next(e)
   })
-  return follower
 }
 
 /** Call it in `session.start`, which also runs again after a reload. */

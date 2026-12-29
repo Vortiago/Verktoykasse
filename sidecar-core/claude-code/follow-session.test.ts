@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Job } from "../sidecar.js"
-import { attachSession, followSession, type View } from "./follow-session.ts"
+import { attachSession, createFollower, followSession, type View } from "./follow-session.ts"
 import type { Row } from "./transcript.ts"
 
 type Hook = ($: unknown, e: Record<string, unknown>, next: (e: unknown) => Promise<unknown>) => Promise<unknown>
@@ -38,10 +38,11 @@ function session({ isInteractive = true, saved = null as View<string[]> | null }
       : Promise.resolve() },
   }
   const on = (event: string, ...rest: unknown[]) => { hooks.set(event, [...hooks.get(event) ?? [], rest.at(-1) as Hook]) }
-  const follower = followSession(on as never, {
+  const follower = createFollower({
     self: "demo", job, model: "haiku", effort: "low", retryDelaysMs: [0],
     timeout: { ms: 60_000, problem: "Timed out." }, readTool: use => use.text,
   })
+  followSession(on as never, follower)
   const emit = async (event: string, e: Record<string, unknown> = {}, during = () => {}) => {
     for (const hook of hooks.get(event) ?? []) await hook($, e, async () => during())
     await settle()
