@@ -8,7 +8,7 @@
     "./tui": "./tui.tsx"
   },
   "scripts": {
-    "check": "tsc --noEmit && node --test test/sidebar.test.ts"
+    "check": "tsc --noEmit && node --test test/*.test.ts"
   },
   "dependencies": {
     "@opencode/plugin": "2.6.7"

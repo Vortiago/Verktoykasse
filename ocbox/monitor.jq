@@ -24,7 +24,8 @@ def results:
 
 split("\u0000")[:3] | map(try fromjson catch null) as [$state, $list, $summary]
 | (try ($list | tasks) catch []) as $tasks
-| $meta | {worker, session, project, model, $status, activity: (try activity($state) catch "unknown")}
+| $meta | {worker, session, project, model, branch, allowWork: (.allowWork // false), $status,
+           activity: (try activity($state) catch "unknown")}
 # Only monitor returns sidecar text. The listing contains the parent ID and counts.
 | if $ARGS.named | has("coordinator") then
     . + {revision: $meta.revision, coordinator: ($ARGS.named.coordinator | select(. != "")) // null,

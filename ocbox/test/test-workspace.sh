@@ -16,6 +16,9 @@ second=$(ocbox spawn)
 a=$(jq -er .worker <<<"$first")
 b=$(jq -er .worker <<<"$second")
 [[ $a != "$b" ]]
+for name in "$a" "$b"; do
+  [[ $(podman exec "$name" git branch --show-current) == "ocfleet/${name#ocbox-}" ]]
+done
 ocbox list | jq -es --arg a "$a" --arg b "$b" 'map(.worker) | sort == ([$a,$b] | sort)' >/dev/null
 ocbox list --threads | jq -es 'length == 2 and all(has("coordinator") and .coordinator == null)' >/dev/null
 

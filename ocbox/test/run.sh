@@ -9,6 +9,11 @@ done
 bash test-image.sh
 bash test-guards.sh
 bash test-workspace.sh
+if command -v node >/dev/null && node -p 'process.features.typescript' | grep -Eq 'strip|transform'; then
+  bash test-backup.sh
+else
+  echo 'skip: the offline Git proxy test needs Node with TypeScript support'
+fi
 bash test-monitor.sh
 bash test-messages.sh
 if command -v tmux >/dev/null && command -v opencode >/dev/null; then

@@ -16,12 +16,14 @@ http.createServer(async (request, response) => {
   if (request.method === "GET") return response.end("ready")
   let body = ""
   for await (const chunk of request) body += chunk
-  const { messages, model, stream, tools } = JSON.parse(body)
+  const { messages, model, stream, tools, effort } = JSON.parse(body)
   let content = sidecarReply
   if (tools?.length) {
-    const token = messages.at(-1).content.match(/token: ([\w-]+)/)?.[1]
+    const last = messages.at(-1)?.content
+    const text = Array.isArray(last) ? last.map(part => part?.text).join(" ") : last
+    const token = typeof text === "string" ? text.match(/token: ([\w-]+)/)?.[1] : undefined
     if (token?.startsWith("hold-")) await release.promise
-    content = `received ${token}`
+    content = effort === "medium" ? `received ${token}` : `unexpected effort: ${effort}`
   }
   if (!stream) {
     response.writeHead(200, { "Content-Type": "application/json" })

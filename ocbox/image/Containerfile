@@ -14,7 +14,7 @@ RUN apk add --no-cache bash ca-certificates coreutils curl git jq ripgrep tar \
     && adduser -D -u 1000 worker \
     && mkdir /workspace \
     && chown worker:worker /workspace
-COPY --chmod=755 ocbox-start /usr/local/bin/ocbox-start
+COPY --chmod=755 ocbox-start ocfleet-web /usr/local/bin/
 COPY --from=sidecars /opt/ocbox /opt/ocbox
 
 ENV HOME=/home/worker

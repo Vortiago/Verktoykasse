@@ -5,7 +5,7 @@ source "$(dirname "$0")/fixture.sh"
 export OCBOX_CONFIG="$tmp/opencode.json"
 cat >"$OCBOX_CONFIG" <<'JSON'
 {
-  "model": "fixture/echo",
+  "model": "fixture/echo#medium",
   "plugins": ["/unrelated-host-plugin"],
   "providers": {
     "unrelated": {"name": "Do not copy", "settings": {"apiKey": "unused-fixture-key"}},
@@ -13,14 +13,15 @@ cat >"$OCBOX_CONFIG" <<'JSON'
       "name": "Test fixture",
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {"baseURL": "http://127.0.0.1:7812/v1", "apiKey": "fixture"},
-      "models": {"echo": {"name": "Echo"}}
+      "models": {"echo": {"name": "Echo", "variants": [{"id":"medium", "body":{"effort":"medium"}}]}}
     }
   }
 }
 JSON
 export OPENCODE_SESSION_ID=ses_coordinator
-first=$(ocbox spawn)
+first=$(ocbox spawn --model fixture/echo#medium)
 second=$(ocbox spawn)
+jq -es 'all(.[]; .model == "fixture/echo#medium")' <<<"$first"$'\n'"$second" >/dev/null
 worker=$(jq -er .worker <<<"$first")
 session=$(jq -er .session <<<"$first")
 url=$(jq -er .endpoint <<<"$first")
@@ -47,14 +48,14 @@ request -f -K - "$other_url/api/session" <<<"user = opencode:$(<"$other/password
   jq -e --arg id "$other_session" '(.data | map(.id)) == [$id]' >/dev/null
 request -f -K - "$url/api/session/$session" <<<"user = opencode:$(<"$record/password")" |
   jq -e --arg id "$session" '.data | .id == $id and .location.directory == "/workspace"
-    and .model.providerID == "fixture" and .model.id == "echo"
+    and .model.providerID == "fixture" and .model.id == "echo" and .model.variant == "medium"
     and any(.permissions[]; .action == "*" and .effect == "ask")' >/dev/null
 
 start_provider() {
   local target=$1 item=$2 first_token=$3
   podman exec "$target" jq -e '(.providers | keys) == ["fixture"]
     and (.plugins | map(.package)) == ["/opt/ocbox/tasklist-sidecar","/opt/ocbox/summary-sidecar"]
-    and all(.plugins[]; .options.model == "fixture/echo")' /home/worker/.config/opencode/opencode.json >/dev/null
+    and all(.plugins[]; .options == {"model":"fixture/echo","effort":"medium"})' /home/worker/.config/opencode/opencode.json >/dev/null
   podman exec -d "$target" node -e "$(cat "$here/model.cjs")" "$item" "$first_token" >/dev/null
   podman exec "$target" curl -fs --retry 5 --retry-connrefused --retry-delay 1 \
     --max-time 3 http://127.0.0.1:7812/ >/dev/null || { echo 'test provider did not start' >&2; exit 1; }
@@ -98,6 +99,20 @@ if ocbox messages "$worker" ses_other "$session" >"$tmp/out" 2>/dev/null; then e
 if ocbox messages "$worker" "$OPENCODE_SESSION_ID" "$other_session" >"$tmp/out" 2>/dev/null; then exit 1; fi
 [[ ! -s $tmp/out ]]
 [[ $(ocbox result "$other_worker") == null ]]
+for action in result destroy requests; do
+  if OPENCODE_SESSION_ID=ses_other ocbox "$action" "$worker" >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
+  grep -q coordinator "$tmp/error"
+  [[ ! -s $tmp/out ]]
+done
+if OPENCODE_SESSION_ID=ses_other ocbox send "$worker" 'Wrong owner' >/dev/null 2>&1; then exit 1; fi
+if OCBOX_SESSION="$other_session" ocbox result "$worker" >/dev/null 2>&1; then exit 1; fi
+request -f -K - "$url/api/session/$session/permission" --json '{"action":"edit","resources":["/workspace/other"]}' \
+  <<<"user = opencode:$(<"$record/password")" | jq -e '.data.effect == "ask"' >/dev/null
+permission=$(ocbox requests "$worker" | jq -er 'select(length == 1) | .[0] | select(.action=="edit") | .id')
+if OPENCODE_SESSION_ID=ses_other ocbox reply "$worker" "$permission" once >/dev/null 2>&1; then exit 1; fi
+if ocbox reply "$worker" "$permission" always >/dev/null 2>&1; then exit 1; fi
+ocbox reply "$worker" "$permission" reject
+ocbox requests "$worker" | jq -e 'length == 0' >/dev/null
 request -f -K - "$url/api/session/$session/prompt" --json '{"text":"queued","resume":false}' \
   <<<"user = opencode:$(<"$record/password")" >/dev/null
 [[ $(ocbox result "$worker") == null ]]

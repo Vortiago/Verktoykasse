@@ -1,0 +1,6 @@
+{
+  "name": "ocfleet-worker-proxy",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./index.ts" }
+}

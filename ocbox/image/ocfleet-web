@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Send a public URL or a search query to this thread's host reviewer.
+set -euo pipefail
+case ${1:-} in
+  fetch) field=url ;;
+  search) field=q ;;
+  draft) field=title ;;
+  *) echo 'usage: ocfleet-web fetch HTTPS_URL | search QUERY | draft TITLE < BODY_FILE' >&2; exit 2 ;;
+esac
+[[ $# == 2 && -n $2 ]] || { echo "expected one value for $1" >&2; exit 2; }
+proxy="$HOME/.ocfleet-proxy.json"
+[[ -f $proxy ]] || { echo 'expected a profiled worker' >&2; exit 1; }
+port=$(jq -er '.port | numbers' "$proxy")
+authorisation() {
+  jq -r '"header = \"Authorization: Bearer \(.token)\""' "$proxy"
+}
+request() {
+  # Allow a minute for the local review and 30 seconds for the public read.
+  curl -q --config <(authorisation) --noproxy '*' --max-time 95 --fail-with-body --silent --show-error "$@"
+}
+if [[ $1 == draft ]]; then
+  jq -Rs --arg title "$2" '{$title,body:.}' | request --json @- "http://127.0.0.1:$port/pull-request"
+else
+  request --get --data-urlencode "$field=$2" "http://127.0.0.1:$port/$1"
+fi

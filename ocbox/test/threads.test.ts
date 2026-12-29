@@ -1,0 +1,83 @@
+// Exercise the registered tools with a disposable launcher. No host project or real provider is involved.
+import assert from "node:assert/strict"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test, type TestContext } from "node:test"
+import type { Plugin } from "@opencode/plugin"
+import type { Info, ToolContext, ToolEditor } from "@opencode/plugin/promise/tool"
+import { registerThreads } from "../threads.ts"
+
+const target = { worker: "ocbox-a1234567", session: "ses_worker" }
+const task = "--task 'quoted' $(exit 1)\nsecond line"
+const launch = { project: "Demo", model: "openai/gpt-6.2-sol#medium", requestID: "watch", task }
+const call = { sessionID: "ses_owner", agent: "build", messageID: "msg_test", id: "tool_test" } as ToolContext
+
+async function tools(t: TestContext, handler: string) {
+  const folder = await mkdtemp(join(tmpdir(), "test launcher's directory "))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const launcher = join(folder, "launcher.sh")
+  await writeFile(launcher, `set -eu\n[[ $OPENCODE_SESSION_ID == ses_owner ]]\n${handler}`)
+  const entries = new Map<string, Info>()
+  const permissions: Array<{ sessionID: string, action: string, resources: string[] }> = []
+  const ctx = {
+    tool: { transform: (apply: (editor: Partial<ToolEditor>) => void) =>
+      apply({ add: definition => { entries.set(definition.name, definition) } }) },
+    permission: { assert: (permission: typeof permissions[number]) => permissions.push(permission) },
+  } as unknown as Plugin.Context
+  await registerThreads(ctx, launcher)
+  const execute = async (name: string, input: object) => {
+    const answer = await entries.get(name)!.execute(input, call)
+    return JSON.parse(String(answer.content))
+  }
+  return { execute, permissions }
+}
+
+test("spawn_thread passes one literal task, requests work permission and returns only public fields", async t => {
+  const { execute, permissions } = await tools(t, `
+    [[ $# == 10 && $1 == spawn && $2 == --project && $3 == Demo && $4 == --model ]]
+    [[ $5 == openai/gpt-6.2-sol#medium && $6 == --allow-work && $7 == --request-id && $8 == watch && $9 == -- ]]
+    [[ \${10} == "$(cat <<'TEXT'
+${task}
+TEXT
+)" ]]
+    echo '{"worker":"ocbox-a1234567","session":"ses_worker","model":"openai/gpt-6.2-sol#medium","allowWork":true,
+      "branch":"ocfleet/a1234567","revision":"abc","endpoint":"private","password":"private"}'
+  `)
+  assert.deepEqual(await execute("spawn_thread", { ...launch, allowWork: true }), {
+    ...target, branch: "ocfleet/a1234567", revision: "abc", allowWork: true, model: launch.model,
+    accepted: true, requestID: "watch", reused: false,
+  })
+  assert.equal(permissions[0].sessionID, "ses_owner")
+  assert.equal(permissions[0].action, "spawn_thread")
+  assert.deepEqual(permissions[0].resources, ["Demo:openai/gpt-6.2-sol#medium:work"])
+})
+
+test("a failed launch names the blocker without echoing task arguments or host errors", async t => {
+  const { execute, permissions } = await tools(t, `
+    [[ $6 == --request-id ]]
+    echo 'private diagnostic' >&2
+    echo 'ocbox: unknown project: Demo' >&2
+    exit 1
+  `)
+  await assert.rejects(execute("spawn_thread", launch), { message: "ocbox: unknown project: Demo" })
+  await assert.rejects(execute("spawn_thread", { ...launch, project: "../Demo" }), /valid project/)
+  await assert.rejects(execute("spawn_thread", { ...launch, model: "openai/model" }), /model and effort/)
+  await assert.rejects(execute("spawn_thread", { ...launch, requestID: "../duplicate" }), /request ID/)
+  assert.equal(permissions.length, 1)
+  assert.deepEqual(permissions[0].resources, ["Demo:openai/gpt-6.2-sol#medium:ask"])
+})
+
+test("follow-ups and results require both IDs and return pending requests", async t => {
+  const { execute } = await tools(t, `
+    [[ $OCBOX_SESSION == ses_worker && $2 == ocbox-a1234567 ]]
+    case $1 in
+      result) echo null ;;
+      requests) echo '[{"id":"per_one","action":"edit"}]' ;;
+      send) [[ $3 == "Please continue" ]] && echo '{"id":"msg_prompt"}' ;;
+    esac
+  `)
+  assert.deepEqual(await execute("send_thread", { ...target, text: "Please continue" }), { ...target, promptID: "msg_prompt" })
+  assert.deepEqual(await execute("thread_result", target), { ...target, reply: null, requests: [{ id: "per_one", action: "edit" }] })
+  await assert.rejects(execute("thread_result", { ...target, session: "ses_wrong" }), /could not confirm result/)
+})

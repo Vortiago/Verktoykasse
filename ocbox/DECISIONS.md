@@ -1,0 +1,50 @@
+# ocfleet decisions
+
+## 29 December 2026: who owns the work
+
+Atle uses [Claude Code Projects](https://code.claude.com/docs/en/claude-projects#how-a-project-is-organized) as the reference.
+The coordinator stays in the conversation. Each independent task goes to a full OpenCode thread in a rootless Podman container.
+The thread owns investigation, implementation, tests and delivery. Route follow-ups to the original thread.
+On a launch-only request, confirm the thread and stop. If the launch fails, report the blocker. Never substitute local work or subagents.
+Closing the terminal leaves delegated work running within approved limits. Permission changes still require approval.
+
+## 29 December 2026: model and repository access
+
+Atle chose the signed-in host OpenCode for model calls. Keep provider credentials on the host.
+Pass the requested model and effort to the thread independently of the coordinator and the model used by the software it builds.
+The worker runs its own tools. It receives no general access to the host OpenCode service, login database or Podman socket.
+
+Atle wants normal Git commands in every thread. The host proxy binds the thread to the attached GitHub repository and its own branch.
+Allow fetch and pull from the repository's branches. Allow ordinary pushes only to the thread branch.
+Reject branch deletion, history rewrites and changes to other branches. Keep GitHub credentials on the host.
+Commit and push often. Record the last confirmed remote commit. An unpushed commit is at risk if the worker disappears.
+
+## 29 December 2026: permissions and web access
+
+Atle approved sandbox edits and shell commands for the PR watcher thread. Keep permissions specific to each thread.
+The goal is native OpenCode auto mode inside the container, with the host controlling outbound requests.
+Allow package downloads, SearXNG searches and public web reads. Limit external writes to specific approved operations.
+Atle suggested using the auto-mode reviewer as a library in the proxy. A model verdict cannot grant access outside those limits.
+The host reuses the [policy](../opencode-auto-mode/prompt.ts) and [verdict parser](../opencode-auto-mode/verdict.ts).
+Send only the proposed public URL or query to the configured reviewer. Require an explicit low-risk approval.
+Use Koishi at low effort for web review in the Verktoykasse profile. The worker still runs Sol at medium effort.
+SearXNG needs a trusted base URL. Keep search disabled until the project supplies one.
+
+The proxy constructs each request. It never forwards arbitrary worker headers, redirects or web request bodies.
+The npm registry, model and Git operations have fixed destinations. GitHub draft creation needs work approval and `draftPR: true`.
+The host supplies the repository and branch. Returning the existing pull request prevents duplicate drafts.
+
+## 29 December 2026: retries
+
+The [coordinator tools](threads.ts) take ownership from the caller. A request ID identifies one task within that session.
+Store the task and branch before sending the prompt. An uncertain admission requires checking the original worker.
+Keep a launch lock until OpenCode accepts the prompt. Close the descriptor for Podman so the running container cannot retain it.
+
+## Recovery
+
+The task survives a failed run. Keep its goal, source revision, branch, decisions and last confirmed result outside the container.
+Check the remote tip and any pull request before replacing an interrupted worker. Preserve the branch and avoid duplicate work.
+The [runner checklist](https://github.com/mattpocock/skills/blob/558baad362af1352fb24c7998d758ba15ed8d581/skills/in-progress/software-factory/RUNNERS.md#the-questions-that-decide-the-slot)
+and the [coordinator guide](https://github.com/mattpocock/skills/blob/558baad362af1352fb24c7998d758ba15ed8d581/skills/in-progress/ea/SKILL.md) informed this decision.
+
+Keep the README short. It describes current behaviour and usage. Track pending work and evidence in the local ocfleet plan.

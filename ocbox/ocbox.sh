@@ -4,17 +4,22 @@ set -euo pipefail
 umask 077
 here=$(dirname "$(readlink -f "$0")")
 state=${XDG_STATE_HOME:-$HOME/.local/state}/ocbox
+profile=''
 
 usage() {
   cat <<'USAGE'
-Usage: bash ocbox.sh build | spawn [TASK] | list [--threads]
+Usage: bash ocbox.sh build [--project NAME]
+       bash ocbox.sh spawn [--project NAME] [--model PROVIDER/MODEL[#EFFORT]] [--allow-work] [--request-id ID] [--] [TASK]
+       bash ocbox.sh list [--threads]
        bash ocbox.sh monitor COORDINATOR_SESSION
        bash ocbox.sh messages WORKER COORDINATOR_SESSION WORKER_SESSION [CURSOR]
        bash ocbox.sh send WORKER TASK | result WORKER | destroy WORKER
+       bash ocbox.sh requests WORKER | reply WORKER REQUEST_ID once|reject
 
 Run build and spawn in a Git project with a reviewed .opencode/Containerfile.
-Set OCBOX_CONFIG to a dedicated OpenCode JSON file with a model before
-spawning a worker that needs to receive prompts.
+Use --project for host inference and a restricted network. Only with explicit
+approval, add --allow-work for edits and shell commands in that worker.
+OCBOX_CONFIG selects a dedicated provider and ordinary networking instead.
 Every worker loads the task and summary sidecars. Both use the selected model.
 USAGE
 }
@@ -30,13 +35,23 @@ require_rootless() {
 }
 
 select_project() {
-  local hash trees
+  local hash trees directory
+  if [[ $# == 1 ]]; then
+    [[ $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || fail 'expected a project name'
+    profile="${XDG_CONFIG_HOME:-$HOME/.config}/ocbox/projects/$1.json"
+    [[ -f $profile && ! -L $profile ]] || fail "unknown project: $1"
+    directory=$(jq -er '.directory | strings | select(startswith("/"))' "$profile") || fail 'expected an absolute project directory'
+    cd "$directory"
+  fi
   project=$(git rev-parse --show-toplevel)
   recipe="$project/.opencode/Containerfile"
+  if [[ -n $profile ]]; then
+    recipe=$(jq -er --arg recipe "$recipe" '.containerfile // $recipe | strings | select(startswith("/"))' "$profile")
+  fi
   [[ -f $recipe && ! -L $recipe ]] || fail "expected a project Containerfile at $recipe"
   toolbox=$(git -C "$here/.." rev-parse --verify HEAD)
   trees=$(git -C "$here/.." rev-parse "$toolbox:tasklist-sidecar" "$toolbox:summary-sidecar")
-  hash=$({ echo "$trees"; cat "$here/image/Containerfile" "$here/image/ocbox-start" "$recipe"; } | sha256sum)
+  hash=$({ echo "$trees"; cat "$here/image/"{Containerfile,ocbox-start,ocfleet-web} "$recipe"; } | sha256sum)
   image="localhost/ocbox-project:${hash%% *}"
 }
 
@@ -47,28 +62,68 @@ build() (
   mkdir "$context/base" "$context/empty"
   # Only the committed sidecars enter the base image. The project recipe still gets an empty context.
   git -C "$here/.." archive "$toolbox" tasklist-sidecar summary-sidecar | tar -xf - -C "$context/base"
-  cp "$here/image/"{Containerfile,ocbox-start} "$context/base/"
+  cp "$here/image/"{Containerfile,ocbox-start,ocfleet-web} "$context/base/"
   podman build -q --http-proxy=false --pull=missing -t localhost/ocbox-base:1 "$context/base" >/dev/null
   podman build -q --http-proxy=false --pull=never -t "$image" -f - "$context/empty" <"$recipe" >/dev/null
   echo "$image"
 )
 
+start_proxy() {
+  local location deadline
+  jq -ce --arg requested "$requested" --argjson work "$allow_work" '
+    .model as $default
+    | if $requested != "" and $requested != $default then error("expected the approved model and effort") else . end
+    | select(.model | test("^openai/[a-zA-Z0-9._-]+#[a-zA-Z0-9_-]+$"))
+    | {model,repository,reviewModel,searxng,draftPR:($work and .draftPR == true)}
+  ' "$profile" >"$record/route.json" || fail 'expected an approved model and effort (openai/model#effort)'
+  mkdir "$record/relay"
+  jq -n --arg plugin "$here/proxy" '{
+    plugins:[$plugin],providers:{openai:{settings:{encoding:"none",transport:"http"}}}
+  }' >"$record/relay/opencode.json"
+  location=$(jq -rn --arg path "$record/relay" '$path | @uri')
+  opencode api get "/api/plugin?location%5Bdirectory%5D=$location" >/dev/null || fail 'could not reach the host OpenCode service'
+  deadline=$((SECONDS + 20))
+  until [[ -s $record/relay.json ]]; do
+    [[ ! -s $record/relay.error ]] || fail "$(<"$record/relay.error")"
+    (( SECONDS < deadline )) || fail 'host OpenCode did not start the worker proxy'
+    sleep 0.1
+  done
+  proxy_port=$(jq -er '.port | numbers | select(. > 0 and . <= 65535)' "$record/relay.json")
+  jq -es '.[0] + {git:(.[1].repository != null)}' \
+    "$record/relay.json" "$record/route.json" >"$record/seed/proxy.json"
+}
+
 worker_provider() {
+  if [[ -n $profile ]]; then
+    jq -es '.[0].model as $model | .[1] | {
+      model:$model,
+      providers:{openai:{settings:{
+        apiKey:.token, baseURL:"http://127.0.0.1:\(.port)/v1", transport:"http", encoding:"none"
+      }}}
+    }' "$record/route.json" "$record/relay.json"
+    return
+  fi
   if [[ -z ${OCBOX_CONFIG:-} ]]; then
     echo '{}'
     return
   fi
-  jq -se '
+  jq -se --arg requested "$requested" '
     select(length == 1) | .[0]
-    | (.model | strings | capture("^(?<provider>[^/[:space:]]+)/[^[:space:]#]+$").provider) as $provider
+    | (.model | strings | split("#")[0]) as $approved
+    | if $requested != "" then .model = $requested else . end
+    | (.model | strings | capture("^(?<provider>[^/#[:space:]]+)/[^#[:space:]]+(#[^#[:space:]]+)?$").provider) as $provider
+    | if (.model | split("#")[0]) != $approved then error("requested model differs from the approved model") else . end
     | {model, providers: ((.providers // {}) | with_entries(select(.key == $provider)))}
-  ' <"$OCBOX_CONFIG" || fail 'expected a provider/model in OCBOX_CONFIG'
+  ' <"$OCBOX_CONFIG" || fail 'expected an approved model in OCBOX_CONFIG (provider/model or provider/model#effort)'
 }
 
 worker_config() {
   local target=$1
   worker_provider | jq -e '
-    (if .model then {model} else {} end) as $options
+    (if .model then
+       (.model | split("#")) as [$name,$effort]
+       | {model:$name} + if $effort then {effort:$effort} else {} end
+     else {} end) as $options
     | .plugins = (["tasklist-sidecar", "summary-sidecar"] | map({package:("/opt/ocbox/" + .), $options}))
   ' >"$target"
   model=$(jq -r '.model // ""' "$target")
@@ -79,6 +134,7 @@ prepare_seed() {
   mkdir "$seed"
   od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$record/password"
   cp "$record/password" "$seed/"
+  if [[ -n $profile ]]; then start_proxy; fi
   worker_config "$seed/opencode.json"
   # Send exactly the commit and its tree. A full clone also exposes unrelated history.
   git rev-list --objects --no-object-names -1 "$revision" |
@@ -86,12 +142,14 @@ prepare_seed() {
 }
 
 start_container() {
+  local network=pasta:--no-map-gw,--map-guest-addr,none
+  if [[ -n $proxy_port ]]; then network+=",--splice-only,-T,$proxy_port,-U,none"; fi
   podman create --pull=never --name "$worker" --cidfile "$record/container" \
     --user worker:worker --workdir /workspace --env HOME=/home/worker \
     --init --cap-drop=all --security-opt=no-new-privileges --image-volume=ignore \
     --cpus 2 --memory 4g --pids-limit 512 --http-proxy=false \
-    --network=pasta:--no-map-gw,--map-guest-addr,none --no-hosts --publish 127.0.0.1::4096 \
-    --entrypoint /usr/local/bin/ocbox-start "$image" "$revision" "$(git rev-parse --show-object-format)" >/dev/null
+    --network="$network" --no-hosts --publish 127.0.0.1::4096 \
+    --entrypoint /usr/local/bin/ocbox-start "$image" "$revision" "$(git rev-parse --show-object-format)" "$branch" >/dev/null
   container=$(<"$record/container")
   podman cp "$record/seed" "$container:/home/worker/"
   rm -r -- "$record/seed"
@@ -123,27 +181,58 @@ wait_for_server() {
   done
 }
 
+model_variants() {
+  local deadline=$((SECONDS + 10)) variants
+  # The model inventory can be empty until provider plugins finish loading.
+  while (( SECONDS < deadline )); do
+    variants=$(api model | jq -c --arg name "$1" '
+      .data[] | select(.providerID + "/" + .id == $name and .capabilities.tools == true)
+      | [.variants[].id]') || fail 'could not query the worker model inventory'
+    if [[ -n $variants ]]; then echo "$variants"; return; fi
+    sleep 0.25
+  done
+  fail "model unavailable for tools in worker: $1"
+}
+
+session_model() {
+  local name=${model%%#*} effort='' variants
+  if [[ -z $model ]]; then echo '{}'; return; fi
+  if [[ $model == *'#'* ]]; then effort=${model#*#}; fi
+  variants=$(model_variants "$name") || return 1
+  if [[ -n $effort ]] && ! jq -e --arg effort "$effort" 'index($effort) != null' <<<"$variants" >/dev/null; then
+    fail "unsupported effort for $name: $effort (available: $variants)"
+  fi
+  jq -cn --arg providerID "${name%%/*}" --arg id "${name#*/}" --arg variant "$effort" '
+    {model: ({$providerID,$id} + if $variant != "" then {$variant} else {} end)}'
+}
+
 create_session() {
-  local body
-  body=$(jq -cn --arg title "$worker" --arg model "$model" '
+  local body selection
+  selection=$(session_model)
+  body=$(jq -cn --arg title "$worker" --argjson selection "$selection" --argjson work "$allow_work" '
     {title:$title, location:{directory:"/workspace"},
      permissions:[{action:"*",resource:"*",effect:"ask"},
                   {action:"read",resource:"*",effect:"allow"},
                   {action:"read",resource:"*.env*",effect:"ask"},
                   {action:"glob",resource:"*",effect:"allow"},
                   {action:"grep",resource:"*",effect:"allow"}]}
-    + if $model == "" then {} else
-        {model:($model | capture("^(?<providerID>[^/]+)/(?<id>.+)$"))}
-      end')
+    | if $work then .permissions += [
+        {action:"edit",resource:"*",effect:"allow"},
+        {action:"shell",resource:"*",effect:"allow"},
+        {action:"external_directory",resource:"*",effect:"allow"}
+      ] else . end
+    + $selection')
   session=$(api session --json "$body" |
-    jq -er '.data | select(.location.directory == "/workspace") | .id | select(test("^ses_[a-zA-Z0-9]+$"))') ||
-    fail 'could not create an OpenCode session in /workspace'
+    jq -er --argjson selection "$selection" --argjson permissions "$(jq -c .permissions <<<"$body")" '
+      .data | select(.location.directory == "/workspace" and .permissions == $permissions)
+      | select($selection.model == null or .model == $selection.model) | .id | select(test("^ses_[a-zA-Z0-9]+$"))') ||
+    fail 'could not create an OpenCode session with the requested model and permissions in /workspace'
 }
 
 send_task() {
-  [[ -n $model ]] || fail 'spawn with OCBOX_CONFIG to select a model before sending tasks'
+  [[ -n $model ]] || fail 'select a project or OCBOX_CONFIG at launch before sending tasks'
   api "session/$session/prompt" --json "$(jq -cn --arg text "$1" '{text:$text}')" |
-    jq -ec --arg session "$session" '.data | select(.sessionID == $session) | {sessionID,id}'
+    jq -ec --arg session "$session" '.data | select(.sessionID == $session and (.id | strings | length > 0)) | {sessionID,id}'
 }
 
 remove_worker() {
@@ -156,10 +245,73 @@ remove_worker() {
   rm -r -- "$record"
 }
 
-spawn() (
-  local revision record worker container endpoint session model='' changes
+reserve_task() {
+  local directory="$state/tasks/${OPENCODE_SESSION_ID:-}" prior
+  [[ ${OPENCODE_SESSION_ID:-} =~ ^ses_[a-zA-Z0-9]+$ ]] || fail 'a request ID needs a coordinator session'
+  [[ $request_id =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$ ]] || fail 'invalid request ID'
+  [[ -n $profile && -n $requested && -n $1 ]] || fail 'a request ID needs a project, model and task'
+  mkdir -p "$directory"
+  receipt="$directory/$request_id.json"
+  # Hold the lock through prompt admission, including concurrent attempts from another launcher.
+  exec 9>"$directory/$request_id.lock"
+  flock -w 90 9 || fail "launch is still pending for $request_id"
+  [[ -f $receipt ]] || return 0
+  prior=$(jq -er --arg project "$project" --arg model "$requested" --arg task "$1" --argjson work "$allow_work" '
+    select(.project == $project and .model == $model and .task == $task and .allowWork == $work) | .worker
+  ' "$receipt") || fail "request ID already used for another task: $request_id"
+  select_owned_worker "$prior"
+  jq -e --arg session "$session" '.session == $session and .promptID != null' "$receipt" >/dev/null ||
+    fail "unconfirmed launch for $prior, check the original thread"
+  [[ $(container_status "$container") == running ]] || fail "the original worker $prior is no longer running"
+  jq -c '. + {reused:true}' "$record/metadata.json"
+  exit 0
+}
+
+admit_task() {
+  local prompt
+  if [[ -n $receipt ]]; then
+    # Record the branch first. An interrupted admission must never start a second worker on retry.
+    jq --arg task "$1" 'del(.endpoint) + {$task}' "$record/metadata.json" >"$receipt.tmp"
+    mv "$receipt.tmp" "$receipt"
+    trap - EXIT
+  fi
+  prompt=$(send_task "$1") || fail "could not confirm prompt admission for $worker"
+  if [[ -n $receipt ]]; then
+    jq --argjson prompt "$prompt" '.promptID = $prompt.id' "$receipt" >"$receipt.tmp"
+    mv "$receipt.tmp" "$receipt"
+  fi
+}
+
+spawn() {
+  local revision record worker container endpoint session model='' changes requested='' branch proxy_port='' allow_work=false
+  local request_id='' receipt=''
+  if [[ ${1:-} == --model ]]; then
+    [[ -n ${2:-} ]] || fail 'expected --model provider/model#effort'
+    requested=$2
+    shift 2
+  fi
+  if [[ ${1:-} == --allow-work ]]; then
+    [[ -n $profile ]] || fail '--allow-work requires a restricted --project worker'
+    allow_work=true
+    shift
+  fi
+  if [[ ${1:-} == --request-id ]]; then
+    [[ -n ${2:-} ]] || fail 'expected a request ID'
+    request_id=$2
+    shift 2
+  fi
+  if [[ ${1:-} == -- ]]; then shift
+  elif [[ ${1:-} == --* ]]; then fail 'expected a launch option or -- before the task'
+  fi
+  (( $# <= 1 )) || fail 'expected a single task after launch options'
+  if [[ -n $request_id ]]; then reserve_task "${1:-}"; fi
+  # Podman keeps inherited descriptors open for the lifetime of the worker.
+  launch_worker "$@" 9>&-
+}
+
+launch_worker() (
   podman image exists "$image" || fail 'review .opencode/Containerfile and run ocbox build first'
-  [[ $# == 0 || -n ${OCBOX_CONFIG:-} ]] || fail 'set OCBOX_CONFIG before spawning with a task'
+  [[ -n $profile || -n ${OCBOX_CONFIG:-} || ( $# == 0 && -z $requested ) ]] || fail 'select a project or set OCBOX_CONFIG before spawning with a model or task'
   revision=$(git rev-parse --verify HEAD)
   changes=$(git --no-optional-locks status --porcelain)
   if [[ -n $changes ]]; then
@@ -169,18 +321,21 @@ spawn() (
   record=$(mktemp -d "$state/ocbox-XXXXXXXX")
   trap remove_worker EXIT
   worker=${record##*/}
+  branch="ocfleet/${worker#ocbox-}"
   prepare_seed
   start_container
   endpoint=$(worker_endpoint)
   wait_for_server
   create_session
-  if [[ $# == 1 ]]; then send_task "$1" >/dev/null; fi
-  jq -cn --arg worker "$worker" --arg session "$session" --arg endpoint "$endpoint" \
-    --arg project "$project" --arg revision "$revision" --arg model "$model" \
-     '{$worker,$session,$endpoint,$project,$revision,$model}' >"$record/metadata.json"
   if [[ ${OPENCODE_SESSION_ID:-} =~ ^ses_[a-zA-Z0-9]+$ ]]; then
     echo "$OPENCODE_SESSION_ID" >"$record/coordinator"
   fi
+  jq -cn --arg worker "$worker" --arg session "$session" --arg endpoint "$endpoint" \
+    --arg project "$project" --arg revision "$revision" --arg model "$model" \
+     --arg branch "$branch" --argjson allowWork "$allow_work" \
+     '{$worker,$session,$endpoint,$project,$revision,$model,$branch,$allowWork}' >"$record/metadata.tmp"
+  mv "$record/metadata.tmp" "$record/metadata.json"
+  if [[ $# == 1 ]]; then admit_task "$1"; fi
   trap - EXIT
   cat "$record/metadata.json"
 )
@@ -191,7 +346,28 @@ select_worker() {
   [[ ! -L $record && -f $record/metadata.json ]] || fail "unknown worker: $1"
   container=$(<"$record/container")
   session=$(jq -er .session "$record/metadata.json")
+  [[ $session =~ ^ses_[a-zA-Z0-9]+$ ]] || fail 'invalid worker session'
   model=$(jq -r .model "$record/metadata.json")
+}
+
+select_owned_worker() {
+  select_worker "$1"
+  if [[ -n ${OPENCODE_SESSION_ID:-} && $(coordinator_id "$record") != "$OPENCODE_SESSION_ID" ]]; then
+    fail 'worker belongs to a different coordinator'
+  fi
+  if [[ -n ${OCBOX_SESSION:-} && $session != "$OCBOX_SESSION" ]]; then
+    fail 'worker session does not match'
+  fi
+}
+
+requests() {
+  api "session/$session/permission" |
+    jq -ec --arg session "$session" '[.data[] | select(.sessionID == $session) | {id,action,resources}]'
+}
+
+reply() {
+  [[ $1 =~ ^per_[a-zA-Z0-9]+$ && ( $2 == once || $2 == reject ) ]] || fail 'expected REQUEST_ID and once or reject'
+  api "session/$session/permission/$1/reply" --json "$(jq -cn --arg decision "$2" '{$decision}')"
 }
 
 container_status() {
@@ -288,21 +464,21 @@ result() {
 
 case ${1:-} in
   ''|-h|--help) usage; exit 0 ;;
-  build) [[ $# == 1 ]] || fail 'expected build without arguments' ;;
+  build|spawn) ;;
   list)
     if [[ $# == 2 && $2 == --threads ]]; then
       monitor --threads
       exit 0
     fi
     [[ $# == 1 ]] || fail 'expected list [--threads]' ;;
-  spawn) (( $# <= 2 )) || fail 'expected spawn [TASK]' ;;
   monitor)
     [[ $# == 2 && $2 =~ ^ses_[a-zA-Z0-9]+$ ]] || fail 'expected monitor COORDINATOR_SESSION'
     monitor "$2"
     exit 0 ;;
   messages) [[ $# == 4 || ($# == 5 && -n $5) ]] || fail 'expected messages WORKER COORDINATOR_SESSION WORKER_SESSION [CURSOR]' ;;
   send) [[ $# == 3 ]] || fail 'expected send WORKER TASK' ;;
-  result|destroy) [[ $# == 2 ]] || fail "expected $1 WORKER" ;;
+  result|destroy|requests) [[ $# == 2 ]] || fail "expected $1 WORKER" ;;
+  reply) [[ $# == 4 ]] || fail 'expected reply WORKER REQUEST_ID once|reject' ;;
   *) usage >&2; exit 1 ;;
 esac
 
@@ -310,14 +486,31 @@ require_rootless
 action=$1
 shift
 case $action in
-  build) select_project; build ;;
-  spawn) select_project; spawn "$@" ;;
+  build|spawn)
+    if [[ ${1:-} == --project ]]; then
+      select_project "${2:-}"
+      shift 2
+    else
+      select_project
+    fi
+    if [[ $action == build ]]; then
+      [[ $# == 0 ]] || fail 'expected build [--project NAME]'
+      build
+    else
+      spawn "$@"
+    fi
+    ;;
   list) list_workers ;;
   messages) messages "$@" ;;
-  destroy) select_worker "$1"; remove_worker ;;
-  send|result)
-    select_worker "$1"
+  destroy) select_owned_worker "$1"; remove_worker ;;
+  send|result|requests|reply)
+    select_owned_worker "$1"
     endpoint=$(worker_endpoint)
-    if [[ $action == send ]]; then send_task "$2"; else result; fi
+    case $action in
+      send) send_task "$2" ;;
+      result) result ;;
+      requests) requests ;;
+      reply) reply "$2" "$3" ;;
+    esac
     ;;
 esac

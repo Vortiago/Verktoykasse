@@ -1,74 +1,68 @@
-# ocbox
+# ocfleet
 
-Use the [ocfleet skill](skills/ocfleet/SKILL.md) to delegate tasks from OpenCode.
-Each thread runs in its own rootless Podman container with a private copy of
-committed `HEAD`. Local edits stay on the host. Worker changes stay in the container.
+Delegate a task from the OpenCode terminal to a full OpenCode session in rootless Podman.
+Each thread starts on its own branch from committed `HEAD`. Your checkout stays on the host.
 
-## Set up the project
+## Attach a project
 
-Use Linux with OpenCode, local rootless Podman, `pasta`, cgroup v2, Bash, Git,
-jq, curl, tar and GNU coreutils. Keep the full Verktoykasse checkout on the host.
+Use Linux with OpenCode 2.6.7, rootless Podman, `pasta` with `--splice-only`, cgroup v2, Bash, Git, `flock`, jq, curl, tar and GNU coreutils.
+Keep the full Verktoykasse checkout. Sign in to OpenCode and configure Git on the host.
 
-In `~/.config/opencode/opencode.jsonc`, add the absolute path of `ocbox` to `plugins`.
-If the entry is in `cli.json`, move it. Keep your other plugins.
+Add the absolute path of `ocbox` to `plugins` in `~/.config/opencode/opencode.jsonc`.
+One entry supplies the [skill](skills/ocfleet/SKILL.md), tools and sidebar.
 
 ```json
 { "plugins": ["/path/to/Verktoykasse/ocbox"] }
 ```
 
-Use trusted projects. Workers have internet access and may reach your private network.
-Review `.opencode/Containerfile` in the target project or adapt [this example](../.opencode/Containerfile).
-Build the image from that project:
-
-```bash
-launcher="/path/to/Verktoykasse/ocbox/ocbox.sh"
-bash "$launcher" build
-```
-
-## Choose a worker model
-
-Save a dedicated OpenCode JSON file outside the project, for example
-`~/.config/ocbox/worker.json`. Replace the example model and URL with ones
-the container can reach.
+Review the project's `.opencode/Containerfile` or adapt [this example](../.opencode/Containerfile).
+Save a trusted profile as `~/.config/ocbox/projects/Demo.json`:
 
 ```json
 {
-  "model": "local/example-model",
-  "providers": {
-    "local": {
-      "name": "Local model",
-      "package": "@opencode/ai/providers/openai-compatible",
-      "settings": {"baseURL": "https://models.example.org/v1"},
-      "models": {"example-model": {"name": "Example model"}}
-    }
-  }
+  "directory": "/path/to/Demo",
+  "model": "openai/gpt-6.2-sol#medium",
+  "repository": "owner/Demo",
+  "reviewModel": "koishi/current#low"
 }
 ```
 
-The launcher copies the selected provider's entire entry, including any credentials.
-It does not import your OpenCode login. The task list and summary make extra model calls.
-
-## Delegate a task
-
-In OpenCode, open the project and ask:
-
-> @ocfleet Use `~/.config/ocbox/worker.json` for `OCBOX_CONFIG`. Start a thread to summarise README.md and show me its reply.
-
-Open **Workers** in the sidebar or type `/workers` to see this coordinator's
-threads, tasks and summaries. Workers cannot wake an idle coordinator.
-Ask `@ocfleet` to check for replies or read the conversation in Fjellheimen under **Coordinator**.
-
-## Use the launcher directly
+Build the image after each recipe change:
 
 ```bash
-export OCBOX_CONFIG="$HOME/.config/ocbox/worker.json"
-worker=$(bash "$launcher" spawn 'Summarise README.md.' | jq -er .worker)
-bash "$launcher" result "$worker"
+launcher="/path/to/Verktoykasse/ocbox/ocbox.sh"
+bash "$launcher" build --project Demo
 ```
 
-If `result` returns `null`, check again without resending the task.
-Use `bash "$launcher" send "$worker" 'Which tools does it require?'` to follow up.
+## Delegate
 
-`send`, `result` and `destroy` select workers by name alone. Check ownership
-with `bash "$launcher" list --threads`.
-**`bash "$launcher" destroy "$worker"` discards the session and its files.**
+> @ocfleet Start a Demo thread with GPT-6.2 Sol at medium effort. Summarise README.md and show me the reply.
+
+The coordinator uses `spawn_thread`, `thread_result` and `send_thread`. Reuse the same request ID for a retry.
+Open **Workers** or type `/workers` to see your threads. Ask the coordinator for updates. Threads cannot wake an idle coordinator.
+
+The launcher also works directly:
+
+```bash
+worker=$(bash "$launcher" spawn --project Demo -- 'Summarise README.md.' | jq -er .worker)
+bash "$launcher" result "$worker"
+bash "$launcher" requests "$worker"
+bash "$launcher" send "$worker" 'Which tools does it require?'
+```
+
+For `null`, check again without resending. Use `reply WORKER REQUEST_ID once|reject` for pending permissions.
+**`destroy WORKER` discards the thread and its files.**
+
+## Access
+
+Profiled workers reach the host proxy only. The host keeps provider and GitHub credentials.
+The task list and summary use extra calls to the selected model.
+To allow edits and shell commands inside one worker, approve `allowWork` or add `--allow-work` before `--`.
+
+- With `repository`, Git can fetch branches. Each commit triggers a push to the assigned `ocfleet/…` branch. Check push failures before removing the worker.
+- With `draftPR: true`, host `gh` and work approval, `ocfleet-web draft TITLE < BODY_FILE` opens one draft for that branch.
+- npm can download registry packages. `ocfleet-web fetch HTTPS_URL` requires a low-risk approval from `reviewModel`.
+- Set `searxng` to your SearXNG base URL to enable reviewed searches with `ocfleet-web search QUERY`.
+
+For a dedicated provider, omit `--project` and set `OCBOX_CONFIG` to a separate OpenCode JSON file with `model` and `providers`.
+This mode copies the selected provider settings, including credentials. It allows direct networking and can reach your private network.

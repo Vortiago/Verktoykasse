@@ -43,7 +43,8 @@ isolated opencode api --standalone get "/api/session/$session/message" | jq -e \
   .data | length == 1 and (.[0] | .type == "skill" and .skill == "ocfleet"
     and (.text | contains($instructions | rtrimstr("\n")) and ((index("coordinator") // length) < index("spawn "))
       and contains("bash \($launcher | @sh)") and contains("monitor \"$OPENCODE_SESSION_ID\"")
-      and contains("spawn ") and contains("send ") and contains("result ") and contains("messages ")))' >/dev/null
+      and contains("spawn_thread") and contains("send_thread") and contains("thread_result")
+      and contains("allowWork") and contains("requestID") and contains("messages ")))' >/dev/null
 [[ ! -e .config/opencode/skills/ocfleet ]]
 echo 'ok: the plugin supplies the ocfleet skill and the local launcher without a separate install'
 terminal new-session -d -s ocbox -x 160 -y 40 opencode --standalone --session "$session"
