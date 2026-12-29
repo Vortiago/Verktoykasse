@@ -24,6 +24,7 @@ import { cacheLifetime, IDLE_SHARE, idleMinimum, turnEndLimit } from "./limits.j
  * @property {number} size tokens in the context, as the latest response measured it
  * @property {boolean} hasResponse whether the running or latest turn got a response. OpenCode runs a
  *   compaction of an idle session as a turn too, and that one has none.
+ * @property {boolean} [fromPreviousAccount] A reply can arrive after the account that sent the request changed.
  * @property {number} turn counts the turns, so a check of an earlier turn can tell that it is stale
  * @property {"turn-end" | "idle"} [requested] the compaction this plugin asked for and that has not ended
  * @property {boolean} [compacted] true until the first response after a compaction is logged
@@ -120,6 +121,7 @@ export function createCompactor({ host, settingsFor, changed }) {
         if (session.model.providerID !== providerID) continue;
         session.turn++;
         session.hasResponse = false;
+        session.fromPreviousAccount = true;
         cancelIdle(id);
         changed?.(id);
       }
@@ -178,7 +180,7 @@ export function createCompactor({ host, settingsFor, changed }) {
       orphaned.delete(sessionID);
       cancelIdle(sessionID);
       const session = sessions.get(sessionID);
-      if (session) Object.assign(session, { model, sentAt });
+      if (session) Object.assign(session, { model, sentAt, fromPreviousAccount: false });
       else sessions.set(sessionID, { model, sentAt, size: 0, hasResponse: false, turn: 0, compacted: awaitingResponse.delete(sessionID) });
     },
 
@@ -195,7 +197,7 @@ export function createCompactor({ host, settingsFor, changed }) {
         return;
       }
       session.size = size;
-      session.hasResponse = true;
+      session.hasResponse = !session.fromPreviousAccount;
       if (!session.compacted) return;
       session.compacted = false;
       if ((await host.readSession(sessionID)).followed) host.log({ event: "resumed", sessionID, size: session.size });

@@ -188,6 +188,22 @@ test("a change of account retires the previous account's timer", async () => {
   assert.deepEqual(compacted, []);
 });
 
+test("a reply from the previous account cannot compact until a new request starts", async () => {
+  for (const input of [200_000, 310_000]) {
+    const { compactor, compacted, turn } = start();
+    compactor.stepStarted("s", { model: OPUS, sentAt: Date.now() });
+    compactor.accountChanged("anthropic");
+    await compactor.stepEnded("s", { input, output: 0, reasoning: 0, cache: { read: 0, write: 0 } });
+    await compactor.turnEnded("s");
+    assert.equal(compactor.status("s").idleAt, undefined);
+    await pass(5 * MINUTE);
+    assert.deepEqual(compacted, []);
+    await turn(input);
+    await pass(4.5 * MINUTE);
+    assert.deepEqual(compacted, ["s"]);
+  }
+});
+
 test("a switch during the model lookup discards the previous account's turn", async () => {
   const pending = Promise.withResolvers();
   const { compactor, compacted, turn } = start({ readModel: () => pending.promise });
