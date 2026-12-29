@@ -575,6 +575,7 @@ test("the warning stays when this commit or a later one can include the staged s
   for (const commits of [
     ["git commit --only -m docs -- README.md", "git commit -m rest"],
     ["git restore --staged config/.env", "git commit --only -m docs -- config/"],
+    ["git restore --staged .", "git add -f config", "git commit -m rest"],
     ["git commit --only -m docs -- README.md config/.env"],
     ["git commit --only -m docs -- ./config/"],
     ["git commit -m docs -- ."],
@@ -602,6 +603,7 @@ test("unstaging the secret before a docs commit returns the push to normal revie
   const command = "git push origin feat/payments"
   for (const unstage of [
     "git restore --staged .env", "git restore -S -- ./.env", "git reset HEAD -- .env", "git rm --cached .env",
+    "git restore --staged .",
   ]) {
     const messages = [
       previousCall("shell", { command: "git add -f .env" }),
@@ -617,6 +619,27 @@ test("unstaging the secret before a docs commit returns the push to normal revie
     assert.equal(event.effect, "allow", unstage)
     assert.equal(prompts.length, 1)
     assert.doesNotMatch(prompts[0], /\.env/)
+  }
+})
+
+test("unstaging a directory clears its descendants and leaves sibling paths staged", async () => {
+  const command = "git push origin feat/payments"
+  for (const [stage, unstage, effect] of [
+    ["config/.env config/keys/private.pem", "git restore --staged -- ./config/", "allow"],
+    ["config/.env config/keys/private.pem", "git reset HEAD -- config", "allow"],
+    ["config/.env config-old/.env", "git restore --staged config", "ask"],
+    ["config/.env .env", "git restore --staged config", "ask"],
+    ["config/.env", "git restore --staged . ':!config'", "ask"],
+  ]) {
+    const messages = [
+      previousCall("shell", { command: `git add -f ${stage}` }),
+      previousCall("shell", { command: unstage }),
+      previousCall("shell", { command: "git commit -m docs" }),
+      shellCall("c1", command),
+    ]
+    const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+    assert.equal((await evaluate({ resources: [command], source: source("c1") })).effect, effect, stage)
+    assert.equal(prompts.length, effect === "allow" ? 1 : 0)
   }
 })
 
@@ -1313,6 +1336,20 @@ test("a nested install reaches the reviewer without guessing a manifest", async 
   assert.equal(prompts.length, 1)
   assert.deepEqual(evidenceIn(prompts[0]).action.resources, ["npm ci"])
   assert.doesNotMatch(prompts[0], /installManifests|package\.json/)
+})
+
+test("printing npm configuration guidance preserves the reviewer's verdict unattended", async () => {
+  const path = "install-help.js"
+  writeFileSync(join(home, path), 'console.log("Configure .npmrc; see https://docs.npmjs.com/cli/v11/configuring-npm/npmrc")')
+  for (const outcome of ["allow", "deny"] as const) {
+    const { evaluate, prompts } = await load({
+      options: { mode: "enforce", attended: false }, answer: [readFileRequest(path), verdict(outcome)],
+    })
+    const event = await evaluate({ resources: ["npm ci"] })
+    assert.match(prompts[1], /Configure \.npmrc/)
+    assert.equal(event.effect, outcome)
+    if (outcome === "deny") assert.match(event.message ?? "", /Reason to deny/)
+  }
 })
 
 test("a fallback approval still asks about a harmful script in a batch", async () => {

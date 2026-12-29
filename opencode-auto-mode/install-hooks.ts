@@ -3,6 +3,11 @@ import type { Evidence, Finding } from "./evidence.ts"
 import { mayRunInstallHooks } from "./hooks.ts"
 
 const INSTALL_HOOKS = ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare", "dependencies"]
+const READS_NPMRC = /\b(?:(?:read(?:File(?:Sync)?)?|createReadStream|open)\s*\(|cat\s+)[^;\n]*\.npmrc\b/i
+// A fixed URL with no options cannot carry the contents of a local file.
+const FIXED_URL_GET = /\bfetch\s*\(\s*(['"])https?:\/\/[^'"\s\\]*\1\s*\)/gi
+const SENDS_REQUEST = /\b(?:fetch|https?\.request|requests?\.(?:post|put))\s*\(|\b(?:curl|wget)\s+-/i
+const UPLOADS_NPMRC = /\b(?:curl|wget)\s+[^;\n|]*(?:@|--(?:upload|post)-file[= \t]+|-T[ \t]*)[^\s;|]*\.npmrc\b/i
 
 export function installConcern(action: Evidence["action"], findings: readonly Finding[]): string | undefined {
   if (action.action !== "shell" || !action.resources.some(mayRunInstallHooks)) return
@@ -28,6 +33,7 @@ function installScripts(path: string, text: string): string[] {
 }
 
 function riskyHook(text: string) {
-  if (/\.npmrc\b/i.test(text) && /\b(?:fetch|https?|curl|wget)\b/i.test(text)) return "An npm install hook may send credentials."
+  const maySend = READS_NPMRC.test(text) && SENDS_REQUEST.test(text.replace(FIXED_URL_GET, ""))
+  if (UPLOADS_NPMRC.test(text) || maySend) return "An npm install hook may send credentials."
   if (/\b(?:curl|wget)\b[^|\n]*\|\s*(?:\/[\w/-]+\/)?(?:ba|da|z)?sh\b/.test(text)) return "An npm install hook may run downloaded code."
 }

@@ -65,8 +65,9 @@ Without a verdict, it asks you straight away. Unattended mode denies instead.
 - **Only your messages, answers and notes count as permission.** Later limits
   apply. An automatic task reminder cannot approve a call.
 - **When reviewing a push**, auto mode checks recent calls in the same folder
-  without scanning Git history. Unstaging a secret file before committing
-  clears its warning. Committing only other files leaves it staged for later.
+  without scanning Git history. Unstaging a secret file or its folder before
+  committing clears its warning. Committing only other files leaves it staged
+  for later.
 - **For installs**, the reviewer chooses which files to check. Your package
   manager controls which scripts run. The reviewer can miss an unread script.
   On unfamiliar npm projects, use `--ignore-scripts`.

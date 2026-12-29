@@ -48,9 +48,10 @@ behaviour changes or the user asks. Record the answer here for the next change.
 - Only user messages, selected answers and standing notes can grant
   permission. A summary cannot restore an approval.
 - For a push, track staged secret paths separately in each folder.
-  [Restoring the index](https://git-scm.com/docs/git-restore) before a commit
-  can clear a file's warning. A completed shell call can still have a non-zero
-  exit code. [Keep the warning on failure](test/plugin.test.ts).
+  [Restoring the index](https://git-scm.com/docs/git-restore) for a folder
+  clears warnings for files inside it. Match whole directory names.
+  A completed shell call can still have a non-zero exit code.
+  [Keep the warning on failure](test/plugin.test.ts).
   [Committing named paths](https://git-scm.com/docs/git-commit#Documentation/git-commit.txt---only)
   leaves other staged files for the next commit. `--include` also commits the index.
 
@@ -59,6 +60,8 @@ behaviour changes or the user asks. Record the answer here for the next change.
 Leave script permissions to the user and the package manager. An install
 review can miss an unread script. Keep the two warnings for harmful effects
 in requested files. A warning must never override a denial.
+An `.npmrc` mention and a documentation link can be [help text](test/hooks.test.ts).
+Check for an upload or a file read and a request that can carry its contents.
 
 - [pnpm 10](https://github.com/pnpm/pnpm/releases/tag/v10.0.0) started
   blocking dependency scripts by default. To skip project scripts too,

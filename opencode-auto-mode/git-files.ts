@@ -53,10 +53,17 @@ export function mayPushSecret(
       }
       if (canRestage(verb, args)) {
         for (const path of paths.keys()) paths.set(path, true)
+        continue
       }
-      if (!direct) continue
-      for (const path of unstagedPaths(verb, args)) {
-        if (paths.has(path)) paths.set(path, false)
+      const adding = verb === "add"
+      if (!direct && !adding) continue
+      const selected = adding ? args : unstagedPaths(verb, args)
+      if (!selected.length) continue
+      const targets = selected.map((path) => absolute(path, folder))
+      for (const [path, isStaged] of paths) {
+        if (isStaged === adding) continue
+        const file = absolute(path, folder)
+        if (targets.some((target) => covers(target, file))) paths.set(path, adding)
       }
     }
   }
@@ -88,8 +95,12 @@ function selectsSecret(selected: string[], folder: string, secrets: Iterable<str
   const files = names.map((name) => absolute(name, folder).toLowerCase())
   return selected.some((path) => {
     const target = absolute(path, folder).toLowerCase()
-    return files.some((file) => file === target || file.startsWith(target + sep))
+    return files.some((file) => covers(target, file))
   })
+}
+
+function covers(target: string, file: string) {
+  return file === target || file.startsWith(target.endsWith(sep) ? target : target + sep)
 }
 
 // Unstaging leaves the working copy in place. A later commit can include it again.
@@ -106,7 +117,7 @@ function unstagedPaths(verb: string, [option, ...paths]: readonly string[]) {
   const remove = verb === "rm" && option === "--cached"
   if (!restore && !reset && !remove) return []
   if (paths.some((path) => path !== "--" && /^[-:]/.test(path))) return []
-  return paths.map(normalize)
+  return paths.filter((path) => path !== "--")
 }
 
 function gitSteps(input: unknown, directory: string) {
