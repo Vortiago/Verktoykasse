@@ -10,16 +10,8 @@ or asks you.
 opencode plugin add 'github:Vortiago/Verktoykasse#main::path:opencode-auto-mode'
 ```
 
-It starts in `log` mode. `~/.opencode/auto-mode/log.jsonl` shows what the
-reviewer would allow or stop, why, which model decided and how long it took.
-Calls that skip review leave no entry.
-
-For a failed read, check `fileRequests` in the local log. Each entry gives
-the review step (starting at 1), path, status and any failure reason.
-This field hides known secret paths and unrelated absolute paths.
-`private-text` gives the line number without the matching text.
-`too-large` gives the size and limit in bytes.
-Keep the log private because it includes commands.
+It starts in `log` mode. You can [check its decisions](#decision-history)
+before you let it approve or stop calls.
 
 Run `/auto-mode-setup` to tell the reviewer which servers are yours and what
 you usually do there. It drafts your notes in `~/.config/opencode/auto-mode.md`.
@@ -33,6 +25,7 @@ To let the reviewer decide, change the plugin entry in `opencode.jsonc`:
   "package": "github:Vortiago/Verktoykasse#main::path:opencode-auto-mode",
   "options": {
     "mode": "enforce",
+    "logging": false,           // true: save decision history on disk
     "quickModel": "openai/gpt-6.2-sol#low",
     "fullModel": "openai/gpt-6.2-sol#medium",
     "attended": true,           // false: deny instead of asking you
@@ -58,6 +51,35 @@ or `provider/model#effort`. Set `quickModel` to `null` to use Full alone.
 
 After **3 denials in a row or 20 in a session**, OpenCode asks you about
 the current call. Choose **Allow once** to approve only that call.
+
+## Decision history
+
+`logging` defaults to `false` in `enforce` mode and `true` in `log` mode.
+Set `"logging": true` to keep the history when you switch to `enforce`.
+Turning it off leaves the live dialog and existing history intact.
+
+Keep `~/.opencode/auto-mode/log.jsonl` private. It includes commands, reasons and technical details.
+Run the report from this folder on the server with Node.js 24. It runs offline.
+
+```sh
+node audit.ts                      # Counts only, including calls that skip the model
+node audit.ts allow --risk high    # Inspect high-risk approvals
+node audit.ts deny --risk low      # Inspect low-risk denials
+node audit.ts ask --action shell   # See why shell calls needed approval
+node audit.ts reply                # See how OpenCode settled prompts
+```
+
+Details show the latest ten matches. Use `--since YYYY-MM-DD`, `--session ID`
+or `--limit N` to narrow the list. Only scored reviews match `--risk`.
+Check the original request before judging a decision.
+
+The report separates log-only recommendations, applied decisions and replies.
+OpenCode can report a cancellation as a rejection. Its explicit `deny` rules
+stop calls before the plugin sees them.
+
+Use the line number to find the technical details in the same log.
+For a failed read, `fileRequests` gives the review step, path and reason.
+`private-text` gives the line number. `too-large` gives the size and limit in bytes.
 
 ## What it checks
 

@@ -89,7 +89,7 @@ export async function review(
       if ("outcome" in reply) {
         if (lookups.length && effectOf(reply) === "allow") {
           const concern = installConcern(input.action, lookups.flat())
-          if (concern) return { ask: concern, ...trace }
+          if (concern) return { ask: concern, verdict: reply, judge: fullModel, ...trace }
         }
         return { verdict: reply, judge: fullModel, ...trace }
       }

@@ -16,12 +16,12 @@ function route(action: string, resource: string, rules: Rule[] = [], more: Parti
 }
 
 test("with no rules of the user's own, only reads and project edits skip the reviewer", () => {
-  assert.equal(route("shell", "git status"), "run")
-  assert.equal(route("read", "src/index.ts"), "run")
-  assert.equal(route("grep", "TODO"), "run")
-  assert.equal(route("question", "*"), "run")
-  assert.equal(route("external_directory", "/tmp/*"), "run")
-  assert.equal(route("edit", "src/index.ts"), "run")
+  assert.equal(route("shell", "git status"), "read-only")
+  assert.equal(route("read", "src/index.ts"), "read-only")
+  assert.equal(route("grep", "TODO"), "read-only")
+  assert.equal(route("question", "*"), "read-only")
+  assert.equal(route("external_directory", "/tmp/*"), "read-only")
+  assert.equal(route("edit", "src/index.ts"), "project-edit")
   for (const [action, resource] of [
     ["shell", "npm test"],
     ["shell", "git push origin main"],
@@ -37,11 +37,11 @@ test("with no rules of the user's own, only reads and project edits skip the rev
 })
 
 test("a specific allow rule skips the reviewer", () => {
-  assert.equal(route("shell", "npm test", [rule("allow", "shell", "npm test*")]), "run")
-  assert.equal(route("shell", "git push origin x", [rule("allow", "shell", "git push*")]), "run")
-  assert.equal(route("webfetch", "https://a.dev/x", [rule("allow", "webfetch", "https://a.dev/*")]), "run")
-  assert.equal(route("linear_get_issue", "*", [rule("allow", "linear_get_issue", "*")]), "run")
-  assert.equal(route("edit", "/tmp/x.ts", [rule("allow", "edit", "/tmp/*")]), "run")
+  assert.equal(route("shell", "npm test", [rule("allow", "shell", "npm test*")]), "allow-rule")
+  assert.equal(route("shell", "git push origin x", [rule("allow", "shell", "git push*")]), "allow-rule")
+  assert.equal(route("webfetch", "https://a.dev/x", [rule("allow", "webfetch", "https://a.dev/*")]), "allow-rule")
+  assert.equal(route("linear_get_issue", "*", [rule("allow", "linear_get_issue", "*")]), "allow-rule")
+  assert.equal(route("edit", "/tmp/x.ts", [rule("allow", "edit", "/tmp/*")]), "allow-rule")
 })
 
 test("a blanket allow rule is set aside", () => {
@@ -63,7 +63,7 @@ test("a specific ask rule asks the user, and a blanket one leaves the call to au
   assert.equal(route("shell", "git push", [rule("ask", "shell", "git push*")], ask), "ask")
   assert.equal(route("read", ".env", [rule("ask", "read", "*.env")], ask), "ask")
   assert.equal(route("shell", "npm test", [rule("ask", "shell", "*")], ask), "review")
-  assert.equal(route("shell", "git status", [rule("ask", "shell", "*")], ask), "run")
+  assert.equal(route("shell", "git status", [rule("ask", "shell", "*")], ask), "read-only")
   assert.equal(route("shell", "npm test", [], { ...ask, rules: [] }), "review")
 })
 
@@ -73,13 +73,13 @@ test("asks when the rules cannot explain why OpenCode would ask", () => {
 })
 
 test("a saved approval of an ask rule skips the reviewer", () => {
-  assert.equal(route("shell", "git push", [rule("ask", "shell", "git push*")]), "run")
+  assert.equal(route("shell", "git push", [rule("ask", "shell", "git push*")]), "allow-rule")
 })
 
 test("classifyAllShell sets the shell allow rules aside, but not the read-only commands", () => {
   const rules = [rule("allow", "shell", "npm test*")]
   assert.equal(route("shell", "npm test", rules, { classifyAllShell: true }), "review")
-  assert.equal(route("shell", "ls", rules, { classifyAllShell: true }), "run")
+  assert.equal(route("shell", "ls", rules, { classifyAllShell: true }), "read-only")
 })
 
 test("a rule approves its command, not a redirect, a deletion or a protected file", () => {
@@ -95,7 +95,7 @@ test("a rule approves its command, not a redirect, a deletion or a protected fil
     assert.equal(route("shell", command, rules), "review", command)
   }
   assert.equal(route("shell", "cp x todo.md", rules, { targets: [".claude/settings.json"] }), "review")
-  assert.equal(route("shell", "cp a b", rules), "run")
+  assert.equal(route("shell", "cp a b", rules), "allow-rule")
 })
 
 test("reviews a command that names a secret file", () => {
@@ -111,8 +111,8 @@ test("reviews a command that names a secret file", () => {
   ]) {
     assert.equal(route("shell", `cat ${path}`), "review", path)
   }
-  assert.equal(route("shell", "ls src/*.ts"), "run")
-  assert.equal(route("shell", "cat .env.example"), "run")
+  assert.equal(route("shell", "ls src/*.ts"), "read-only")
+  assert.equal(route("shell", "cat .env.example"), "read-only")
   assert.equal(route("read", "config/.env"), "review")
 })
 

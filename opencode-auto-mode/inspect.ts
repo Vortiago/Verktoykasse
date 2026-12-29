@@ -13,7 +13,7 @@ import type { ToolSource } from "./host.ts"
 import { hidesAnotherCommand } from "./read-only.ts"
 import { ruleFor, type Rule } from "./rules.ts"
 import { isProtected } from "./scope.ts"
-import { isSecretPath } from "./secrets.ts"
+import { isSecretPath, PRIVATE_TEXT } from "./secrets.ts"
 
 interface Context {
   directory: string
@@ -40,7 +40,6 @@ const MAX_RECENT = 50
 const MAX_MATCHES = 3
 const MAX_RESULT_CHARS = 64_000
 const MAX_SEARCH_CHARS = 256_000
-const PRIVATE_TEXT = /\0|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|secret|token|api[_-]?key)["']?\s*[:=]\s*\S|bearer\s+\S|:\/\/[^/\s]+:[^/\s]+@/i
 
 class ScriptTooLarge extends FileUnavailable {
   constructor(bytes: number) {
