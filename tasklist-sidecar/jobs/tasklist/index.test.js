@@ -18,6 +18,22 @@ test("the prompt holds the open tasks and the new messages", () => {
 const open = dataAfter({ changes: [add], waiting: "nobody" });
 const nudge = { id: "#1", state: "open", nudge: true };
 
+test("the same earlier messages share a prompt prefix across task, wait and omitted count changes", () => {
+  // The role labels push two messages over the earlier transcript budget.
+  const halfEarlierBudget = 6_000;
+  const old = { ...messages[0], text: "a".repeat(halfEarlierBudget) };
+  const recent = { ...messages[0], id: "3", text: "b".repeat(halfEarlierBudget) };
+  const first = tasklistJob.buildPrompt(open, { ...look, earlier: [old, recent] });
+  const second = tasklistJob.buildPrompt(dataAfter({ changes: [], waiting: "user" }), {
+    ...look, earlier: [old, { ...old, id: "2" }, recent], unread: [{ ...messages[0], id: "4", text: "Go on" }],
+  });
+  const end = first.indexOf(recent.text) + recent.text.length;
+  assert.ok(first.includes(recent.text));
+  assert.equal(first.slice(0, end), second.slice(0, end));
+  assert.match(first.slice(end), /\(1 older message left out\).*<new-messages>.*<task-list>.*#1 \[pending\]/s);
+  assert.match(second.slice(end), /\(2 older messages left out\).*<new-messages>.*Go on.*Previous wait: user.*<task-list>.*\(empty\)/s);
+});
+
 /** @param {Record<string, unknown>} [fields] */
 const decide = (fields = {}) => tasklistJob.applyReply(open, { changes: [], waiting: "nobody", review: [nudge], ...fields }, look);
 
@@ -136,12 +152,12 @@ test("the log distinguishes a missing or invalid wait from an explicit nobody", 
   }
 });
 
-test("a step cannot nudge even if the reply asks to", () => {
+test("a prompt delivery cannot nudge even if the reply asks to", () => {
   const reply = { changes: [], waiting: "nobody", review: [nudge] };
   assert.equal(tasklistJob.applyReply(open, reply, { ...look, hasTurnEnded: false }).reminder, null);
 });
 
-test("a decision after the last step read everything cannot replay changes", () => {
+test("a final decision after delivery read everything cannot replay changes", () => {
   const reply = { changes: [{ op: "complete", id: "1", evidence: add.evidence }], waiting: "nobody", review: [nudge] };
   const final = { ...look, unread: [], earlier: messages };
   const result = tasklistJob.applyReply(open, reply, final);

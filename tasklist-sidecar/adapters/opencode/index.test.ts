@@ -3,7 +3,7 @@ import { once } from "node:events"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { after, test } from "node:test"
+import { after, test, type TestContext } from "node:test"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { REMINDER_METADATA } from "./messages.ts"
 import { sidebarTasks } from "./sidebar.ts"
@@ -141,12 +141,12 @@ test("a finished compaction injects the list exactly once, as the last user mess
 test("six separate requests keep the first completion under the heading across compaction", async () => {
   const opencode = await loadPlugin("history")
   opencode.respondWith({ changes: [{ op: "complete", id: "1", evidence: "Fix the login bug" }], waiting: "nobody" })
-  await opencode.emit("session.inbox.delivered")
+  await opencode.emit("session.inbox.delivered", { inboxID: "m1" })
   for (let i = 2; i <= 6; i++) {
     const text = `Check milestone ${i}`
     opencode.messages.push({ id: `m${i}`, type: "user", text })
     opencode.respondWith({ changes: [{ op: "add", subject: text, status: "completed", evidence: text }], waiting: "nobody" })
-    await opencode.emit("session.inbox.delivered")
+    await opencode.emit("session.inbox.delivered", { inboxID: `m${i}` })
     if (i === 3) {
       await opencode.emit("session.compaction.ended")
       opencode.messages.length = 0
@@ -172,7 +172,7 @@ test("long sessions keep the full sidebar history and bound completed work in bo
   })
   store.save(opencode.session.id, { seen: [], data: { list: { tasks, nextID: 104 } } })
   opencode.respondWith({ changes: [], waiting: "nobody" })
-  await opencode.emit("session.inbox.delivered")
+  await opencode.emit("session.inbox.delivered", { inboxID: "m1" })
   await opencode.emit("session.compaction.ended")
   const request = await opencode.callModel()
   for (const prompt of [opencode.looks[0], JSON.stringify(request.messages)]) {
@@ -194,7 +194,7 @@ test("a slow model can use nine minutes without losing its place in the queue", 
   const opencode = await loadPlugin("slow-model")
   const wait = Promise.withResolvers<void>()
   opencode.delayReply(wait.promise)
-  await opencode.emit("session.inbox.delivered")
+  await opencode.emit("session.inbox.delivered", { inboxID: "m1" })
   assert.deepEqual(timeout.mock.calls[0].arguments, [9 * 60_000])
   wait.resolve()
   await new Promise(setImmediate)
@@ -207,16 +207,21 @@ async function interruptedGeneration(_input: unknown, { signal }: { signal: Abor
   throw new Error("All fibers interrupted without error")
 }
 
-test("a timeout reports the delay, keeps saved tasks and clears only after recovery", async t => {
-  t.mock.timers.enable({ apis: ["setTimeout"] })
+async function timeOutUpdate(t: TestContext, opencode: OpenCode, event: "session.inbox.delivered" | "session.execution.succeeded") {
   const deadline = new AbortController()
   t.mock.method(AbortSignal, "timeout", () => deadline.signal, { times: 1 })
-  const opencode = await loadPlugin("timeout")
-  const saved = await opencode.list()
   const generate = t.mock.method(opencode.generate, "text", interruptedGeneration)
-  await opencode.emit("session.inbox.delivered")
+  await opencode.emit(event, event === "session.inbox.delivered" ? { inboxID: "m1" } : {})
   deadline.abort()
   await new Promise(setImmediate)
+  return generate
+}
+
+test("a timeout reports the delay, keeps saved tasks and clears only after recovery", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const opencode = await loadPlugin("timeout")
+  const saved = await opencode.list()
+  const generate = await timeOutUpdate(t, opencode, "session.inbox.delivered")
   const failed = await opencode.list()
   assert.match(failed.problem ?? "", /timed out after 9 minutes/i)
   assert.deepEqual(failed.tasks, saved.tasks)
@@ -224,7 +229,7 @@ test("a timeout reports the delay, keeps saved tasks and clears only after recov
   assert.equal(generate.mock.callCount(), 1)
 
   generate.mock.mockImplementation(async () => { throw new Error("connection lost") })
-  await opencode.emit("session.inbox.delivered")
+  await opencode.emit("session.inbox.delivered", { inboxID: "m1" })
   assert.equal(generate.mock.callCount(), 2)
   assert.deepEqual(await opencode.list(), failed)
   generate.mock.restore()
@@ -238,10 +243,24 @@ test("a timeout reports the delay, keeps saved tasks and clears only after recov
 test("deleting a session cancels its pending model call without a sidebar error", async t => {
   const opencode = await loadPlugin("deleted-while-waiting")
   const generate = t.mock.method(opencode.generate, "text", interruptedGeneration)
-  await opencode.emit("session.inbox.delivered")
+  await opencode.emit("session.inbox.delivered", { inboxID: "m1" })
   await opencode.emit("session.deleted")
   assert.equal(generate.mock.calls[0].arguments[1].signal.aborted, true)
   assert.ok(!("problem" in (await opencode.list())))
+})
+
+test("a revert discards a failed request without removing saved tasks", async t => {
+  const opencode = await loadPlugin("revert")
+  const saved = await opencode.list()
+  const generate = await timeOutUpdate(t, opencode, "session.inbox.delivered")
+  generate.mock.restore()
+  opencode.messages.length = 0
+  await opencode.emit("session.revert.committed", { to: "m1" })
+  opencode.messages.push({ id: "m2", type: "user", text: "Check the tests." })
+  await opencode.emit("session.inbox.delivered", { inboxID: "m2" })
+  assert.equal(opencode.looks.length, 1)
+  assert.match(opencode.looks[0], /<new-messages>\n\[user\]\nCheck the tests\.\n<\/new-messages>/)
+  assert.deepEqual(await opencode.list(), saved)
 })
 
 test("the sidebar gets the model and the effort", async () => {
@@ -281,8 +300,8 @@ test("a denied change and a running check stay visible without another look or r
 test("a second copy for the same directory takes over from one that never got its cleanup", async () => {
   const dropped = await loadPlugin("reloaded")
   const current = await loadPlugin("reloaded")
-  await dropped.emit("session.inbox.delivered").catch(() => {})
-  await current.emit("session.inbox.delivered")
+  await dropped.emit("session.inbox.delivered", { inboxID: "m1" }).catch(() => {})
+  await current.emit("session.inbox.delivered", { inboxID: "m1" })
   assert.equal(dropped.looks.length, 0)
   assert.equal(current.looks.length, 1)
 })
@@ -295,6 +314,116 @@ test("the last step of a turn leaves its look to the end of the turn", async () 
   assert.equal(opencode.looks.length, 1)
   assert.match(opencode.looks[0], /The assistant has stopped/)
 })
+
+test("only user input and the turn ending request a model call during a long tool run", async () => {
+  const opencode = await loadPlugin("cadence")
+  await opencode.emit("session.execution.started")
+  await opencode.emit("session.inbox.delivered", { inboxID: "m1" })
+  assert.equal(opencode.looks.length, 1)
+  for (let i = 1; i <= 10; i++) {
+    opencode.messages.push({
+      id: `step-${i}`, type: "assistant", time: { completed: i + 1 },
+      content: [{ type: "text", text: `Checked file ${i}.` }],
+    })
+    await opencode.emit("session.step.ended", { finish: "tool-calls" })
+  }
+  assert.equal(opencode.looks.length, 1)
+  await opencode.emit("session.execution.succeeded")
+  assert.equal(opencode.looks.length, 2)
+  assert.match(opencode.looks[1], /<new-messages>.*Checked file 1\..*Checked file 10\..*<\/new-messages>/s)
+})
+
+test("delivering a reminder or notice leaves unread work for the end of the turn", async () => {
+  const opencode = await loadPlugin("automatic-delivery")
+  opencode.messages.push(
+    { id: "r", type: "user", text: "Still open", metadata: REMINDER_METADATA },
+    { id: "n", type: "synthetic", text: "Tests passed" },
+  )
+  for (const inboxID of ["r", "n"]) await opencode.emit("session.inbox.delivered", { inboxID })
+  assert.equal(opencode.looks.length, 0)
+  await opencode.emit("session.execution.succeeded")
+  assert.equal(opencode.looks.length, 1)
+  assert.match(opencode.looks[0], /Fix the login bug.*Tests passed/s)
+})
+
+test("automatic compaction keeps tool results until a queued turn end without another model call", async () => {
+  const opencode = await loadPlugin("compact-during-tools")
+  const wait = Promise.withResolvers<void>()
+  opencode.delayReply(wait.promise)
+  await opencode.emit("session.execution.started")
+  await opencode.emit("session.inbox.delivered", { inboxID: "m1" })
+  opencode.messages.push({
+    id: "m2", type: "assistant", time: { completed: 2 },
+    content: [{ type: "tool", name: "read", state: { input: {}, status: "completed", content: [{ type: "text", text: "Build passed." }] } }],
+  })
+  await opencode.emit("session.step.ended", { finish: "tool-calls" })
+  await opencode.emit("session.compaction.started", { reason: "auto" })
+  await opencode.runHook("compaction")
+  opencode.messages.length = 0
+  await opencode.emit("session.compaction.ended", { reason: "auto" })
+  assert.equal(opencode.looks.length, 1)
+  opencode.messages.push({ id: "m3", type: "assistant", time: { completed: 3 }, content: [{ type: "text", text: "Finished." }] })
+  await opencode.emit("session.execution.succeeded")
+  wait.resolve()
+  await new Promise(setImmediate)
+  assert.equal(opencode.looks.length, 2)
+  assert.match(opencode.looks[1], /<new-messages>\n\[tool\].*Build passed\..*\[assistant\]\nFinished\.\n<\/new-messages>/s)
+  assert.deepEqual(store.load(opencode.session.id)?.seen, ["m1", "m2:0", "m3:0"])
+})
+
+test("a manual compaction alone leaves a failed update for the next user message", async t => {
+  const opencode = await loadPlugin("compaction-recovery")
+  const generate = await timeOutUpdate(t, opencode, "session.execution.succeeded")
+  generate.mock.restore()
+  assert.match((await opencode.list()).problem ?? "", /timed out/)
+
+  await opencode.emit("session.execution.started")
+  await opencode.emit("session.inbox.delivered", { inboxID: "compact" })
+  await opencode.emit("session.compaction.started", { reason: "manual" })
+  await opencode.runHook("compaction")
+  opencode.messages.length = 0
+  await opencode.emit("session.compaction.ended", { reason: "manual" })
+  await opencode.emit("session.execution.succeeded")
+  assert.equal(opencode.looks.length, 0)
+  assert.match((await opencode.list()).problem ?? "", /timed out/)
+
+  await opencode.emit("session.execution.started")
+  opencode.messages.push({ id: "m2", type: "user", text: "Check the tests." })
+  await opencode.emit("session.inbox.delivered", { inboxID: "m2" })
+  assert.equal(opencode.looks.length, 1)
+  assert.match(opencode.looks[0], /<new-messages>.*Fix the login bug.*Check the tests\..*<\/new-messages>/s)
+  assert.equal((await opencode.list()).problem, undefined)
+  assert.deepEqual(opencode.reminders, [])
+})
+
+test("a model step that fails after manual compaction gets an update without a reminder", async () => {
+  const opencode = await loadPlugin("failed-after-compaction")
+  await opencode.emit("session.execution.started")
+  await opencode.emit("session.compaction.started", { reason: "manual" })
+  await opencode.emit("session.compaction.ended", { reason: "manual" })
+  await opencode.emit("session.step.started")
+  opencode.messages.push({ id: "m2", type: "assistant", time: { completed: 2 }, content: [], error: { message: "Connection failed." } })
+  await opencode.emit("session.step.failed")
+  await opencode.emit("session.execution.failed")
+  assert.equal(opencode.looks.length, 1)
+  assert.match(opencode.looks[0], /Stopped by an error: Connection failed\./)
+  assert.deepEqual(opencode.reminders, [])
+})
+
+for (const step of ["before", "after"]) {
+  test(`a model step ${step} manual compaction still gets a final update`, async () => {
+    const opencode = await loadPlugin(`step-${step}-compaction`)
+    await opencode.emit("session.execution.started")
+    if (step === "before") await opencode.emit("session.step.ended", { finish: "tool-calls" })
+    await opencode.emit("session.compaction.started", { reason: "manual" })
+    await opencode.emit("session.compaction.ended", { reason: "manual" })
+    if (step === "after") await opencode.emit("session.step.ended", { finish: "stop" })
+    assert.equal(opencode.looks.length, 0)
+    await opencode.emit("session.execution.succeeded")
+    assert.equal(opencode.looks.length, 1)
+    assert.match(opencode.looks[0], /The assistant has stopped/)
+  })
+}
 
 test("only a successful idle turn with a fresh decision can send a nudge", async () => {
   const opencode = await loadPlugin("idle")
@@ -465,8 +594,10 @@ test("each queued input blocks a reminder until it leaves the inbox", async () =
   await opencode.emit("session.execution.succeeded")
   assert.deepEqual(opencode.reminders, [])
   await opencode.emit("session.execution.started")
-  opencode.messages.push({ id: "m2", type: "user", text: "Continue." })
+  opencode.messages.push({ id: "second", type: "user", text: "Continue." })
   await opencode.emit("session.inbox.delivered", { inboxID: "second" })
+  assert.equal(opencode.looks.length, 2)
+  assert.match(opencode.looks[1], /<new-messages>\n\[user\]\nContinue\.\n<\/new-messages>/)
   await opencode.idle()
   await opencode.emit("session.execution.succeeded")
   assert.equal(opencode.reminders.length, 1)

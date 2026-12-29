@@ -1,10 +1,10 @@
-// What the sidecar model reads: its instructions, the list, and the new part of the conversation.
+// Each update is one prompt. Unchanged instructions and earlier messages share a cacheable prefix.
 import { formatTranscript } from "../../core/transcript.js";
 import { formatTasks, isOpen, newestCompletions } from "./tasks.js";
 
 /** @typedef {import("../../core/sidecar.js").Look} Look */
 
-// About 6,000 tokens. Only a look that catches up on a long session comes near it.
+// About 6,000 tokens. Long turns can fill several batches.
 export const MAX_UNREAD_CHARS = 24_000;
 // About 3,000 tokens. Enough to find a result that an earlier look missed.
 const MAX_EARLIER_CHARS = 12_000;
@@ -58,10 +58,10 @@ If uncertain, choose false. If "waiting" is not "nobody", choose false for every
 export function buildPrompt(list, { unread, earlier, hasTurnEnded }, previousWait) {
   return [
     INSTRUCTIONS,
-    ...(previousWait === "nobody" ? [] : [`Previous wait: ${previousWait}. Keep it unless new messages end the wait or give independent work the assistant can do now.`]),
-    section("task-list", list.tasks.length > 0 ? formatTaskContext(list.tasks) : "(empty)"),
     section("already-processed", earlier.length > 0 ? formatTranscript(earlier, MAX_EARLIER_CHARS) : "(nothing)"),
     section("new-messages", formatTranscript(unread, MAX_UNREAD_CHARS)),
+    ...(previousWait === "nobody" ? [] : [`Previous wait: ${previousWait}. Keep it unless new messages end the wait or give independent work the assistant can do now.`]),
+    section("task-list", list.tasks.length > 0 ? formatTaskContext(list.tasks) : "(empty)"),
     hasTurnEnded ? NUDGE : "The assistant is still working.",
     unread.length
       ? 'Every "done" needs a "complete" change. Return the changes for the new messages as JSON.'

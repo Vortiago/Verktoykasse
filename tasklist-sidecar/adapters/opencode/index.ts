@@ -35,6 +35,7 @@ const EVENT_TYPES = [
   ...TURN_EVENTS,
   "session.compaction.ended",
   "session.deleted",
+  "session.revert.committed",
 ] as const
 
 // OpenCode can load the plugin again and drop the older copy without its cleanup, for example when a
@@ -87,6 +88,11 @@ export default Plugin.define({
       job: tasklistJob, host, signal: controller.signal,
       timeout: { ms: LOOK_TIMEOUT_MINUTES * 60_000, problem: `Update timed out after ${LOOK_TIMEOUT_MINUTES} minutes.` },
     })
+    await ctx.session.hook("compaction", ({ sessionID }) =>
+      sidecar.beforeCompaction(sessionID).catch(() => {
+        // A failed transcript read must not prevent OpenCode from making room for the next step.
+        console.error("tasklist-sidecar: could not read messages before compaction")
+      }))
     const tree = createSessionTree({
       directory: join(STATE_DIRECTORY, "sessions"),
       location: ctx.location.directory,
@@ -155,7 +161,7 @@ async function followSessions(ctx: Context, { sidecar, tree, compacted, turns }:
       if (event.type === "session.compaction.ended") {
         turns.invalidate(sessionID, event.created)
         compacted.add(sessionID)
-      } else if (event.type === "session.deleted") {
+      } else if (event.type === "session.deleted" || event.type === "session.revert.committed") {
         turns.forget(sessionID)
         sidecar.forget(sessionID)
         compacted.delete(sessionID)
