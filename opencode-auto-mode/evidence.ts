@@ -1,6 +1,13 @@
 // What the reviewer sees at first. Only the main reviewer can request more evidence.
 import type { ToolSource } from "./host.ts"
 
+export interface PriorInput {
+  tool: string
+  input: unknown
+  /** OpenCode can mark a shell call as completed even when the command failed. */
+  failed?: boolean
+}
+
 export interface ToolCall {
   tool: string
   /** JSON, or a marked preview when the input does not fit. */
@@ -23,6 +30,10 @@ export interface Evidence {
   delegatedTask?: string
   recentToolCalls: ToolCall[]
   hooks?: string[]
+  /** The only absolute path read_file accepts for this review. */
+  temporaryScript?: string
+  /** A recent commit followed a git add that named a secret in the same folder. */
+  possibleSecretPush?: boolean
   /** The secret files the call reaches, and the real files an edit changes, if the call does not name them. */
   reaches?: string[]
   action: { action: string; resources: readonly string[]; tool?: string; input?: string }
@@ -33,6 +44,8 @@ export type EvidenceRequest =
   | { tool: "get_evidence"; query: string }
   | { tool: "get_evidence"; inputRef: number }
 
+export type Lookup = EvidenceRequest | { tool: "read_file"; paths: string[] }
+
 export interface Finding {
   request: EvidenceRequest
   result: string | { userMessages: string[]; results: string[] }
@@ -40,7 +53,10 @@ export interface Finding {
 
 export type Inspect = (request: EvidenceRequest) => Promise<Finding["result"]>
 
-export const MAX_REQUESTS = 3
+export const MAX_REQUESTS = 5
+// Related files share a round trip. Each still needs its own permission check.
+export const MAX_FILES_PER_REQUEST = 5
+export const MAX_ARGUMENT_CHARS = 512
 export const MAX_ACTION_CHARS = 20_000
 
 /** The parts of a session message this module reads. */
@@ -150,14 +166,17 @@ export function findToolInput(messages: readonly Message[], source?: ToolSource 
   return part?.name ? { tool: part.name, input: part.state?.input } : undefined
 }
 
-export function priorInputs(messages: readonly Message[], source?: ToolSource) {
+export function priorInputs(messages: readonly Message[], source?: ToolSource): PriorInput[] {
   const current = toolPart(messages, source)
   if (!current) return []
   const calls = messages.flatMap(toolParts)
   return calls.slice(0, calls.indexOf(current))
     .filter((part) => part.state?.status === "completed" && !READ_ONLY_TOOLS.has(part.name ?? ""))
     .slice(-MAX_RECENT_CALLS)
-    .map((part) => ({ tool: part.name ?? "unknown", input: part.state?.input }))
+    .map((part) => ({
+      tool: part.name ?? "unknown", input: part.state?.input,
+      ...(part.state?.metadata?.exit ? { failed: true } : {}),
+    }))
 }
 
 /** Only clipped, shareable inputs get a reference. The originals never enter the initial prompt. */

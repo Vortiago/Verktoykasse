@@ -1,9 +1,11 @@
-// The main reviewer can read project text, list one folder or look up earlier evidence in this session.
-import { lstat, opendir, realpath } from "node:fs/promises"
+// The reviewer can request project files, the current temporary script or earlier evidence in this session.
+import { constants } from "node:fs"
+import { lstat, open, opendir, readlink, realpath } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, sep } from "node:path"
 import { absolute, commandsIn } from "./commands.ts"
-import { clip, MAX_ACTION_CHARS, previewInputs, priorInputs, toolPart, type Inspect, type Message } from "./evidence.ts"
+import { clip, MAX_ACTION_CHARS, MAX_ARGUMENT_CHARS, previewInputs, priorInputs, toolPart, type Inspect, type Message, type PriorInput } from "./evidence.ts"
 import { readShownFile } from "./files.ts"
+import { mayPushSecret } from "./git-files.ts"
 import type { ToolSource } from "./host.ts"
 import { hidesAnotherCommand } from "./read-only.ts"
 import { ruleFor, type Rule } from "./rules.ts"
@@ -17,8 +19,18 @@ interface Context {
   userMessages: readonly string[]
   source?: ToolSource
   hooks?: readonly string[]
+  /** Only a matching tool input can grant a temporary script lookup. */
+  command?: string
+  /** The permission alone can restrict a call, including one inside Code Mode. */
+  shell?: string
+  workdir?: string | null
 }
 
+const SCRIPT_FOLDER = "/tmp/opencode/"
+// Linux names are case-sensitive. A versioned interpreter can also live in a virtual environment.
+const SCRIPT_INTERPRETER = /^(?:[\w./+-]*\/)?(python|node)(?:\d+(?:\.\d+)*)?$/
+// Give the reviewer the whole script or decline the lookup. Clipping could hide a side effect.
+const MAX_SCRIPT_BYTES = 64_000
 const MAX_CHARS = 8_000
 const MAX_ENTRIES = 60
 const MAX_RECENT = 50
@@ -28,15 +40,25 @@ const MAX_RESULT_CHARS = 64_000
 const MAX_SEARCH_CHARS = 256_000
 const PRIVATE_TEXT = /\0|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|secret|token|api[_-]?key)["']?\s*[:=]\s*\S|bearer\s+\S|:\/\/[^/\s]+:[^/\s]+@/i
 
+export class ScriptTooLarge extends Error {
+  constructor() {
+    super(`temporary script unavailable: exceeds ${MAX_SCRIPT_BYTES.toLocaleString("en-GB")} bytes`)
+  }
+}
+
 export function inspector(context: Context) {
   const calls = priorInputs(context.messages, context.source)
   const { recentToolCalls, originalInput } = sharedInputs(calls, context)
+  const temporaryScript = temporaryScriptFor(context)
   const inspect: Inspect = async (request) => {
     if (request.tool === "get_evidence") {
       if ("inputRef" in request) return originalInput(request.inputRef)
       return sessionMatches(context.userMessages, priorResults(context), request.query)
     }
     try {
+      if (request.tool === "read_file" && temporaryScript && request.path === temporaryScript) {
+        return await readTemporaryScript(temporaryScript)
+      }
       const root = await realpath(context.directory)
       const path = request.path
       const hooks = request.tool === "read_file" ? context.hooks : undefined
@@ -49,12 +71,59 @@ export function inspector(context: Context) {
       const text = await readShownFile(target)
       if (PRIVATE_TEXT.test(text)) throw new Error()
       return clip(text, MAX_CHARS)
-    } catch {
+    } catch (error) {
+      if (error instanceof ScriptTooLarge) throw error
       // Neither a file's existence nor its absolute path belongs in a failed lookup.
       throw new Error("requested project evidence is unavailable")
     }
   }
-  return { recentToolCalls, inspect }
+  return { recentToolCalls, temporaryScript, ...shellEvidence(context, calls), inspect }
+}
+
+export function shellEvidence({ shell, directory, workdir }: Pick<Context, "shell" | "directory" | "workdir">, calls: readonly PriorInput[]) {
+  if (!shell) return {}
+  return { possibleSecretPush: mayPushSecret({ command: shell, workdir, directory }, calls) }
+}
+
+function temporaryScriptFor({ command, rules }: Context) {
+  if (process.platform !== "linux" || !rules || !command) return
+  const path = literalScriptPath(command)
+  if (!path || ruleFor("external_directory", join(dirname(path), "*"), rules)?.effect !== "allow") return
+  if (visible(path.slice(1), "/", rules)) return path
+}
+
+function literalScriptPath(command: string) {
+  if (command.length > MAX_ACTION_CHARS || !command.includes(SCRIPT_FOLDER)) return
+  // Only spaces and tabs separate shell words. The general command parser also splits on other whitespace.
+  if (/[^\S \t]/.test(command) || hidesAnotherCommand(command)) return
+  const [call, next] = commandsIn(command)
+  if (!call || next) return
+  const [program, path] = call.words
+  if (!path?.startsWith(SCRIPT_FOLDER) || path.length > MAX_ARGUMENT_CHARS) return
+  const interpreter = SCRIPT_INTERPRETER.exec(program)?.[1]
+  const isPython = interpreter === "python" && path.endsWith(".py")
+  const isNode = interpreter === "node" && /\.[cm]?[jt]s$/.test(path)
+  if (isPython || isNode) return path
+}
+
+async function readTemporaryScript(path: string): Promise<string> {
+  if (await realpath(path) !== path) throw new Error()
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    // A parent folder in /tmp can change between realpath and open. Check the file we actually opened.
+    if (await readlink(`/proc/self/fd/${file.fd}`) !== path) throw new Error()
+    const info = await file.stat()
+    if (!info.isFile() || info.nlink !== 1) throw new Error()
+    if (info.size > MAX_SCRIPT_BYTES) throw new ScriptTooLarge()
+    const bytes = Buffer.alloc(info.size + 1)
+    const { bytesRead } = await file.read(bytes)
+    if (bytesRead !== info.size) throw new Error()
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytesRead))
+    if (PRIVATE_TEXT.test(text)) throw new Error()
+    return text
+  } finally {
+    await file.close()
+  }
 }
 
 function visible(path: string, root: string, rules: Context["rules"], hooks?: readonly string[]): boolean {
@@ -75,11 +144,6 @@ function permitted(path: string, root: string, rules: readonly Rule[], actions: 
     }
   }
   return true
-}
-
-export interface PriorInput {
-  tool: string
-  input: unknown
 }
 
 export function sharedInputs(calls: readonly PriorInput[], { directory, rules }: Pick<Context, "directory" | "rules">) {

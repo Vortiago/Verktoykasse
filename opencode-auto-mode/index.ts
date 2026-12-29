@@ -1,9 +1,9 @@
 // An OpenCode 2 plugin where a model reviews risky tool calls and allows, denies or asks. See README.md.
+import { reviewActivity } from "./activity.ts"
 import { startDeadline } from "./deadline.ts"
 import {
   clip,
   firstAndNewest,
-  MAX_ACTION_CHARS,
   typedText,
   type Evidence,
   type Inspect,
@@ -58,11 +58,17 @@ export default {
       return
     }
     const project = await describeProject(host.location.directory)
-    const { decide, onEvent } = await createDecider(host, options, project)
+    const { decide, onEvent, activity } = await createDecider(host, options, project)
     await installHooks(host, options, decide)
     await host.command.transform((editor) => editor.add(setupCommand(host)))
-    const { mode, model, quickPass } = options
-    await host.rpc.register(AutoMode, { status: async () => ({ mode, model, quickPass }) })
+    const { mode, model, quickPass, fallbackModel, attended } = options
+    await host.rpc.register(AutoMode, {
+      status: async (input) => {
+        const { sessionID } = input as { sessionID?: string }
+        const settings = { mode, model, quickPass, fallbackModel, attended }
+        return sessionID ? { ...settings, reviews: activity.list(sessionID) } : settings
+      },
+    })
     const controller = new AbortController()
     void followSessions(host, onEvent, controller.signal)
     return () => controller.abort()
@@ -161,6 +167,13 @@ function inputOf(event: PermissionEvent, calls: ReadonlyMap<string, ToolEvent>):
   return call?.tool === event.action ? call.input : undefined
 }
 
+/** A nested tool can share its caller's id. Both the permission and the tool must name this command. */
+function currentCommand(event: PermissionEvent, input: unknown, call: SessionEvidence["call"]) {
+  if (event.action !== "shell" || event.resources.length !== 1 || (call && call.tool !== "shell")) return
+  const command = textField(input ?? call?.input, "command")
+  if (command === event.resources[0]) return command
+}
+
 /** The rules in the order OpenCode reads them. Null when the agent is unknown. */
 async function rulesFor(host: Host, { sessionID, agent }: PermissionEvent): Promise<readonly Rule[] | null> {
   const session = await host.session.get({ sessionID })
@@ -184,34 +197,44 @@ async function lookUp<T>(found: Promise<T>): Promise<T | null> {
 
 async function createDecider(host: Host, options: Options, project: Project) {
   const denials = createDenialCounter(MAX_DENIALS_IN_A_ROW)
+  const activity = reviewActivity()
   const history = sessionHistory(host.session)
   await host.session.hook("compaction", async ({ sessionID }) => {
     await lookUp(history.remember(sessionID))
   })
 
   const onEvent = (event: SessionEvent) => {
-    if (event.type === "session.deleted") denials.forget(event.data.sessionID)
+    if (event.type === "session.deleted") {
+      denials.forget(event.data.sessionID)
+      activity.forget(event.data.sessionID)
+    }
     return history.onEvent(event)
   }
   const decide: Decide = async (event, checks) => {
     const startedAt = Date.now()
+    const current = activity.start(event.sessionID, event.action, startedAt)
     const deadline = startDeadline(options.timeoutMs)
     const session = deadline.hold(history.read(event), "not ready").then((found) => ({
       ...found,
       ...inspector({
         directory: project.directory, rules: checks.rules, hooks: checks.hooks,
         messages: found.messages, userMessages: found.fromUser, source: event.source,
+        command: currentCommand(event, checks.input, found.call),
+        shell: event.action === "shell" ? event.resources.join("\n") : undefined,
+        workdir: found.call?.tool === CODE_MODE_TOOL ? null : textField(checks.input ?? found.call?.input, "workdir"),
       }),
     }))
     const evidence = session.then((found) => evidenceFor(event, checks, found, project))
     const inspect: Inspect = async (request) => (await session).inspect(request)
-    const result = await review(evidence, { ...options, inspect }, host.experimental.generate.text, deadline)
+    const result = await review(evidence, { ...options, inspect, trace: current.trace }, host.experimental.generate.text, deadline)
     const rootID = await session.then(
       (found) => found.rootID,
       () => event.sessionID,
     )
     const decision = decisionFor(result, rootID, denials)
     if (decision.effect === "ask" && !options.attended) decision.effect = "deny"
+    const ms = Date.now() - startedAt
+    current.finish(result, decision.effect, ms)
     void appendLog({
       mode: options.mode,
       model: options.model,
@@ -221,19 +244,20 @@ async function createDecider(host: Host, options: Options, project: Project) {
       configured: event.effect,
       ...decision,
       ...result,
-      ms: Date.now() - startedAt,
+      ms,
     })
     return decision
   }
-  return { decide, onEvent }
+  return { decide, onEvent, activity }
 }
 
 async function evidenceFor(
   event: PermissionEvent,
   { targets, input, hooks }: Checks,
-  { messages, fromUser, rootID, call, recentToolCalls }: SessionEvidence & Pick<Evidence, "recentToolCalls">,
+  session: SessionEvidence & Pick<Evidence, "recentToolCalls" | "temporaryScript" | "possibleSecretPush">,
   project: Project,
 ): Promise<Evidence> {
+  const { messages, fromUser, rootID, call, recentToolCalls, temporaryScript } = session
   const isSubagent = rootID !== event.sessionID
   const toolInput = input ?? call?.input
   return {
@@ -245,13 +269,15 @@ async function evidenceFor(
     hasEarlierMessages: fromUser.length > MAX_USER_MESSAGES || undefined,
     delegatedTask: isSubagent ? clip(messages.flatMap(typedText).at(-1) ?? "", MAX_USER_MESSAGE_CHARS) : undefined,
     recentToolCalls,
+    temporaryScript,
+    possibleSecretPush: session.possibleSecretPush,
     hooks,
     reaches: reachedFiles(event, targets ?? []),
     action: {
       action: event.action,
-      resources: event.resources.map((resource) => clip(resource, MAX_ACTION_CHARS)),
+      resources: event.resources,
       tool: call?.tool ?? event.action,
-      input: toolInput === undefined ? undefined : clip(JSON.stringify(toolInput), MAX_ACTION_CHARS),
+      input: toolInput === undefined ? undefined : JSON.stringify(toolInput),
     },
   }
 }

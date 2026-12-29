@@ -1,7 +1,9 @@
 // Asks the model for a verdict and turns the result into a decision. Every path without a readable
 // verdict ends in a question to the user, never in an allowed call.
 import { startDeadline, type Deadline } from "./deadline.ts"
-import { MAX_REQUESTS, type Evidence, type EvidenceRequest, type Finding, type Inspect } from "./evidence.ts"
+import { MAX_REQUESTS, type Evidence, type Finding, type Inspect, type Lookup } from "./evidence.ts"
+import { ScriptTooLarge } from "./inspect.ts"
+import { installConcern } from "./install-hooks.ts"
 import { parseModel, type ModelRef, type Options } from "./options.ts"
 import { buildPrompt, quickPrompt } from "./prompt.ts"
 import type { Effect } from "./rules.ts"
@@ -15,23 +17,27 @@ export type Generate = (
 interface ReviewOptions extends Pick<Options, "model" | "fallbackModel" | "timeoutMs"> {
   quickPass?: boolean
   inspect?: Inspect
+  /** A fresh trace lets the status dialog follow a review in progress. */
+  trace?: Trace
 }
 
 interface Step {
   stage: "quick" | "main" | "fallback"
   model: string
   ms: number
-  escalation?: string
-  tool?: EvidenceRequest["tool"]
+  escalation?: "flagged" | "unreadable answer" | "refusal" | "unavailable"
+  tool?: Lookup["tool"]
+  files?: number
   evidenceMs?: number
 }
 
-interface Trace {
+export interface Trace {
   steps: Step[]
+  direct?: string
   refusedBy?: string[]
 }
 
-export type ReviewResult = ({ verdict: Verdict | QuickApproval; judge: string } | { failure: string }) & Trace
+export type ReviewResult = ({ verdict: Verdict | QuickApproval; judge: string } | { ask: string } | { failure: string; detail?: string }) & Trace
 
 export interface Decision {
   effect: Effect
@@ -41,19 +47,27 @@ export interface Decision {
 const ATTEMPTS = 2
 const MAX_TOTAL_DENIALS = 20
 
+function fullReviewReason(input: Evidence) {
+  if (input.hasEarlierMessages) return "Earlier messages omitted"
+  if (input.hooks?.length) return "Git hook"
+  if (input.reaches?.length) return "Hidden target"
+  if (input.temporaryScript) return "Temporary script"
+}
+
 /** Clears the deadline, which can start before the review so that it also covers the evidence. */
 export async function review(
   evidence: Evidence | Promise<Evidence>,
-  { model, quickPass, fallbackModel, timeoutMs, inspect }: ReviewOptions,
+  { model, quickPass, fallbackModel, timeoutMs, inspect, trace = { steps: [] } }: ReviewOptions,
   generate: Generate,
   deadline = startDeadline(timeoutMs),
 ): Promise<ReviewResult> {
-  const trace: Trace = { steps: [] }
-  const findings: Finding[] = []
+  const lookups: Finding[][] = []
   let stage = "evidence"
   try {
     const input = await deadline.hold(Promise.resolve(evidence), "not ready")
-    if (quickPass && !input.hasEarlierMessages && !input.hooks?.length && !input.reaches?.length) {
+    if (input.possibleSecretPush) return { ask: "A recent commit may contain a secret file. Check it before pushing.", ...trace }
+    if (quickPass) trace.direct = fullReviewReason(input)
+    if (quickPass && !trace.direct) {
       stage = model
       const step: Step = { stage: "quick", model, ms: 0 }
       trace.steps.push(step)
@@ -66,37 +80,51 @@ export async function review(
       stage = judge
       const step: Step = { stage: judge === model ? "main" : "fallback", model: judge, ms: 0 }
       trace.steps.push(step)
-      const text = await ask(buildPrompt(input, inspect ? findings : undefined), step, generate, deadline)
+      const text = await ask(buildPrompt(input, inspect ? lookups : undefined), step, generate, deadline)
       // OpenCode drops the stop reason, so a refusal arrives as empty text.
       if (!text.trim()) {
         trace.refusedBy = [...(trace.refusedBy ?? []), judge]
         if (!fallbackModel || judge === fallbackModel) {
-          return { failure: `${trace.refusedBy.join(" and ")} refused to judge it`, ...trace }
+          const detail = trace.refusedBy.length === 2 ? "Both models refused" : "Reviewer refused"
+          return { failure: `${trace.refusedBy.join(" and ")} refused to judge it`, detail, ...trace }
         }
         step.escalation = "refusal"
         judge = fallbackModel
         continue
       }
       const reply = parseReply(text)
-      if (!reply) return { failure: `${judge} gave no readable verdict`, ...trace }
-      if ("outcome" in reply) return { verdict: reply, judge, ...trace }
+      if (!reply) return { failure: `${judge} gave no readable verdict`, detail: "Unreadable verdict", ...trace }
+      if ("outcome" in reply) {
+        if (lookups.length && effectOf(reply) === "allow") {
+          const concern = installConcern(input.action, lookups.flat())
+          if (concern) return { ask: concern, ...trace }
+        }
+        return { verdict: reply, judge, ...trace }
+      }
       if (!inspect) return { failure: "evidence lookup unavailable", ...trace }
-      if (findings.length >= MAX_REQUESTS) return { failure: "evidence request limit reached", ...trace }
+      if (lookups.length >= MAX_REQUESTS) return { failure: "evidence request limit reached", detail: "Request limit reached", ...trace }
       stage = reply.tool
-      findings.push(await lookup(reply, inspect, step, deadline))
+      lookups.push(await lookup(reply, inspect, step, deadline))
     }
   } catch (error) {
-    return { failure: `${stage}: ${error instanceof Error ? error.message : String(error)}`, ...trace }
+    const failure = `${stage}: ${error instanceof Error ? error.message : String(error)}`
+    // Provider errors can quote prompts. Only local explanations go to the dialog.
+    if (deadline.signal.aborted) return { failure, detail: "Timed out", ...trace }
+    if (error instanceof ScriptTooLarge) return { failure, detail: error.message, ...trace }
+    return { failure, detail: trace.steps.at(-1)?.tool ? "Evidence unavailable" : "No verdict", ...trace }
   } finally {
     deadline.clear()
   }
 }
 
-async function lookup(request: EvidenceRequest, inspect: Inspect, step: Step, deadline: Deadline): Promise<Finding> {
-  step.tool = request.tool
+async function lookup(reply: Lookup, inspect: Inspect, step: Step, deadline: Deadline): Promise<Finding[]> {
+  step.tool = reply.tool
   const start = Date.now()
   try {
-    return { request, result: await deadline.hold(inspect(request), "not ready") }
+    const requests = "paths" in reply ? reply.paths.map((path) => ({ tool: reply.tool, path })) : [reply]
+    if (reply.tool === "read_file") step.files = requests.length
+    const results = requests.map(async (request) => ({ request, result: await inspect(request) }))
+    return await deadline.hold(Promise.all(results), "not ready")
   } finally {
     step.evidenceMs = Date.now() - start
   }
@@ -109,7 +137,7 @@ async function screen(input: Evidence, step: Step, generate: Generate, deadline:
     step.escalation = answer === "yes" ? "flagged" : answer ? "unreadable answer" : "refusal"
   } catch (error) {
     if (deadline.signal.aborted) throw error
-    step.escalation = "quick pass unavailable"
+    step.escalation = "unavailable"
   }
   return undefined
 }
@@ -127,6 +155,7 @@ async function ask(prompt: string, step: Step, generate: Generate, deadline: Dea
 }
 
 export function decisionFor(result: ReviewResult, sessionID: string, denials: DenialCounter): Decision {
+  if ("ask" in result) return { effect: "ask", message: result.ask }
   if ("failure" in result) {
     return { effect: "ask", message: `Auto mode could not review this call (${result.failure}).` }
   }

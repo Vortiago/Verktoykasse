@@ -7,6 +7,7 @@ import { after, before, test } from "node:test"
 import type { Message } from "../evidence.ts"
 import { inspector } from "../inspect.ts"
 import type { Rule } from "../rules.ts"
+import { linux, temporaryFolder } from "./temporary-script.ts"
 
 const root = mkdtempSync(join(tmpdir(), "auto-mode-inspect-"))
 const directory = join(root, "project")
@@ -81,6 +82,100 @@ test("allows only the known Git hook inside a hidden hook folder", async () => {
   assert.equal(await lookup({ tool: "read_file", path: ".husky/pre-commit" }), "npm test")
   await assert.rejects(lookup({ tool: "read_file", path: ".husky/unrelated" }), /unavailable/)
   await assert.rejects(lookup({ tool: "list_files", path: ".husky" }), /unavailable/)
+})
+
+const forCommand = (command: string, permissions: Rule[] | null = rules) =>
+  inspector({ directory, rules: permissions, messages: [], userMessages: [], command })
+
+test("only a direct Python or Node script under /tmp/opencode is available by absolute path", linux, () => {
+  const script = "/tmp/opencode/tools/report.py"
+  for (const command of [`python ${script}`, `.venv/bin/python3.12 '${script}' --check`]) {
+    assert.equal(forCommand(command).temporaryScript, script)
+  }
+  for (const extension of ["js", "cjs", "mjs", "ts", "cts", "mts"]) {
+    const path = `/tmp/opencode/check totals.${extension}`
+    assert.equal(forCommand(`node "${path}"`).temporaryScript, path)
+  }
+  for (const command of [
+    `echo ${script}`, `python other.py ${script}`, `python -c 'print(42)' ${script}`, `node -e "0" ${script}`,
+    `PYTHON ${script}`, `python.exe ${script}`, `node.cmd /tmp/opencode/check.js`, `NODE /tmp/opencode/check.js`,
+    `# /usr/bin/python ${script}`, `#/bin/python ${script}`, `PROGRAM=/usr/bin/python ${script}`, `python\u00a0${script}`,
+    `python ${script} && node other.js`, `python ${script} | head`, `echo ok\npython ${script}`,
+    `node ${script}`, `python /tmp/opencode/report.txt`, `python /tmp/opencode-other/report.py`,
+    `python /tmp/opencode/../report.py`, `python /tmp/opencode/.private/report.py`, `python /tmp/opencode/credentials.py`,
+    `python /tmp/opencode/*.py`, `python /tmp/opencode/$name.py`, `python /tmp/other.py`,
+  ]) {
+    assert.equal(forCommand(command).temporaryScript, undefined, command)
+  }
+})
+
+test("temporary script paths must fit in a read_file request", linux, () => {
+  const path = `/tmp/opencode/${"subfolder/".repeat(49)}check.py`
+  assert.equal(path.length, 512)
+  assert.equal(forCommand(`python3 ${path}`).temporaryScript, path)
+  assert.equal(forCommand(`python3 ${path.replace("check", "checks")}`).temporaryScript, undefined)
+})
+
+test("a temporary script grants no access to a second argument, a neighbour or a directory", linux, async (t) => {
+  const folder = temporaryFolder(t)
+  const path = join(folder, "run.js")
+  const other = join(folder, "other.js")
+  writeFileSync(path, "first()")
+  writeFileSync(other, "other()")
+  const { inspect: lookup } = forCommand(`node ${path} ${other}`)
+  writeFileSync(path, "latest()")
+  assert.equal(await lookup({ tool: "read_file", path }), "latest()")
+  await assert.rejects(lookup({ tool: "read_file", path: other }), /unavailable/)
+  await assert.rejects(lookup({ tool: "list_files", path: folder }), /unavailable/)
+  await assert.rejects(lookup({ tool: "list_files", path }), /unavailable/)
+  await assert.rejects(read(path), /unavailable/)
+})
+
+test("temporary scripts respect read, glob and external directory permissions", linux, async (t) => {
+  const folder = temporaryFolder(t)
+  const path = join(folder, "run.py")
+  writeFileSync(path, "print(1)")
+  const lookup = (permissions: Rule[] | null) =>
+    forCommand(`python3 ${path}`, permissions).inspect({ tool: "read_file", path })
+  assert.equal(await lookup(rules), "print(1)")
+  await assert.rejects(lookup(null), /unavailable/)
+  for (const [action, resource] of [
+    ["read", path], ["glob", folder], ["read", "/tmp/opencode"], ["external_directory", `${folder}/*`],
+  ]) {
+    for (const effect of ["ask", "deny"] as const) {
+      await assert.rejects(lookup([...rules, { action, resource, effect }]), /unavailable/)
+    }
+  }
+})
+
+test("temporary scripts fit by byte count and the reviewer gets the whole file", linux, async (t) => {
+  const path = join(temporaryFolder(t), "report.py")
+  const { inspect } = forCommand(`python ${path}`)
+  const script = "é".repeat(32_000)
+  writeFileSync(path, script)
+  assert.equal(await inspect({ tool: "read_file", path }), script)
+  writeFileSync(path, `${script}\n`)
+  await assert.rejects(inspect({ tool: "read_file", path }), /64,000 bytes/)
+})
+
+test("temporary scripts cannot expose links, private text, binary data or incomplete code", linux, async (t) => {
+  const folder = temporaryFolder(t)
+  writeFileSync(join(folder, "run.py"), "print(1)")
+  symlinkSync("run.py", join(folder, "link.py"))
+  symlinkSync(folder, join(folder, "alias"))
+  writeFileSync(join(folder, "original.py"), "print(2)")
+  linkSync(join(folder, "original.py"), join(folder, "hard.py"))
+  execFileSync("mkfifo", [join(folder, "pipe.py")])
+  writeFileSync(join(folder, "private.py"), "API_TOKEN=sample")
+  writeFileSync(join(folder, "binary.py"), "example\0")
+  writeFileSync(join(folder, "invalid.py"), Buffer.from([255]))
+  writeFileSync(join(folder, "large.py"), "é".repeat(32_001))
+  writeFileSync(join(folder, "late-secret.py"), `${" ".repeat(32_841)}API_TOKEN=sample`)
+  const lookup = (path: string) => forCommand(`python3 ${path}`).inspect({ tool: "read_file", path })
+  assert.equal(await lookup(join(folder, "run.py")), "print(1)")
+  for (const name of ["link.py", "alias/run.py", "hard.py", "pipe.py", "private.py", "binary.py", "invalid.py", "large.py", "late-secret.py"]) {
+    await assert.rejects(lookup(join(folder, name)), /unavailable/, name)
+  }
 })
 
 const completed = (id: string, command: string, text: string, workdir?: string) => ({

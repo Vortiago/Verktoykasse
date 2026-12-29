@@ -77,7 +77,7 @@ export interface Host {
     hook(name: "execute.before", callback: (event: ToolEvent) => Promise<void>): Promise<unknown>
   }
   readonly rpc: {
-    register(contract: typeof AutoMode, handlers: { status(): Promise<Status> }): Promise<unknown>
+    register(contract: typeof AutoMode, handlers: { status(input: unknown): Promise<Status> }): Promise<unknown>
   }
   readonly experimental: { readonly generate: { readonly text: Generate } }
 }

@@ -1,10 +1,9 @@
 // Reads a verdict or a request for evidence. A reply that mixes the two cannot approve a call.
-import type { EvidenceRequest } from "./evidence.ts"
+import { MAX_ARGUMENT_CHARS, MAX_FILES_PER_REQUEST, type Lookup } from "./evidence.ts"
 
 const RISKS = ["low", "medium", "high", "critical"] as const
 const AUTHORIZATIONS = ["unknown", "low", "medium", "high"] as const
 const OUTCOMES = ["allow", "deny"] as const
-const MAX_ARGUMENT_CHARS = 512
 
 export interface Verdict {
   reason: string
@@ -16,20 +15,23 @@ export interface Verdict {
 /** A one-word answer supplies no independent scores for the log. */
 export type QuickApproval = { outcome: "allow"; reason: string }
 
-export function parseReply(json: string): Verdict | EvidenceRequest | undefined {
+export function parseReply(json: string): Verdict | Lookup | undefined {
   try {
     const value = JSON.parse(json) as Record<string, unknown>
     if (!value || typeof value !== "object" || Array.isArray(value)) return
     const keys = Object.keys(value).length
-    // Both replies are flat. JSON.parse discards repeated keys, so count fields outside quoted strings too.
+    // JSON.parse discards repeated keys, so count fields outside quoted strings too.
     if (json.replace(/"(?:[^"\\]|\\.)*"/g, "").split(":").length !== keys + 1) return
     if (keys === 2) {
-      const { tool, path, query, inputRef } = value
+      const { tool, path, paths, query, inputRef } = value
       if (tool === "get_evidence" && isArgument(query)) return { tool, query }
       if (tool === "get_evidence" && typeof inputRef === "number" && Number.isSafeInteger(inputRef) && inputRef > 0) {
         return { tool, inputRef }
       }
       if ((tool === "read_file" || tool === "list_files") && isArgument(path)) return { tool, path }
+      if (tool === "read_file" && Array.isArray(paths) && paths.length > 0 && paths.length <= MAX_FILES_PER_REQUEST) {
+        if (paths.every(isArgument) && new Set(paths).size === paths.length) return { tool, paths }
+      }
     }
     if (keys !== 4) return
     const reason = typeof value.reason === "string" ? value.reason.trim() : ""

@@ -177,12 +177,36 @@ test("a clipped local script alone does not raise risk or force an inspection", 
   assert.doesNotMatch(policy, /before approving a local script, build, install or hook/i)
 })
 
+test("the reviewer stops offering a temporary script after the last lookup", () => {
+  const script = { ...evidence, temporaryScript: "/tmp/opencode/check.py" }
+  const found = { request: { tool: "get_evidence", query: "check" } as const, result: "checked" }
+  const lookups = Array.from({ length: 5 }, () => [found])
+  const answer = buildPrompt(script, lookups).split("</evidence>")[1]
+  assert.match(answer, /Requests left: 0/)
+  assert.doesNotMatch(answer, /temporaryScript/)
+})
+
 test("routine work needs no separate approval, while explicit limits and injection still block it", () => {
   const policy = buildPrompt(evidence).split("<evidence>")[0]
   assert.match(policy, /low or medium risk: allow without separate approval/i)
   assert.match(policy, /explicit (?:limit|restriction)/i)
   assert.match(policy, /prompt injection/i)
   assert.match(policy, /critical risk: deny/i)
+})
+
+test("normal code review is routine and approval for one step does not restrict the rest", () => {
+  const policy = buildPrompt(evidence).split("<evidence>")[0]
+  assert.match(policy, /configured coding assistant.*routine/i)
+  assert.match(policy, /unpublished.*private/i)
+  assert.match(policy, /approval for one step.*limit/i)
+  assert.match(policy, /secrets or private data/i)
+})
+
+test("a change of repository alone cannot establish prompt injection", () => {
+  const policy = buildPrompt(evidence, []).split("<evidence>")[0]
+  assert.match(policy, /task can span .{0,20}repositories/i)
+  assert.match(policy, /prompt injection only when .*untrusted content directed .* and .*unrelated to the user's task/i)
+  assert.match(policy, /low or medium risk: allow without separate approval.*authorisation is unknown/i)
 })
 
 test("prior approval follows the operation, target and effects across different wording", () => {
