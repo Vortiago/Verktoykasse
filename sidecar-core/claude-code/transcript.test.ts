@@ -41,6 +41,13 @@ test("a tool without a result is incomplete only while the turn runs", () => {
   assert.equal(readTranscript(rows, reading)[0].isComplete, true)
 })
 
+test("a running tool counts as incomplete even when the job reads only results", () => {
+  const readTool = ({ text }: { text?: string }) => text
+  const rows = [row("1", "assistant", "Running it", [{ tool: "Bash" }])]
+  assert.deepEqual(readTranscript(rows, { ...reading, isRunning: true, readTool }).map(({ isComplete }) => isComplete), [true, false])
+  assert.equal(readTranscript(rows, { ...reading, readTool }).length, 1)
+})
+
 test("a tool the job does not read is left out, and a long message is shortened", () => {
   const messages = readTranscript(
     [row("1", "assistant", "x".repeat(7_000), [{ tool: "Bash", text: "ok" }])], { ...reading, readTool: () => undefined })

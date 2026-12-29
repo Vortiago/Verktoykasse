@@ -49,7 +49,9 @@ export function readTranscript(rows: readonly Row[], { self, isRunning, readTool
       if (said) add(uuid, said.role, said.text)
     }
     for (const [index, use] of toolUses.entries()) {
-      add(`${uuid}:${index}`, "tool", readTool(use) ?? "", !isRunning || use.text !== undefined)
+      const isPending = isRunning && use.text === undefined
+      // A pending tool holds its place, or its row would count as read before the result arrives.
+      add(`${uuid}:${index}`, "tool", readTool(use) ?? (isPending ? use.tool : ""), !isPending)
     }
   }
   return messages

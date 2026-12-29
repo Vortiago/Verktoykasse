@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/claude-code/transcript.ts@199eb8c sha256:0e119c7cae657c17e6a84f7841d0160d03b4da42a0c59ce315583264e44fb3ef - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/claude-code/transcript.ts@dfb9f62 sha256:48962dc5268c8695808fdfd5c85fcb4279349aa6ee990764e582408eab7a776d - @generated vendored copy, do not edit here
 // Turns the rows of a Claude Code conversation into the messages a job reads.
 import type { Message, Role } from "../sidecar.js"
 import { shorten } from "../transcript.js"
@@ -50,7 +50,9 @@ export function readTranscript(rows: readonly Row[], { self, isRunning, readTool
       if (said) add(uuid, said.role, said.text)
     }
     for (const [index, use] of toolUses.entries()) {
-      add(`${uuid}:${index}`, "tool", readTool(use) ?? "", !isRunning || use.text !== undefined)
+      const isPending = isRunning && use.text === undefined
+      // A pending tool holds its place, or its row would count as read before the result arrives.
+      add(`${uuid}:${index}`, "tool", readTool(use) ?? (isPending ? use.tool : ""), !isPending)
     }
   }
   return messages

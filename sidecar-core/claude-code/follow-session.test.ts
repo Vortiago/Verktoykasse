@@ -113,6 +113,20 @@ test("a conversation that already runs is read at once, from the last compaction
   assert.equal(again.models.length, 0)
 })
 
+test("a tool that runs during a look is read when its result arrives", async () => {
+  const app = session()
+  await app.start()
+  await app.prompt("1", "Fix the build")
+  const running: Row = { uuid: "2", role: "assistant", text: "Running it", toolUses: [{ tool: "Bash" }] }
+  app.rows.push(running)
+  app.follower.refresh()
+  await settle()
+  assert.deepEqual(app.view?.data, ["user: Fix the build", "assistant: Running it"])
+  app.rows[1] = { ...running, toolUses: [{ tool: "Bash", text: "12 passed" }] }
+  await app.finish("3", "Done")
+  assert.deepEqual(app.view?.data, ["user: Fix the build", "assistant: Running it", "tool: 12 passed", "assistant: Done"])
+})
+
 test("a message typed during a turn is read, although it never becomes a row", async () => {
   const app = session()
   await app.start()

@@ -148,10 +148,12 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
     for (const { row, message } of messages) if (row && read.has(row)) seen.add(message.id)
   }
 
-  /** The last row before the first unread message. */
+  /** The last row that is read in full. One row can hold a read text and an unread tool result. */
   function cursorAfter(ids: ReadonlySet<string>) {
     const firstUnread = messages.findIndex(({ message }) => !ids.has(message.id))
-    return messages.slice(0, firstUnread === -1 ? undefined : firstUnread).findLast(({ row }) => row)?.row
+    if (firstUnread === -1) return messages.findLast(({ row }) => row)?.row
+    const partial = messages[firstUnread].row
+    return messages.slice(0, firstUnread).findLast(({ row }) => row && row !== partial)?.row
   }
 
   const host: Host = {

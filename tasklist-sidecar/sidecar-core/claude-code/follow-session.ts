@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/claude-code/follow-session.ts@d2ea6cd sha256:5e1fa93d39675657a18023ee1450498f5c6be6868d504d290989a142ac39b4c2 - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/claude-code/follow-session.ts@dfb9f62 sha256:fce1941a19029c4598aac15bbed9b7057e5cd8a296716b125779e33c86abee42 - @generated vendored copy, do not edit here
 // Connects a job to one Claude Code session. A plugin says what to read and where its view is kept.
 // The hooks, the model calls, the retries and the reminders stay in here.
 import type { EngineInterface, On } from "claude-code"
@@ -149,10 +149,12 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
     for (const { row, message } of messages) if (row && read.has(row)) seen.add(message.id)
   }
 
-  /** The last row before the first unread message. */
+  /** The last row that is read in full. One row can hold a read text and an unread tool result. */
   function cursorAfter(ids: ReadonlySet<string>) {
     const firstUnread = messages.findIndex(({ message }) => !ids.has(message.id))
-    return messages.slice(0, firstUnread === -1 ? undefined : firstUnread).findLast(({ row }) => row)?.row
+    if (firstUnread === -1) return messages.findLast(({ row }) => row)?.row
+    const partial = messages[firstUnread].row
+    return messages.slice(0, firstUnread).findLast(({ row }) => row && row !== partial)?.row
   }
 
   const host: Host = {
