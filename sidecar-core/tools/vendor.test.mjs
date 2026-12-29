@@ -75,6 +75,21 @@ test("a file that an imported file needs is vendored too", (t) => {
   assert.deepEqual(findDrift("plugin", core).outdated, ["files.ts", "loop.js"]);
 });
 
+test("a file in a folder of the core keeps its folder, and so do its imports from outside it", (t) => {
+  const { core, plugin } = checkout(t);
+  mkdirSync(join(core, "tool"));
+  writeFileSync(join(plugin, "index.ts"), 'import "./sidecar-core/tool/session.ts"\n');
+  writeFileSync(join(core, "tool", "session.ts"), 'import "./rows.ts";\nimport "../loop.js";\n');
+  writeFileSync(join(core, "tool", "rows.ts"), "export {}\n");
+  assert.deepEqual(findDrift("plugin", core).outdated, ["loop.js", "tool/rows.ts", "tool/session.ts"]);
+  vendor("plugin", "123abcd", core);
+  assert.deepEqual(findDrift("plugin", core), NO_DRIFT);
+  writeFileSync(join(plugin, "index.ts"), 'import "./sidecar-core/loop.js"\n');
+  assert.deepEqual(findDrift("plugin", core).unneeded, ["tool/rows.ts", "tool/session.ts"]);
+  vendor("plugin", "123abcd", core);
+  assert.ok(!existsSync(join(plugin, "sidecar-core", "tool")));
+});
+
 test("a type import counts, and the gate does not", () => {
   assert.deepEqual(coreImports('/** @type {import("../../sidecar-core/a.js").A} */ import "../../sidecar-core/tools/gate.mjs"'), ["a.js"]);
 });
