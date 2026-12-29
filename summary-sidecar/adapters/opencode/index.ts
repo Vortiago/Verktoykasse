@@ -23,9 +23,11 @@ const EVENTS = [
 ] as const
 
 // Allow for long queues on a shared local model server. A retry loses the request's place.
-const TIMEOUT_MINUTES = 15
+const DEFAULT_TIMEOUT_MINUTES = 15
+const MS_PER_MINUTE = 60_000
+// Node shortens timer delays above 2,147,483,647 milliseconds to one millisecond.
+const MAX_TIMEOUT_MINUTES = Math.floor(2_147_483_647 / MS_PER_MINUTE)
 const PROBLEMS = {
-  timeout: `Summary update timed out after ${TIMEOUT_MINUTES} minutes.`,
   read: "Could not read the conversation.",
   model: "The summary model request failed.",
   save: "Could not save the summary.",
@@ -72,10 +74,15 @@ function cachedSummary(saved?: SummaryTimes & { data: Summary }) {
   }
 }
 
-function warning(problem: unknown) {
-  // The parser can quote the model reply. Only show fixed messages.
-  const reason = Object.values(PROBLEMS).find(message => message === problem)
-  return `${reason ?? "Invalid summary."} Refresh to try again.`
+function readTimeout(minutes: unknown = DEFAULT_TIMEOUT_MINUTES) {
+  if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 1 || minutes > MAX_TIMEOUT_MINUTES) {
+    const found = typeof minutes === "number" || minutes === null ? minutes : typeof minutes
+    throw new Error(`expected timeoutMinutes as a whole number from 1 to ${MAX_TIMEOUT_MINUTES}, got ${found}`)
+  }
+  return {
+    ms: minutes * MS_PER_MINUTE,
+    problem: `Summary update timed out after ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`,
+  }
 }
 
 // An operation can ignore cancellation. Release the Refresh button even if its promise never settles.
@@ -97,6 +104,8 @@ export default Plugin.define({
   id: "summary-sidecar",
   async setup(ctx) {
     const { model, effort } = readSettings(ctx.options.model === undefined ? { ...DEFAULTS, ...ctx.options } : ctx.options)
+    const timeout = readTimeout(ctx.options.timeoutMinutes)
+    const knownProblems = [timeout.problem, ...Object.values(PROBLEMS)]
     const revision = ++running.revision
     const controller = new AbortController()
     const { signal } = controller
@@ -105,6 +114,12 @@ export default Plugin.define({
     const loaded = new Map<string, ReturnType<typeof cachedSummary>>()
     const problems = new Map<string, string>()
     const pending = new Map<string, { messages: Message[], hasRequest: boolean }>()
+
+    function setProblem(sessionID: string, problem: unknown) {
+      // The parser can quote the model reply. Only show messages from the sidecar.
+      const reason = knownProblems.find(message => message === problem)
+      problems.set(sessionID, `${reason ?? "Invalid summary."} Refresh to try again.`)
+    }
 
     const host: Host = {
       ...store,
@@ -143,16 +158,13 @@ export default Plugin.define({
         return result.text
       },
       log(sessionID, entry) {
-        if ("problem" in entry) problems.set(sessionID, warning(entry.problem))
+        if ("problem" in entry) setProblem(sessionID, entry.problem)
         else if ("report" in entry) problems.delete(sessionID)
       },
       canRemind: async () => false,
       remind: async () => false,
     }
-    const sidecar = createSidecar({
-      job: summaryJob, host, signal, retryDelaysMs: [],
-      timeout: { ms: TIMEOUT_MINUTES * 60_000, problem: PROBLEMS.timeout },
-    })
+    const sidecar = createSidecar({ job: summaryJob, host, signal, retryDelaysMs: [], timeout })
     const rpc = await ctx.rpc.register(SummarySidecar, {
       async get(input) {
         const { sessionID } = input as { sessionID: string }
@@ -233,7 +245,7 @@ export default Plugin.define({
         } catch {
           if (signal.aborted) return
           forget(sessionID)
-          problems.set(sessionID, warning(PROBLEMS.read))
+          setProblem(sessionID, PROBLEMS.read)
           notify(sessionID)
           continue
         }

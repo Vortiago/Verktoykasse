@@ -207,6 +207,58 @@ test("a different model without effort keeps its own default", async () => {
   assert.equal((app.calls[0].model as { variant?: string }).variant, undefined)
 })
 
+test("timeoutMinutes alone applies to automatic checks and Refresh with the default model and effort", async t => {
+  const timer = t.mock.method(AbortSignal, "timeout")
+  const app = await load("custom-timeout", { timeoutMinutes: 25 })
+  await app.emit("session.inbox.delivered")
+  app.messages.push(answer)
+  await app.emit("session.execution.succeeded")
+  await app.refresh()
+  await settle()
+  assert.equal(timer.mock.callCount(), 3)
+  for (const call of timer.mock.calls) assert.deepEqual(call.arguments, [25 * 60_000])
+  assert.equal(app.calls.length, 3)
+  for (const call of app.calls) {
+    assert.deepEqual(call.model, { providerID: "koishi", id: "current", variant: "low" })
+  }
+})
+
+test("the timeout warning uses each workspace's own setting alongside model and effort", async t => {
+  const deadline = new AbortController()
+  const timer = t.mock.method(AbortSignal, "timeout", () => deadline.signal)
+  const short = await load("short", { timeoutMinutes: 1 }, "first")
+  const long = await load("long", { timeoutMinutes: 30, model: "local/team/small", effort: "high" }, "second")
+  const wait = Promise.withResolvers<string>()
+  short.reply(() => wait.promise)
+  long.reply(() => wait.promise)
+  await short.emit("session.inbox.delivered")
+  await long.refresh()
+  await settle()
+  assert.deepEqual(timer.mock.calls.map(call => call.arguments[0]), [60_000, 30 * 60_000])
+  assert.deepEqual(long.calls[0].model, { providerID: "local", id: "team/small", variant: "high" })
+  deadline.abort()
+  await settle()
+  assert.equal((await short.get()).problem, "Summary update timed out after 1 minute. Refresh to try again.")
+  assert.equal((await long.get()).problem, "Summary update timed out after 30 minutes. Refresh to try again.")
+})
+
+test("the largest supported timeout keeps a custom model's default effort", async t => {
+  const timer = t.mock.method(AbortSignal, "timeout")
+  const app = await load("maximum-timeout", { model: "other/custom", timeoutMinutes: 35_791 })
+  await app.emit("session.inbox.delivered")
+  assert.deepEqual(timer.mock.calls[0].arguments, [35_791 * 60_000])
+  assert.deepEqual(app.calls[0].model, { providerID: "other", id: "custom", variant: undefined })
+})
+
+test("an invalid timeoutMinutes cannot replace a working subscription", async () => {
+  const app = await load("valid-timeout")
+  for (const timeoutMinutes of [0, -1, 1.5, "15", null, false, 35_792]) {
+    await assert.rejects(load("invalid-timeout", { timeoutMinutes }), /expected timeoutMinutes.*1 to 35791.*got/)
+  }
+  await app.emit("session.inbox.delivered")
+  assert.equal(app.calls.length, 1)
+})
+
 test("Refresh can format a plain pitch and reopening reads its saved Markdown without a model call", async () => {
   const app = await load("markdown")
   await app.emit("session.inbox.delivered")

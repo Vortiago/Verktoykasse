@@ -43,14 +43,20 @@ plugin entry in `opencode.jsonc`:
   "plugins": [
     {
       "package": "github:Vortiago/Verktoykasse#main::path:summary-sidecar",
-      "options": { "model": "koishi/current", "effort": "low" }
+      "options": { "model": "koishi/current", "effort": "low", "timeoutMinutes": 15 }
     }
   ]
 }
 ```
 
-`effort` names a variant of the selected model. If you set `model` alone,
-the provider chooses its default variant. The dialog shows both settings.
+`effort` names a variant of the selected model. If you set `model` without
+`effort`, the provider chooses its default variant. The dialog shows the
+model and effort.
+
+`timeoutMinutes` sets the time limit for each automatic check and manual
+refresh, including time in the model queue. The default is 15 minutes.
+Use a whole number from 1 to 35,791. For example, `"options": { "timeoutMinutes": 30 }`
+allows 30 minutes and keeps the default model and effort.
 
 ## When it updates
 
@@ -76,7 +82,6 @@ at a time and combines changes that arrive during a check.
 
 ## Slow or failed checks
 
-Each check has 15 minutes, including time in the model queue.
 The sidecar sends at most one request per check. An automatic retry
 would send a slow request to the back of the queue.
 
