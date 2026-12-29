@@ -43,8 +43,11 @@ function session({ isInteractive = true, saved = null as View<string[]> | null }
     timeout: { ms: 60_000, problem: "Timed out." }, readTool: use => use.text,
   })
   followSession(on as never, follower)
-  const emit = async (event: string, e: Record<string, unknown> = {}, during = () => {}) => {
+  const raise = async (event: string, e: Record<string, unknown> = {}, during = () => {}) => {
     for (const hook of hooks.get(event) ?? []) await hook($, e, async () => during())
+  }
+  const emit = async (...input: Parameters<typeof raise>) => {
+    await raise(...input)
     await settle()
   }
   const start = async () => {
@@ -57,7 +60,8 @@ function session({ isInteractive = true, saved = null as View<string[]> | null }
   return Object.assign(app, {
     follower, emit, start,
     async prompt(uuid: string, text: string) {
-      await emit("session.append", { door: "prompt", uuid, message: { content: text } }, () => rows.push({ uuid, role: "user", text }))
+      // Claude Code reports the turn right after its prompt.
+      await raise("session.append", { door: "prompt", uuid, message: { content: text } }, () => rows.push({ uuid, role: "user", text }))
       await emit("turn.start", { turnId: uuid })
     },
     async finish(uuid: string, text: string, stop: object = {}, reason = "answer") {

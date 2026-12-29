@@ -66,6 +66,8 @@ export function createFollower<Data>(parts: Parts<Data>): Follower<Data> {
 export function followSession<Data>(on: On, follower: Follower<Data>) {
   /** Typed during the turn, and not yet delivered to the model. */
   let typed: string[] = []
+  /** The row that starts the next turn. */
+  let prompt: string | undefined
 
   on("prompt.submit", (_, e, next) => {
     if (e.turnId && e.origin.kind !== "plugin") typed.push(e.text)
@@ -77,14 +79,19 @@ export function followSession<Data>(on: On, follower: Follower<Data>) {
     const text = JSON.stringify(e.message.content)
     const included = typed.filter(one => text.includes(JSON.stringify(one).slice(1, -1)))
     typed = typed.filter(one => !included.includes(one))
-    if (e.door === "prompt") follower.live?.look("promptDelivered", e.uuid)
+    if (e.door === "prompt") prompt = e.uuid
     else if (included.length) {
       follower.live?.deliver({ id: e.uuid, role: "user", text: included.join("\n\n"), isComplete: true })
     }
     return appended
   })
   on("turn.start", (_, e, next) => {
-    if (!e.agentId) follower.live?.startTurn()
+    if (!e.agentId) {
+      follower.live?.startTurn()
+      // A turn that starts drops the looks before it, so the look at its prompt comes after.
+      if (prompt) follower.live?.look("promptDelivered", prompt)
+      prompt = undefined
+    }
     return next(e)
   })
   on("classic.Stop", (_, e, next) => {

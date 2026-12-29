@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/claude-code/follow-session.ts@199eb8c sha256:ab39f47aced538878ed4e0099aae44d49b94fdd8e87e9193ced9320e4cd9eba6 - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/claude-code/follow-session.ts@e4c9414 sha256:0f840a9b276ac62ba27e3d629f99d1022ad0dc463cc640f5dd0511b959939a37 - @generated vendored copy, do not edit here
 // Connects a job to one Claude Code session. A plugin says what to read and where its view is kept.
 // The hooks, the model calls, the retries and the reminders stay in here.
 import type { EngineInterface, On } from "claude-code"
@@ -67,6 +67,8 @@ export function createFollower<Data>(parts: Parts<Data>): Follower<Data> {
 export function followSession<Data>(on: On, follower: Follower<Data>) {
   /** Typed during the turn, and not yet delivered to the model. */
   let typed: string[] = []
+  /** The row that starts the next turn. */
+  let prompt: string | undefined
 
   on("prompt.submit", (_, e, next) => {
     if (e.turnId && e.origin.kind !== "plugin") typed.push(e.text)
@@ -78,14 +80,19 @@ export function followSession<Data>(on: On, follower: Follower<Data>) {
     const text = JSON.stringify(e.message.content)
     const included = typed.filter(one => text.includes(JSON.stringify(one).slice(1, -1)))
     typed = typed.filter(one => !included.includes(one))
-    if (e.door === "prompt") follower.live?.look("promptDelivered", e.uuid)
+    if (e.door === "prompt") prompt = e.uuid
     else if (included.length) {
       follower.live?.deliver({ id: e.uuid, role: "user", text: included.join("\n\n"), isComplete: true })
     }
     return appended
   })
   on("turn.start", (_, e, next) => {
-    if (!e.agentId) follower.live?.startTurn()
+    if (!e.agentId) {
+      follower.live?.startTurn()
+      // A turn that starts drops the looks before it, so the look at its prompt comes after.
+      if (prompt) follower.live?.look("promptDelivered", prompt)
+      prompt = undefined
+    }
     return next(e)
   })
   on("classic.Stop", (_, e, next) => {
