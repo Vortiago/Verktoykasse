@@ -68,6 +68,51 @@ test("the prompt asks for a fuller pitch without padding a short request", () =>
   assert.match(prompt, /goal.*without claiming/i)
 })
 
+test("an investigation describes the symptom and what is still unknown", () => {
+  const prompt = summaryJob.buildPrompt(null, look)
+  assert.match(prompt, /headline.*feature, problem or outcome/i)
+  assert.match(prompt, /symptom.*unknown/i)
+})
+
+test("a proposal stays distinct from completed changes", () => {
+  const prompt = summaryJob.buildPrompt(null, look)
+  assert.match(prompt, /proposal.*would/i)
+  assert.match(prompt, /unfinished work.*completed changes/i)
+})
+
+test("only a saved summary can be kept unchanged", () => {
+  assert.doesNotMatch(summaryJob.buildPrompt(null, look), /"unchanged":true/)
+  assert.match(summaryJob.buildPrompt(summary, look), /"unchanged":true/)
+})
+
+test("a status request keeps the work in focus and calls for a rewrite of a saved progress report", () => {
+  const request = { ...look.earlier[0], text: "Any news?" }
+  const previous = { ...summary, pitch: "I am timing reviews. Next I will compare the results." }
+  const prompt = summaryJob.buildPrompt(previous, { earlier: look.earlier, unread: [request], hasTurnEnded: false })
+  assert.ok(prompt.includes(previous.pitch))
+  assert.match(prompt, /status.*underlying.*findings/i)
+  assert.match(prompt, /rewrite.*first.person.*progress report.*even.*facts/i)
+})
+
+test("a rewrite for tone keeps the relevant results table", () => {
+  const previous = { ...summary, results }
+  const prompt = summaryJob.buildPrompt(previous, look)
+  assert.ok(prompt.includes(JSON.stringify(results)))
+  assert.match(prompt, /rewriting.*voice.*keep.*results/i)
+})
+
+test("the final instructions keep the assistant's voice out of the headline and pitch", () => {
+  const answer = { ...look.unread[0], text: "I found a delay. I will check the logs." }
+  const prompt = summaryJob.buildPrompt(null, { ...look, unread: [answer] })
+  const answerStart = prompt.lastIndexOf(answer.text)
+  assert.ok(answerStart >= 0)
+  const instructions = prompt.slice(answerStart + answer.text.length)
+  assert.match(instructions, /work.*subject.*headline and pitch/i)
+  assert.match(instructions, /never use first.person.*"I".*"we"/i)
+  assert.match(instructions, /progress reports/i)
+  assert.match(instructions, /omit.*assistant.*promises.*next turn/i)
+})
+
 test("the prompt highlights the main point and uses lists beyond comparisons", () => {
   const prompt = summaryJob.buildPrompt(null, look)
   assert.match(prompt, /Markdown.*only.*pitch/i)
@@ -85,7 +130,10 @@ test("the example is a valid pitch with separate paragraphs and bullets in the t
   const pitch = apply(JSON.parse(example)).data?.pitch
   assert.ok(pitch)
   assert.match(pitch, /^\*\*.+?\*\*.*\n\n.+\n\n- .+\n- /)
-  const words = visiblePitch(pitch).split(/\s+/).length
+  assert.match(pitch, /(?<!\*)\*[^*\n]+\*(?!\*)/)
+  const text = visiblePitch(pitch)
+  assert.doesNotMatch(text, /\b(I|we|my|our)\b/i)
+  const words = text.split(/\s+/).length
   assert.ok(words >= 80 && words <= 120)
 })
 
