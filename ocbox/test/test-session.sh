@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Exercise the live OpenCode API with a model fixture inside the worker.
+source "$(dirname "$0")/fixture.sh"
+
+export OCBOX_CONFIG="$tmp/opencode.json"
+cat >"$OCBOX_CONFIG" <<'JSON'
+{
+  "model": "fixture/echo",
+  "plugins": ["/unrelated-host-plugin"],
+  "providers": {
+    "unrelated": {"name": "Do not copy", "settings": {"apiKey": "unused-fixture-key"}},
+    "fixture": {
+      "name": "Test fixture",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {"baseURL": "http://127.0.0.1:7812/v1", "apiKey": "fixture"},
+      "models": {"echo": {"name": "Echo"}}
+    }
+  }
+}
+JSON
+export OPENCODE_SESSION_ID=ses_coordinator
+first=$(ocbox spawn)
+second=$(ocbox spawn)
+worker=$(jq -er .worker <<<"$first")
+session=$(jq -er .session <<<"$first")
+url=$(jq -er .endpoint <<<"$first")
+other_worker=$(jq -er .worker <<<"$second")
+other_session=$(jq -er .session <<<"$second")
+other_url=$(jq -er .endpoint <<<"$second")
+record="$XDG_STATE_HOME/ocbox/$worker"
+other="$XDG_STATE_HOME/ocbox/$other_worker"
+[[ $url =~ ^http://127\.0\.0\.1:[0-9]+$ && $session == ses_* ]]
+[[ $other_url =~ ^http://127\.0\.0\.1:[0-9]+$ && $other_session == ses_* ]]
+[[ $other_url != "$url" && $other_session != "$session" ]]
+[[ $(<"$record/container") != "$(<"$other/container")" ]]
+[[ $(stat -c %a "$record") == 700 && $(stat -c %a "$record/password") == 600 ]]
+[[ $first != *"$(<"$record/password")"* ]]
+
+request() {
+  curl -q -sS --noproxy '*' --max-time 5 "$@"
+}
+[[ $(request -o /dev/null -w '%{http_code}' "$url/api/info") == 401 ]]
+[[ $(request -K - -o /dev/null -w '%{http_code}' "$url/api/info" <<<"user = opencode:$(<"$other/password")") == 401 ]]
+request -f -K - "$url/api/session" <<<"user = opencode:$(<"$record/password")" |
+  jq -e --arg id "$session" '(.data | map(.id)) == [$id]' >/dev/null
+request -f -K - "$other_url/api/session" <<<"user = opencode:$(<"$other/password")" |
+  jq -e --arg id "$other_session" '(.data | map(.id)) == [$id]' >/dev/null
+request -f -K - "$url/api/session/$session" <<<"user = opencode:$(<"$record/password")" |
+  jq -e --arg id "$session" '.data | .id == $id and .location.directory == "/workspace"
+    and .model.providerID == "fixture" and .model.id == "echo"
+    and any(.permissions[]; .action == "*" and .effect == "ask")' >/dev/null
+for target in "$worker" "$other_worker"; do
+  podman exec "$target" jq -e '(.providers | keys) == ["fixture"]
+    and (.plugins | map(.package)) == ["/opt/ocbox/tasklist-sidecar","/opt/ocbox/summary-sidecar"]
+    and all(.plugins[]; .options.model == "fixture/echo")' /home/worker/.config/opencode/opencode.json >/dev/null
+  podman exec -d "$target" node -e "$(cat "$here/model.cjs")" >/dev/null
+  podman exec "$target" curl -fs --retry 5 --retry-connrefused --retry-delay 1 \
+    --max-time 3 http://127.0.0.1:7812/ >/dev/null || { echo 'test provider did not start' >&2; exit 1; }
+done
+
+send_prompt() {
+  ocbox send "$1" "Reply with the token: $3" | jq -e --arg id "$2" '.sessionID == $id' >/dev/null
+}
+
+check_reply() {
+  local answer
+  for _ in {1..30}; do
+    answer=$(ocbox result "$1")
+    if jq -e --arg text "received $2" '.text == $text and .error == null' <<<"$answer" >/dev/null; then
+      return
+    fi
+    sleep 1
+  done
+  echo "expected the reply for $2 from $1, got $answer" >&2
+  exit 1
+}
+send_prompt "$worker" "$session" blue-607
+check_reply "$worker" blue-607
+page=$(ocbox messages "$worker" "$OPENCODE_SESSION_ID" "$session")
+jq -e '.cursor == {next:null}
+  and [.data[] | select(.type == "user") | .text] == ["Reply with the token: blue-607"]
+  and [.data[] | select(.type == "assistant") | .content[] | .text] == ["received blue-607"]
+  and .data[0].type == "assistant" and (.data[0].time.created | type) == "number"
+  and all(.data[]; has("native") or has("credentialID") | not)' <<<"$page" >/dev/null
+[[ $page != *"$(<"$record/password")"* && $page != *"$url"* ]]
+if ocbox messages "$worker" ses_other "$session" >"$tmp/out" 2>/dev/null; then exit 1; fi
+[[ ! -s $tmp/out ]]
+if ocbox messages "$worker" "$OPENCODE_SESSION_ID" "$other_session" >"$tmp/out" 2>/dev/null; then exit 1; fi
+[[ ! -s $tmp/out ]]
+[[ $(ocbox result "$other_worker") == null ]]
+request -f -K - "$url/api/session/$session/prompt" --json '{"text":"queued","resume":false}' \
+  <<<"user = opencode:$(<"$record/password")" >/dev/null
+[[ $(ocbox result "$worker") == null ]]
+send_prompt "$worker" "$session" hold-green-403
+send_prompt "$other_worker" "$other_session" yellow-812
+check_reply "$other_worker" yellow-812
+[[ $(ocbox result "$worker") == null ]]
+ocbox messages "$worker" "$OPENCODE_SESSION_ID" "$session" | jq -e '
+  any(.data[]; .type == "user" and .text == "Reply with the token: hold-green-403")
+  and (tostring | contains("yellow-812") | not)' >/dev/null
+podman exec "$worker" curl -fsS http://127.0.0.1:7812/release >/dev/null
+check_reply "$worker" hold-green-403
+check_reply "$other_worker" yellow-812
+echo 'ok: two authenticated sessions route independent replies in reverse completion order'
+
+# Fill one page without starting another model turn for each note.
+for n in {1..25}; do
+  request -f -K - "$url/api/session/$session/synthetic" --json "{\"text\":\"Note $n\",\"resume\":false}" \
+    <<<"user = opencode:$(<"$record/password")" >/dev/null
+done
+send_prompt "$worker" "$session" red-509
+check_reply "$worker" red-509
+page=$(ocbox messages "$worker" "$OPENCODE_SESSION_ID" "$session")
+cursor=$(jq -er '.cursor.next' <<<"$page")
+earlier=$(ocbox messages "$worker" "$OPENCODE_SESSION_ID" "$session" "$cursor")
+jq -es '
+  .[0].data[0].content[0].text == "received red-509" and .[1].cursor.next == null
+  and .[1].data[-1].text == "Reply with the token: blue-607"
+  and [.[].data[] | select(.type == "synthetic") | .text] == [range(25;0;-1) | "Note \(.)"]
+  and ([.[].data[].id] | length == (unique | length))' <<<"$page"$'\n'"$earlier" >/dev/null
+echo 'ok: the reader follows one live worker and loads earlier messages without duplicates'
+
+for _ in {1..30}; do
+  view=$(ocbox monitor "$OPENCODE_SESSION_ID")
+  if jq -es --arg first "$session" --arg second "$other_session" '
+    (map(.session) | sort) == ([$first,$second] | sort) and all(.[];
+      (if .session == $second then "yellow token" else "token" end) as $item
+      | .activity == "succeeded" and .hasTaskList
+      and .headline == "Checking the \($item)" and .pitch == "The worker checked the \($item)."
+      and .tasks == [{"subject":"Check the \($item)","status":"completed"}])' <<<"$view" >/dev/null; then
+    echo 'ok: both workers publish their own tasks and summaries with the selected test model'
+    exit 0
+  fi
+  sleep 1
+done
+echo "expected a completed task and a summary from each worker, got $view" >&2
+exit 1

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Prepare a private, single-commit repository before OpenCode discovers the project.
+set -euo pipefail
+revision=$1
+format=$2
+seed="$HOME/seed"
+
+git init -q --object-format="$format" -b worker
+git config user.name ocbox
+git config user.email worker@ocbox.invalid
+printf '%s\n' "$revision" >.git/shallow
+git index-pack --stdin <"$seed/tree.pack" >/dev/null
+git checkout -q -B worker "$revision"
+
+if [[ -f $seed/opencode.json ]]; then
+  mkdir -p "$HOME/.config/opencode"
+  mv "$seed/opencode.json" "$HOME/.config/opencode/opencode.json"
+fi
+OPENCODE_PASSWORD=$(<"$seed/password")
+export OPENCODE_PASSWORD
+rm "$seed/tree.pack" "$seed/password"
+rmdir "$seed"
+exec opencode serve --hostname 0.0.0.0 --port 4096

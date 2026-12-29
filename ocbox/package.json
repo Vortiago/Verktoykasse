@@ -1,0 +1,25 @@
+{
+  "name": "ocbox",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./tui": "./tui.tsx"
+  },
+  "scripts": {
+    "check": "tsc --noEmit && node --test test/sidebar.test.ts"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.6.7"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": "^1.9.12"
+  },
+  "devDependencies": {
+    "@opencode/theme": "2.6.7",
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
+}
