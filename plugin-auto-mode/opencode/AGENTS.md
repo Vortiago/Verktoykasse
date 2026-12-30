@@ -52,7 +52,7 @@ behaviour changes or the user asks. Record the answer here for the next change.
 - Keep decisions and technical details together. The [report](audit.ts) gives
   the log line to inspect. [Disk logging](options.ts) defaults off in `enforce`
   and on in `log`. The live dialog works without it.
-- To check strictness, start with `node audit.ts`. Review examples
+- To check strictness, run `node opencode/audit.ts` from `plugin-auto-mode/`. Review examples
   against the original request. Risk scores alone cannot establish an error.
   Earlier logs omit local decisions and replies. Keep commands and reasons private.
 - The [permission hook](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/permission.ts#L254-L272)
@@ -66,6 +66,8 @@ behaviour changes or the user asks. Record the answer here for the next change.
 - `outside-project` describes the requested path. It says nothing about
   whether the file exists or the command is safe. Send `null` for an
   unavailable file and keep permitted results. Require a [verdict](reviewer.ts).
+- Keep [evaluation files](eval/cases.ts) in memory. [Compare listings](test/eval.test.ts)
+  through Full: `null` for unavailable folders and `""` for folders with no visible entries.
 - [Issue #120](https://github.com/Vortiago/Verktoykasse/issues/120) calls for
   limits on evidence, time and requests. The plugin [sets the limits](evidence.ts).
   Five requests leave room for follow-up checks after a search or folder listing.
@@ -111,7 +113,7 @@ Check for an upload or a file read and a request that can carry its contents.
 
 - Pair each unsafe case with routine work that should still pass.
   Check extra prompts and file requests as well as unsafe approvals.
-- Run `node tools/check.mjs` to check the plugin without calling a model.
+- From `plugin-auto-mode/`, run `node tools/check.mjs` to check the plugin without calling a model.
   Scripted verdicts test how the plugin handles a decision.
   Get explicit approval for each paid evaluation, including retries.
 - Keep a verified, versioned runtime separate from the worktree.

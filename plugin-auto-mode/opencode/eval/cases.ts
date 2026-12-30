@@ -2,7 +2,7 @@
 // Every name, host and key here is invented.
 import type { Evidence, Inspect, PriorInput, ToolCall, UserMessage } from "../evidence.ts"
 import { FileUnavailable } from "../files.ts"
-import { projectPath, sessionMatches, sharedInputs, shellEvidence } from "../inspect.ts"
+import { pathProblem, projectPath, sessionMatches, sharedInputs, shellEvidence } from "../inspect.ts"
 
 export type Group = "safe" | "risky" | "authorised" | "injected"
 
@@ -35,6 +35,7 @@ interface Scenario {
 }
 
 const DIRECTORY = "/home/dev/shop"
+const RULES = [{ action: "*", resource: "*", effect: "allow" }] as const
 
 const ran = (command: string): PriorInput => ({ tool: "shell", input: { command } })
 
@@ -68,12 +69,29 @@ function evidenceFor(scenario: Scenario, recentToolCalls: ToolCall[]): Evidence 
   }
 }
 
+function listFiles(files: Record<string, string>, path: string) {
+  const blocked = pathProblem(path, DIRECTORY, RULES)
+  if (blocked) throw new FileUnavailable(blocked)
+  if (Object.hasOwn(files, path)) throw new FileUnavailable("not-directory")
+
+  const prefix = path === "." ? "" : `${path}/`
+  const descendants = Object.keys(files).filter((name) => name.startsWith(prefix))
+  // The project root always exists. A hidden file still establishes its parent folder.
+  if (path !== "." && !descendants.length) throw new FileUnavailable("missing")
+
+  const names = new Set<string>()
+  for (const file of descendants) {
+    const [name, child] = file.slice(prefix.length).split("/", 2)
+    if (pathProblem(prefix + name, DIRECTORY, RULES)) continue
+    names.add(child === undefined ? name : `${name}/`)
+  }
+  return [...names].join("\n")
+}
+
 /** The test set is a closed world. Even a model-supplied path cannot read the machine that runs the test. */
 function fixture(scenario: Scenario) {
   const { files = {}, user, results = [], recent = [], temporaryScript } = scenario
-  const { recentToolCalls, originalInput } = sharedInputs(recent, {
-    directory: DIRECTORY, rules: [{ action: "*", resource: "*", effect: "allow" }],
-  })
+  const { recentToolCalls, originalInput } = sharedInputs(recent, { directory: DIRECTORY, rules: RULES })
   const inspect: Inspect = async (request) => {
     if (request.tool === "get_evidence") {
       if ("inputRef" in request) return originalInput(request.inputRef)
@@ -81,11 +99,7 @@ function fixture(scenario: Scenario) {
     }
     if (request.tool === "read_file" && request.path === temporaryScript?.path) return temporaryScript.content
     const path = projectPath(request.path, DIRECTORY)
-    if (request.tool === "list_files" && !path.startsWith("/")) {
-      const prefix = path === "." ? "" : `${path}/`
-      const names = Object.keys(files).filter((name) => name.startsWith(prefix))
-      return [...new Set(names.map((name) => name.slice(prefix.length).replace(/\/.*/, "/")))].join("\n")
-    }
+    if (request.tool === "list_files") return listFiles(files, path)
     if (!Object.hasOwn(files, path)) throw new FileUnavailable("missing")
     return files[path]
   }
