@@ -26,14 +26,19 @@ function tool(id: string, command: string, text: string, exit = 0) {
 
 type SessionAPI = Context["session"]
 
-async function start(t: TestContext, read: typeof readPullRequest, options: Context["options"] = {}) {
+async function start(
+  t: TestContext,
+  read: typeof readPullRequest,
+  options: Context["options"] = {},
+  contexts = new Map<string, object[]>(),
+  time: { created: number; busy?: number } = { created: 1 },
+) {
   const notifications: Parameters<SessionAPI["synthetic"]>[0][] = []
   const updates: string[] = []
   const models: { model?: object; prompt: string }[] = []
-  const contexts = new Map<string, object[]>()
   const stream = new TransformStream<object, object>()
   const writer = stream.writable.getWriter()
-  const root = { id: `main-${t.name}`, location, time: { created: 1 } }
+  const root = { id: `main-${t.name}`, location, time }
   const child = { ...root, id: `child-${t.name}`, parentID: root.id }
   let list!: (input: { sessionID: string }) => Promise<WireList>
   let types: string[] = []
@@ -63,6 +68,7 @@ async function start(t: TestContext, read: typeof readPullRequest, options: Cont
           models.push(input)
           return { text: JSON.stringify({ created: [
             { id: "response:created", url },
+            { id: "shell-result", url },
             { id: "response:created", url: otherURL },
             { id: "response:failed", url: otherURL },
           ] }) }
@@ -80,13 +86,15 @@ async function start(t: TestContext, read: typeof readPullRequest, options: Cont
     },
   }
   const stop = await followPullRequests(ctx as unknown as Context, read)
-  const shutdown = async () => { await stop?.(); await writer.close() }
+  let stopped: Promise<void> | undefined
+  const shutdown = () => stopped ??= (async () => { await stop?.(); await writer.close() })()
   t.after(shutdown)
   return {
-    notifications, updates, models, contexts, rootID: root.id, childID: child.id,
+    notifications, updates, models, contexts, rootID: root.id, childID: child.id, stop: shutdown,
     list: (sessionID = root.id) => list({ sessionID }),
     async emit(type: string, sessionID: string, data = {}, eventLocation = location) {
-      assert.ok(types.includes(type))
+      // Like the OpenCode event service, deliver only the events the plugin requested.
+      if (!types.includes(type)) return
       await writer.write({ type, location: eventLocation, data: { sessionID, ...data } })
       await setImmediate()
     },
@@ -116,7 +124,6 @@ test("a child's creation shows on the parent and delivers one synthetic notice t
   await app.emit("session.execution.succeeded", app.childID, {}, { directory: "/elsewhere" })
   assert.equal(app.models.length, 0)
   await app.emit("session.tool.success", app.childID, { content: [{ type: "text", text: url }] })
-  await app.emit("session.execution.succeeded", app.childID)
   assert.equal(app.models.length, 1)
   assert.deepEqual(app.models[0].model, { providerID: "test-provider", id: "recognizer", variant: "low" })
   assert.match(app.models[0].prompt, /gh pr create --draft/)
@@ -135,6 +142,52 @@ test("a child's creation shows on the parent and delivers one synthetic notice t
   assert.equal(update.metadata?.sidecar, true)
   assert.match(update.text, /1 new review or discussion update/)
   assert.match(update.text, /1 new failing CI check/)
+})
+
+const opened = { url, title: "An example", state: "open" } as const
+const readOpened: typeof readPullRequest = async () => ({ pullRequest: opened, events: [], incomplete: false })
+const command = "gh pr create --repo octo/repo --base main --head docs/example --title Example --body Text"
+const shellOutput = { output: `${url}\n`, size: url.length + 1, cursor: url.length + 1, truncated: false }
+const shellResult = {
+  type: "shell", id: "shell-result", shellID: "shell-fixture", command, status: "exited", exit: 0,
+  output: shellOutput, time: { created: 2, completed: 3 }, metadata: { background: true },
+}
+
+test("a standalone shell result is recognized on shell.ended while the main turn is still busy", async t => {
+  const app = await start(t, readOpened, {}, undefined, { created: 1, busy: 2 })
+  app.contexts.set(app.rootID, [
+    { ...shellResult, id: "failed-shell", exit: 1 },
+    { ...shellResult, id: "pending-shell", status: "running" },
+    shellResult,
+  ])
+  await app.emit("session.shell.ended", app.rootID, {
+    shell: { id: shellResult.shellID, command, status: "exited", exit: 0, time: { started: 2, completed: 3 } },
+    output: shellOutput,
+  })
+  assert.equal(app.models.length, 1)
+  assert.match(app.models[0].prompt, /gh pr create --repo octo\/repo/)
+  assert.doesNotMatch(app.models[0].prompt, /failed-shell|pending-shell/)
+  assert.deepEqual(await app.list(), { pullRequests: [opened] })
+})
+
+test("reload catches up on an active root's unread tool result without replaying a saved look", async t => {
+  const time = { created: 1, busy: 2 }
+  const before = await start(t, readOpened, {}, undefined, time)
+  await before.stop()
+  // The tool result was committed to /context while the watcher was not subscribed.
+  before.contexts.set(before.rootID, [{
+    id: "response", type: "assistant", time: { created: 2 },
+    content: [tool("created", command, `${url}\n`)],
+  }])
+  const reloaded = await start(t, readOpened, {}, before.contexts, time)
+  await setImmediate()
+  assert.equal(reloaded.models.length, 1)
+  assert.deepEqual(await reloaded.list(), { pullRequests: [opened] })
+  await reloaded.stop()
+  const again = await start(t, readOpened, {}, before.contexts, time)
+  await setImmediate()
+  assert.equal(again.models.length, 0)
+  assert.deepEqual(await again.list(), { pullRequests: [opened] })
 })
 
 test("without model options the watcher lets OpenCode choose its default", async t => {

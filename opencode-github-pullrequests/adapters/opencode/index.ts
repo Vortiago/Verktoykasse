@@ -6,7 +6,7 @@ import { createFileStore } from "../../sidecar-core/file-store.js"
 import { textGenerator } from "../../sidecar-core/generate.ts"
 import { claimLocation } from "../../sidecar-core/ownership.ts"
 import { reminderMetadata } from "../../sidecar-core/reminder.ts"
-import { isOwnRootSession } from "../../sidecar-core/session.ts"
+import { isBusy, isOwnRootSession } from "../../sidecar-core/session.ts"
 import { readSettings } from "../../sidecar-core/settings.js"
 import { createSidecar } from "../../sidecar-core/sidecar.js"
 import { pullRequestJob, pullRequestURLs } from "../../jobs/pullrequests.ts"
@@ -19,6 +19,7 @@ const ID = "opencode-github-pullrequests"
 const POLL_MS = 60_000
 const EVENTS = [
   "session.tool.success",
+  "session.shell.ended",
   "session.execution.succeeded",
   "session.execution.failed",
   "session.execution.interrupted",
@@ -121,7 +122,7 @@ export async function followPullRequests(ctx: Context, read?: typeof readPullReq
         const messages = await ctx.session.context({ sessionID }, { signal: stop })
         // A fork inherits conversation history. It did not create the parent's pull requests.
         return creationEvidence(info.fork
-          ? messages.filter(message => message.type === "assistant" && message.time.created >= info.time.created)
+          ? messages.filter(message => message.time.created >= info.time.created)
           : messages)
       },
       save(sessionID, state) {
@@ -150,6 +151,13 @@ export async function followPullRequests(ctx: Context, read?: typeof readPullReq
     }
   }
 
+  function look(sessionID: string, rootID: string) {
+    if (signal.aborted) return
+    roots.set(sessionID, rootID)
+    // Recognition needs only completed tool results, not an idle turn or a reminder decision.
+    void sidecar.turnStopped(sessionID).catch(report)
+  }
+
   async function followEvents() {
     for await (const event of ctx.event.subscribe({ types: [...EVENTS], signal })) {
       if (signal.aborted) return
@@ -174,13 +182,13 @@ export async function followPullRequests(ctx: Context, read?: typeof readPullReq
           continue
         case "session.tool.success":
           if (!event.data.content.some(part => part.type === "text" && pullRequestURLs(part.text).length)) continue
+          break
+        case "session.shell.ended":
+          if (event.data.shell.status !== "exited" || event.data.shell.exit !== 0 ||
+              !pullRequestURLs(event.data.output.output).length) continue
       }
       const rootID = await findRoot(sessionID)
-      if (!rootID || signal.aborted) continue
-      roots.set(sessionID, rootID)
-      // Use the same unread look on a successful, failed or interrupted turn. Review and CI
-      // notices come from the monitor, so no end-of-turn reminder decision is needed here.
-      void sidecar.turnStopped(sessionID).catch(report)
+      if (rootID) look(sessionID, rootID)
     }
   }
 
@@ -189,15 +197,22 @@ export async function followPullRequests(ctx: Context, read?: typeof readPullReq
     if (sweeping || signal.aborted) return
     sweeping = true
     try {
+      const sessions: string[] = []
       let cursor: string | undefined
       do {
         const page = await ctx.session.list({ directory, parentID: null, archived: false, cursor }, { signal })
         for (const info of page.data) {
-          if (signal.aborted) return
-          if (isOwnRootSession(info, directory)) await monitor.poll(info.id).catch(report)
+          if (!isOwnRootSession(info, directory)) continue
+          // Subscriptions don't replay results that landed before a reload.
+          if (isBusy(info)) look(info.id, info.id)
+          sessions.push(info.id)
         }
         cursor = page.cursor?.next ?? undefined
       } while (cursor && !signal.aborted)
+      for (const sessionID of sessions) {
+        if (signal.aborted) return
+        await monitor.poll(sessionID).catch(report)
+      }
     } finally {
       sweeping = false
     }
