@@ -7,13 +7,18 @@
   "plugins": [
     {
       "name": "tasklist-sidecar",
-      "source": "./tasklist-sidecar",
+      "source": "./plugin-tasklist",
       "description": "A small model that follows the conversation, keeps the task list, and reminds the main model of what is open."
     },
     {
       "name": "summary-sidecar",
-      "source": "./summary-sidecar",
+      "source": "./plugin-summary",
       "description": "A headline, a short pitch and measured results for the session, kept up to date by a small model."
+    },
+    {
+      "name": "pullrequests-sidecar",
+      "source": "./plugin-github-pullrequests",
+      "description": "Follows the GitHub pull requests a session creates, and tells the main model about reviews and failing checks."
     }
   ]
 }

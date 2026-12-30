@@ -1,0 +1,28 @@
+{
+  "name": "pullrequests-sidecar",
+  "version": "0.2.0",
+  "description": "Follow the GitHub pull requests created by an OpenCode or Claude Code session.",
+  "type": "module",
+  "exports": {
+    ".": "./opencode/index.ts",
+    "./rpc": "./opencode/rpc.ts",
+    "./tui": "./opencode/tui.tsx"
+  },
+  "scripts": {
+    "check": "node tools/check.mjs"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@opencode/plugin": "2.6.7"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": "^1.9.12"
+  },
+  "devDependencies": {
+    "@opencode/theme": "2.6.7",
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
+}
