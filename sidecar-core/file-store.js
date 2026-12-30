@@ -22,7 +22,8 @@ export function createFileStore(directory) {
     },
     /** @param {string} sessionID @param {SavedState} state */
     save(sessionID, state) {
-      replaceFile(statePath(sessionID), `${JSON.stringify(state, null, 2)}\n`);
+      // The state describes the conversation, so it is as private as the log.
+      replaceFile(statePath(sessionID), `${JSON.stringify(state, null, 2)}\n`, 0o600);
     },
     /** @param {string} sessionID */
     removeState(sessionID) {

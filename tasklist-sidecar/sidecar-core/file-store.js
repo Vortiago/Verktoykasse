@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/file-store.js@21c1fbe sha256:edb726c5cc14a68d7f716d19a3110653138ff1c7dba0bcb012bbdd3978f60bd5 - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/file-store.js@e5bbf2b sha256:1a04c674aafb83e9d02608b3baa6c4fba07bfef9aae68c0cd9c67fae0702ee66 - @generated vendored copy, do not edit here
 // Two files per session: `<id>.json` holds the current state, and `<id>.log.jsonl` holds every
 // decision, so a person can measure what the sidecar got right.
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
@@ -23,7 +23,8 @@ export function createFileStore(directory) {
     },
     /** @param {string} sessionID @param {SavedState} state */
     save(sessionID, state) {
-      replaceFile(statePath(sessionID), `${JSON.stringify(state, null, 2)}\n`);
+      // The state describes the conversation, so it is as private as the log.
+      replaceFile(statePath(sessionID), `${JSON.stringify(state, null, 2)}\n`, 0o600);
     },
     /** @param {string} sessionID */
     removeState(sessionID) {
