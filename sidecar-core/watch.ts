@@ -70,8 +70,12 @@ interface Updates {
   }) => void): () => void
 }
 
-interface SessionReader<Value, Type extends string> extends Reader<Value> {
-  data: Events<"server.connected" | "config.updated" | Type>
+interface SessionReader<Value, Type extends string> {
+  /** The signal ends with the watch, or when the read takes too long. */
+  read(signal: AbortSignal): Promise<Value>
+  show(value: Value): void
+  lost?(): void
+  data: Events<typeof RECONNECTS[number] | Type>
   /** Other events that call for a new read. */
   events?: readonly Type[]
   /** The events of the sidecar's RPC contract. */
@@ -80,29 +84,73 @@ interface SessionReader<Value, Type extends string> extends Reader<Value> {
   directory: string
 }
 
-const RECONNECTS = ["server.connected", "config.updated"] as const
+/** A plugin can finish its reload after `config.updated`. */
+const RECONNECTS = ["server.connected", "config.updated", "plugin.updated"] as const
+/** The server half can register its RPC after the first read, and no event says so. */
+const RETRY_DELAYS_MS = [1_000, 3_000, 10_000, 30_000]
+const READ_TIMEOUT_MS = 10_000
 
-/** Reads at once, after each `updated` event for the session, and after a reconnect or a config change. */
+/**
+ * Reads at once, after each `updated` event for the session, and after a reconnect or a reload.
+ * A failed read is tried again a few times.
+ */
 export function watchSession<Value, Type extends string = never>(
-  { data, events = [], updates, sessionID, directory, ...reader }: SessionReader<Value, Type>,
+  { data, events = [], updates, sessionID, directory, read, show, lost }: SessionReader<Value, Type>,
 ) {
-  const watch = watchEvents({ data, events: [...RECONNECTS, ...events], ...reader })
+  const lifetime = new AbortController()
+  let failures = 0
+  let retry: ReturnType<typeof setTimeout> | undefined
   let stopUpdates: (() => void) | undefined
 
-  // A reconnect replaces the listener.
+  function clearRetries() {
+    clearTimeout(retry)
+    retry = undefined
+    failures = 0
+  }
+
+  const watch = watchEvents({
+    data,
+    events: [...RECONNECTS, ...events],
+    read: () => read(AbortSignal.any([lifetime.signal, AbortSignal.timeout(READ_TIMEOUT_MS)])),
+    show(value) {
+      clearRetries()
+      show(value)
+    },
+    lost() {
+      lost?.()
+      if (retry || failures === RETRY_DELAYS_MS.length) return
+      retry = setTimeout(() => {
+        retry = undefined
+        void watch.refresh()
+      }, RETRY_DELAYS_MS[failures++])
+      retry.unref()
+    },
+  })
+
   function listen() {
     stopUpdates?.()
-    stopUpdates = updates.on("updated", event => {
-      if (event.data.sessionID !== sessionID) return
+    // An event can still reach a listener that was just removed.
+    let isCurrent = true
+    const stop = updates.on("updated", event => {
+      if (!isCurrent || event.data.sessionID !== sessionID) return
       if (event.location && event.location.directory !== directory) return
       void watch.refresh()
     })
+    stopUpdates = () => {
+      isCurrent = false
+      stop()
+    }
   }
   listen()
-  const stopReconnects = onEach(data, RECONNECTS, listen)
+  const stopReconnects = onEach(data, RECONNECTS, () => {
+    clearRetries()
+    listen()
+  })
   return {
     ...watch,
     dispose() {
+      lifetime.abort()
+      clearRetries()
       watch.dispose()
       stopUpdates?.()
       stopReconnects()
