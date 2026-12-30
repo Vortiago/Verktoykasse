@@ -16,5 +16,6 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["sidecar-core", "jobs", "scripts", "adapters"]
+  "include": ["sidecar-core", "jobs", "scripts", "adapters"],
+  "exclude": ["node_modules", "sidecar-core/claude-code", "adapters/claude-code"]
 }

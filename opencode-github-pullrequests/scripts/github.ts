@@ -1,7 +1,7 @@
 import { pullRequestRef } from "../jobs/pullrequests.ts"
 
-const FAILED_CHECKS = new Set(["failure", "timed_out", "startup_failure", "action_required"])
-const FAILED_STATUSES = new Set(["failure", "error"])
+const FIELDS = "title,state,isDraft,createdAt,headRefOid,comments,reviews,statusCheckRollup"
+const FAILED = new Set(["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"])
 
 export type PullRequestState = "open" | "draft" | "merged" | "abandoned"
 
@@ -22,65 +22,48 @@ export type ReadPullRequest = (url: string, signal?: AbortSignal) => ReturnType<
 
 interface Details {
   title: string
-  state: "open" | "closed"
-  draft: boolean
-  merged: boolean
-  head: { sha: string }
+  state: "OPEN" | "CLOSED" | "MERGED"
+  isDraft: boolean
+  createdAt: string
+  headRefOid: string
+  comments: { url: string }[]
+  reviews: { id: string; submittedAt: string | null }[]
+  /** A check run has a name and a conclusion. A commit status has a context and a state. */
+  statusCheckRollup: ({ workflowName?: string; name: string; conclusion: string; completedAt: string } |
+    { context: string; state: string; startedAt: string })[] | null
 }
 
-interface Comment { id: number }
-interface Review extends Comment { state: string; submitted_at?: string; body?: string }
-interface Check extends Comment { conclusion: string | null; completed_at: string | null }
-interface Status extends Comment { state: string }
-
-/** Only GitHub supplies state and events. The model supplies candidate PR URLs. */
+/** Only GitHub supplies state and events. */
 export async function readPullRequest(url: string, signal: AbortSignal | undefined, command: GitHubCommand) {
   const ref = pullRequestRef(url)
   if (!ref) throw new Error("Invalid GitHub pull request URL")
-  const repo = `repos/${ref.repository}`
-  const path = `${repo}/pulls/${ref.number}`
-  async function api<T>(endpoint: string, paginate = false): Promise<T> {
-    signal?.throwIfAborted()
-    const args = ["api", "--hostname", "github.com"]
-    if (paginate) args.push("--paginate", "--slurp")
-    return JSON.parse(await command([...args, endpoint], signal))
-  }
-  const pages = <T>(endpoint: string) => api<T[]>(`${endpoint}?per_page=100`, true)
-  const details = await api<Details>(path)
-  const { title, state, draft, merged, head } = details
-  if ((state !== "open" && state !== "closed") || typeof title !== "string" ||
-      typeof draft !== "boolean" || typeof merged !== "boolean" || !/^[a-f0-9]{40}$/i.test(head?.sha)) {
+  const details: Details = JSON.parse(await command(["pr", "view", ref.url, "--json", FIELDS], signal))
+  const { title, state, isDraft } = details
+  const createdAt = Date.parse(details.createdAt)
+  if (typeof title !== "string" || !["OPEN", "CLOSED", "MERGED"].includes(state) || Number.isNaN(createdAt)) {
     throw new Error("Invalid GitHub pull request details")
   }
   const pullRequest: PullRequest = {
     url: ref.url,
     title: title.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, " ").trim(),
-    state: merged ? "merged" : state === "closed" ? "abandoned" : draft ? "draft" : "open",
+    state: state === "MERGED" ? "merged" : state === "CLOSED" ? "abandoned" : isDraft ? "draft" : "open",
   }
-  const commit = `${repo}/commits/${head.sha}`
-  const sources = await Promise.allSettled([
-    pages<Comment[]>(`${path}/comments`).then(result => reviewEvents("inline", result.flat())),
-    pages<Comment[]>(`${repo}/issues/${ref.number}/comments`).then(result => reviewEvents("comment", result.flat())),
-    pages<Review[]>(`${path}/reviews`).then(result => reviewEvents("review", result.flat().filter(review =>
-      review.submitted_at && (review.body?.trim() || review.state === "CHANGES_REQUESTED")))),
-    pages<{ check_runs: Check[] }>(`${commit}/check-runs`).then(result =>
-      result.flatMap(page => page.check_runs.filter(check => check.completed_at && check.conclusion &&
-        FAILED_CHECKS.has(check.conclusion)).map(check => ({
-          id: `check:${head.sha}:${check.id}:${check.completed_at}`, kind: "ci" as const,
-        })))),
-    pages<{ statuses: Status[] }>(`${commit}/status`).then(result =>
-      result.flatMap(page => page.statuses.filter(status => FAILED_STATUSES.has(status.state)).map(status => ({
-        id: `status:${head.sha}:${status.id}`, kind: "ci" as const,
-      })))),
-  ])
-  signal?.throwIfAborted()
-  return {
-    pullRequest,
-    events: sources.flatMap(source => source.status === "fulfilled" ? source.value : []),
-    incomplete: sources.some(source => source.status === "rejected"),
-  }
+  return { pullRequest, createdAt, events: [...reviewEvents(details), ...failedChecks(details)] }
 }
 
-function reviewEvents(source: string, comments: Comment[]): GitHubEvent[] {
-  return comments.map(({ id }) => ({ id: `${source}:${id}`, kind: "review" }))
+/** Inline comments have no list of their own here. Each one arrives with a review, which can have no body. */
+function reviewEvents({ comments, reviews }: Details): GitHubEvent[] {
+  return [
+    ...comments.map(({ url }) => `comment:${url.split("#issuecomment-")[1]}`),
+    ...reviews.filter(({ submittedAt }) => submittedAt).map(({ id }) => `review:${id}`),
+  ].map(id => ({ id, kind: "review" }))
+}
+
+function failedChecks({ headRefOid, statusCheckRollup }: Details): GitHubEvent[] {
+  return (statusCheckRollup ?? []).flatMap(check => {
+    const [name, result, at] = "context" in check
+      ? [check.context, check.state, check.startedAt]
+      : [`${check.workflowName}/${check.name}`, check.conclusion, check.completedAt]
+    return FAILED.has(result) ? [{ id: `check:${headRefOid}:${name}:${at}`, kind: "ci" as const }] : []
+  })
 }

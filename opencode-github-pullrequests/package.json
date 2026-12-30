@@ -1,6 +1,6 @@
 {
   "name": "opencode-github-pullrequests",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Follow the GitHub pull requests created by an OpenCode session.",
   "type": "module",
   "exports": {

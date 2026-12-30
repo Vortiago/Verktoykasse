@@ -14,6 +14,11 @@
       "name": "summary-sidecar",
       "source": "./summary-sidecar",
       "description": "A headline, a short pitch and measured results for the session, kept up to date by a small model."
+    },
+    {
+      "name": "pullrequests-sidecar",
+      "source": "./opencode-github-pullrequests",
+      "description": "Follows the GitHub pull requests a session creates, and tells the main model about reviews and failing checks."
     }
   ]
 }

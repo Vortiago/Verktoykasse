@@ -1,6 +1,6 @@
 {
   "name": "summary-sidecar",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A one-line summary of an OpenCode session with a short pitch and measured results on click.",
   "type": "module",
   "exports": {

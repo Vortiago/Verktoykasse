@@ -1,0 +1,8 @@
+{
+  "name": "pullrequests-sidecar",
+  "version": "0.2.0",
+  "description": "Follows the GitHub pull requests a session creates, and tells the main model about reviews and failing checks.",
+  "author": { "name": "Vortiago" },
+  "license": "MIT",
+  "types": "./adapters/claude-code/types.d.ts"
+}

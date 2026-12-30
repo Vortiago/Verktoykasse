@@ -84,7 +84,7 @@ file defines both types.
 ## Add the Claude Code half
 
 1. Add `.claude-plugin/plugin.json` and `hooks/hooks.json` like those of
-   `summary-sidecar`. Name the plugin after its directory.
+   `summary-sidecar`. Name the plugin `<command>-sidecar`.
 2. Declare the saved view in `adapters/claude-code/types.d.ts`. Claude Code
    reads that file alone, so it cannot import types.
 3. Write `adapters/claude-code/register.tsx`:
@@ -98,7 +98,8 @@ file defines both types.
    In `session.start`, call `attachSession` with access to the saved view, and
    register the command.
    Then answer `ui.render` for the component `card`.
-4. Add the card and the command to `claude-code/pane.tsx`. Name the plugin `<command>-sidecar`.
+4. Add the card and the command to `claude-code/pane.tsx`.
+   Raise the version of every sidecar, so that an installed copy gets the new pane.
 5. Run `node sidecar-core/tools/vendor.mjs`, then the gate.
 6. Run `claude plugin validate <plugin>`. CI has no Claude Code, so it does not run this check.
 

@@ -1,6 +1,7 @@
 import type { SessionMessageInfo } from "@opencode/client"
 import type { Message } from "../../sidecar-core/sidecar.js"
-import { creationRecord } from "../../jobs/pullrequests.ts"
+import { shorten } from "../../sidecar-core/transcript.js"
+import { pullRequestURLs } from "../../jobs/pullrequests.ts"
 
 interface EvidenceScope {
   since?: number
@@ -31,6 +32,17 @@ export function creationEvidence(infos: readonly SessionMessageInfo[], { since, 
 }
 
 function evidence(id: string, tool: string, input: object, output: string): Message[] {
-  const text = creationRecord(tool, input, output)
-  return text ? [{ id, role: "tool", text, isComplete: true }] : []
+  const urls = pullRequestURLs(output)
+  if (!urls.length) return []
+  return [{
+    id,
+    role: "tool",
+    text: JSON.stringify({
+      tool,
+      input: shorten(JSON.stringify(input), 2_000),
+      output: shorten(output, 4_000),
+      urls: urls.slice(0, 50),
+    }),
+    isComplete: true,
+  }]
 }

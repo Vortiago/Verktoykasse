@@ -83,7 +83,7 @@ allows 30 minutes and keeps the default model and effort.
 
 ## Claude Code pane
 
-The two sidecars share one pane, beside the conversation in the fullscreen
+The sidecars share one pane, beside the conversation in the fullscreen
 layout. It opens with the session in a terminal of 144 columns or more.
 Each plugin also works alone.
 

@@ -115,7 +115,7 @@ test("a child's creation shows on the parent and delivers one synthetic notice t
     return {
       pullRequest: { url, title: "A draft", state: "draft" },
       events: [{ id: "inline:1", kind: "review" }, { id: "check:1", kind: "ci" }],
-      incomplete: false,
+      createdAt: 0,
     }
   })
   const app = await start(t, read, { model: "test-provider/recognizer", effort: "low" })
@@ -153,7 +153,7 @@ test("a child's creation shows on the parent and delivers one synthetic notice t
 })
 
 const opened = { url, title: "An example", state: "open" } as const
-const readOpened: ReadPullRequest = async () => ({ pullRequest: opened, events: [], incomplete: false })
+const readOpened: ReadPullRequest = async () => ({ pullRequest: opened, events: [], createdAt: 0 })
 const command = "gh pr create --repo octo/repo --base main --head docs/example --title Example --body Text"
 const shellOutput = { output: `${url}\n`, size: url.length + 1, cursor: url.length + 1, truncated: false }
 const shellResult = {

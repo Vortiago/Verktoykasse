@@ -29,7 +29,7 @@ function fixture() {
       reads.push(url)
       if (!observation) throw new Error("GitHub offline")
       const { state, events } = observation
-      return { pullRequest: { url, state, title: "PR title" }, events, incomplete: false }
+      return { pullRequest: { url, state, title: "PR title" }, events, createdAt: 0 }
     },
   }
   return {
@@ -91,7 +91,7 @@ test("dropping a session stops its in-flight poll before it can notify", async (
   await f.track("session")
   const polling = monitor.poll("session")
   monitor.forget("session")
-  result.resolve({ pullRequest: { url, state: "open", title: "PR" }, events: [review], incomplete: false })
+  result.resolve({ pullRequest: { url, state: "open", title: "PR" }, events: [review], createdAt: 0 })
   await polling
   assert.deepEqual(f.notices, [])
   assert.equal(f.host.load("session")[url].pullRequest, undefined)
@@ -111,7 +111,7 @@ test("a pull request tracked during a poll is kept", async () => {
   await f.track("session")
   const polling = monitor.poll("session")
   await f.track("session", [other])
-  result.resolve({ pullRequest: { url, state: "open", title: "PR" }, events: [review], incomplete: false })
+  result.resolve({ pullRequest: { url, state: "open", title: "PR" }, events: [review], createdAt: 0 })
   await polling
   assert.deepEqual(Object.keys(f.host.load("session")), [url, other])
   assert.deepEqual(f.host.load("session")[url].notified, ["inline:1"])

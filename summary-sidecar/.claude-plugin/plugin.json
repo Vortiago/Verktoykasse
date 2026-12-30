@@ -1,6 +1,6 @@
 {
   "name": "summary-sidecar",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A headline, a short pitch and measured results for the session, kept up to date by a small model.",
   "author": { "name": "Vortiago" },
   "license": "MIT",
