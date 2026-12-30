@@ -11,7 +11,7 @@ const PANE = "sidecars"
 export function drawSidecarPane(on: On, { command, title }: { command: string, title: string }) {
   // In a narrow terminal only a person's command can place the pane, and only its holder can open it.
   // So each sidecar tries for the commands of all of them.
-  on("command.run", { command: ["summary", "tasklist"] }, async ($, e, next) => {
+  on("command.run", { command: ["summary", "pullrequests", "tasklist"] }, async ($, e, next) => {
     if (!await isSidecarCommand($, e.command)) return next(e)
     await openSidecarPane($)
     const answer = await next(e)
@@ -21,6 +21,7 @@ export function drawSidecarPane(on: On, { command, title }: { command: string, t
     const { Box } = $.ui.resolve(e)
     const cards = await Promise.all([
       $.ui.render({ plugin: "summary-sidecar", component: "card", props: {} }),
+      $.ui.render({ plugin: "pullrequests-sidecar", component: "card", props: {} }),
       $.ui.render({ plugin: "tasklist-sidecar", component: "card", props: {} }),
     ])
     return <Box flexDirection="column" paddingLeft={1}>{cards}</Box>

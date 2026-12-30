@@ -14,11 +14,11 @@ from unittest.mock import patch
 
 from scripts import reload
 
-SUMMARY = "github:Vortiago/Verktoykasse#main::path:summary-sidecar"
-TASKS = "github:Vortiago/Verktoykasse#main::path:tasklist-sidecar"
+SUMMARY = "github:Vortiago/Verktoykasse#main::path:plugin-summary"
+TASKS = "github:Vortiago/Verktoykasse#main::path:plugin-tasklist"
 REVISION = "ba2359d6d73502f2314081fa22828dfa170b5ba2"
-SUMMARY_KEY = "f3e4bf703691"
-TASKS_KEY = "99f05ce4e668"
+SUMMARY_KEY = "f59cb75fc87e"
+TASKS_KEY = "e7b08e86a835"
 SUMMARY_APPROVAL = f"{REVISION}:{SUMMARY_KEY}"
 TASKS_APPROVAL = f"{REVISION}:{TASKS_KEY}"
 OTHER = {"package": "/plugins/local", "options": {"label": "blå"}}
