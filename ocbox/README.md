@@ -71,6 +71,15 @@ Coordinator can answer a thread's question. Permission decisions still require a
 The first run skips old replies and existing waits. Restarting resumes from the saved cursors.
 Recovery scans up to three pages of 64 recent messages per thread and narrows pages when logs are large.
 
+## Answer questions
+
+An owned thread can ask a question with options and keep working. Answer on its card or in the Coordinator's normal chat.
+To chat directly with the thread, open `/threads`, then **Open conversation** (`o`). This is the trusted host view.
+For example, “Use JSON for the export and add a test” answers an unambiguous JSON choice and sends the full instruction once.
+Raw worker API prompts do not settle cards. Permission requests still use the permission controls.
+Open the thread conversation to discover cards manually, or use the existing reports process for unattended delivery.
+Rebuild the project image before launching new profiled threads with `ask_question`.
+
 ## Launcher commands
 
 ```bash
@@ -91,7 +100,7 @@ Profiled workers reach the host proxy only. The host keeps provider and GitHub c
 The task list and summary use extra calls to the selected model.
 For unattended work in one sandbox, approve `allowWork` or add `--allow-work` before `--`.
 OpenCode allows local file operations, shell commands, skills and `execute` in that thread.
-It refuses unsupported tools immediately. The thread asks questions in plain text.
+It refuses unsupported tools immediately. Use `ask_question` for choices and plain text for other blockers.
 To apply these rules to an older work thread, use `sync-work WORKER`. This preserves custom rules.
 
 - With `repository`, Git can fetch branches. Each commit triggers a push to the assigned `ocfleet/…` branch. Check push failures before removing the worker.

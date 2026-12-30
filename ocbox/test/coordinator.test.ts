@@ -90,7 +90,7 @@ test("Coordinator is a primary agent with a closed set of tools and no host impl
   assert.match(app.agent.system, /same thread/i)
   assert.deepEqual(app.agent.permissions[0], { action: "*", resource: "*", effect: "deny" })
   assert.deepEqual(await app.modelTools("coordinator"), [
-    "coordinator_plan", "list_threads", "question", "send_thread", "set_thread_resolution",
+    "answer_question", "coordinator_plan", "list_threads", "question", "send_thread", "set_thread_resolution",
     "spawn_thread", "thread_messages", "thread_result", "thread_review",
   ])
   for (const name of ["shell", "read", "edit", "subagent", "execute", "unexpected_plugin"]) {

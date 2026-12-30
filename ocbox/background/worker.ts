@@ -15,10 +15,12 @@ class OversizedResponse extends Error {}
 export type Message = {
   id: string
   type: string
+  text?: string
   time: { created: number }
   outcome?: string
   metadata?: { source?: unknown }
-  content?: { type: string, text?: string }[]
+  content?: { type: string, text?: string, name?: string, id?: string,
+    state?: { status?: string, content?: { type: string, text?: string }[] } }[]
 }
 
 export type Request = { id: string, sessionID: string }

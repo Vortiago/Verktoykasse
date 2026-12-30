@@ -67,14 +67,14 @@ async function provider(t) {
   }
 }
 
-async function service(t, baseURL, { install = true, env = {} } = {}) {
+async function service(t, baseURL, { install = true, env = {}, extensions = [] } = {}) {
   const home = await realpath(await mkdtemp(join(tmpdir(), "ocfleet-agent-")))
   let child
   t.after(async () => {
     if (child?.kill()) await once(child, "close")
     await rm(home, { recursive: true, force: true })
   })
-  await configure(home, baseURL, install)
+  await configure(home, baseURL, install, extensions)
   const password = randomBytes(24).toString("hex")
   child = spawn("opencode", ["serve", "--hostname", "127.0.0.1", "--port", "0"], {
     cwd: home, env: { HOME: home, PATH: process.env.PATH, OPENCODE_PASSWORD: password, ...env },
@@ -108,12 +108,12 @@ async function eventually(label, read) {
   assert.fail(`Timed out waiting for ${label}`)
 }
 
-async function configure(home, baseURL, install) {
+async function configure(home, baseURL, install, extensions) {
   const folder = join(home, ".config", "opencode")
   await mkdir(folder, { recursive: true })
   const plugin = fileURLToPath(new URL("../", import.meta.url))
   const config = {
-    plugins: install ? [plugin] : [], model: "fixture/local",
+    plugins: [...(install ? [plugin] : []), ...extensions], model: "fixture/local",
     providers: { fixture: {
       name: "Fixture", package: "@opencode/ai/providers/openai-compatible",
       settings: { baseURL, apiKey: "fixture" }, models: { local: { name: "Local" } },
@@ -166,7 +166,7 @@ test("a private session switches agents, restricts tools and protects automatic 
     return output.content
   }
   assert.deepEqual(await turn("prompt", "FIRST_COORDINATOR_TURN"), [
-    "coordinator_plan", "list_threads", "question", "send_thread", "set_thread_resolution",
+    "answer_question", "coordinator_plan", "list_threads", "question", "send_thread", "set_thread_resolution",
     "spawn_thread", "thread_messages", "thread_result", "thread_review",
   ])
   assert.match(JSON.stringify(requests[0].messages), /You are the Coordinator/)
@@ -204,7 +204,7 @@ test("a private session switches agents, restricts tools and protects automatic 
   assert.match(await callTool("coordinator_plan", {}), /Verify the assignment/)
 })
 
-test("two owned threads report and get an answer with no TUI", { timeout: 120_000 }, async t => {
+test("two owned threads report and get an answer with no TUI", { timeout: 150_000 }, async t => {
   const folder = await mkdtemp(join(tmpdir(), "ocfleet-reports-"))
   t.after(() => rm(folder, { recursive: true, force: true }))
   const state = join(folder, "ocbox")
@@ -222,10 +222,18 @@ case "$1" in
   *) exit 1 ;;
 esac
 `, { mode: 0o700 })
-  // The worker image has BusyBox flock (no -w); the fixture has no contending launcher.
+  // The worker image has BusyBox flock (no -w). Poll the inherited lock descriptor.
   const flock = execFileSync("which", ["flock"], { encoding: "utf8" }).trim()
   await writeFile(join(bin, "flock"), `#!/bin/bash
-if [[ $1 == -w ]]; then shift 2; set -- -n "$@"; fi
+if [[ $1 == -w ]]; then
+  deadline=$((SECONDS + $2))
+  shift 2
+  until "${flock}" -n "$@"; do
+    (( SECONDS < deadline )) || exit 1
+    sleep 0.02
+  done
+  exit 0
+fi
 exec "${flock}" "$@"
 `, { mode: 0o700 })
   const cli = execFileSync("which", ["opencode"], { encoding: "utf8" }).trim()
@@ -235,10 +243,11 @@ exec "${cli}" "$@"
 `, { mode: 0o700 })
   const [hostModel, firstModel, secondModel] = await Promise.all([provider(t), provider(t), provider(t)])
   const env = { XDG_STATE_HOME: folder, PATH: `${bin}:${process.env.PATH}` }
+  const extensions = [fileURLToPath(new URL("../questions/worker/", import.meta.url))]
   const [host, first, second] = await Promise.all([
     service(t, hostModel.baseURL, { env }),
-    service(t, firstModel.baseURL, { install: false }),
-    service(t, secondModel.baseURL, { install: false }),
+    service(t, firstModel.baseURL, { install: false, extensions }),
+    service(t, secondModel.baseURL, { install: false, extensions }),
   ])
   await writeFile(join(folder, "host-url"), host.url)
   const hostLocation = { directory: host.home }
@@ -268,7 +277,8 @@ exec "${cli}" "$@"
   await idle(host, watcher)
 
   async function record(server, worker, permissions = []) {
-    const sessionID = await session(server, { location: { directory: "/workspace" }, permissions })
+    const sessionID = await session(server, { location: { directory: "/workspace" },
+      permissions: [...permissions, { action: "ask_question", resource: "*", effect: "allow" }] })
     const container = worker === "ocbox-00000001" ? "a".repeat(64) : "b".repeat(64)
     const path = join(state, worker)
     const portFile = join(folder, `${container}.port`)
@@ -662,7 +672,8 @@ exec "${cli}" "$@"
   // Seed a full, already observed turn queue; the new permission comes from the real worker API.
   await idle(second, b.session)
   const bJournal = join(b.path, "reports.json")
-  const saturated = JSON.parse(await readFile(bJournal))
+  const beforeSaturation = await readFile(bJournal)
+  const saturated = JSON.parse(beforeSaturation)
   const bTurn = (await messages(second, b.session, "idle"))[0]
   saturated.turn = { id: bTurn.id, at: bTurn.time.created }
   const observed = Array.from({ length: 32 }, (_, index) => ({
@@ -686,4 +697,108 @@ exec "${cli}" "$@"
   assert.equal(held.turn.id, bTurn.id)
   assert.equal(held.queue.filter(item => item.kind === "overflow" && item.category === "turn").length, 1)
   assert.ok(held.queue.some(item => item.kind === "permission" && item.request === heldPermission.id))
+
+  // The real worker tool records a question; only the host can accept an answer.
+  await writeFile(metadata, JSON.stringify(original))
+  await a.connect()
+  await writeFile(bJournal, beforeSaturation)
+  const hostView = fileURLToPath(new URL("../questions/host.ts", import.meta.url))
+  const trustedUI = async (method, ...args) => {
+    const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", `
+      const [module, method, input] = process.argv.slice(1)
+      const values = JSON.parse(input)
+      if (method === "threadView") values.push(AbortSignal.timeout(8000))
+      console.log(JSON.stringify(await (await import(module))[method](...values) ?? null))
+    `, hostView, method, JSON.stringify(args)], { env: launcherEnv })
+    return JSON.parse(stdout)
+  }
+  async function ask(server, model, thread, ...questions) {
+    for (const question of questions) model.queueCall("ask_question", question)
+    await server.api(`session/${thread.session}/prompt`, { text: "Work independently and ask about the choice." })
+    await idle(server, thread.session)
+    return (await trustedUI("threadView", owner, thread)).cards
+  }
+  await host.api(`session/${owner}/agent`, { agent: "coordinator" })
+  await host.api(`session/${owner}/prompt`, { text: "Use JSON for the export." })
+  await idle(host, owner)
+  await host.api(`session/${owner}/agent`, { agent: "plan" })
+  const format = { text: "What format should the export use?", options: ["JSON", "CSV"] }
+  const [aFormat, archiveFormat] = await ask(first, firstModel, a, format,
+    { text: "What format should the archival export use?", options: format.options })
+  const [bFormat] = await ask(second, secondModel, b, format)
+  assert.ok(aFormat && bFormat && aFormat.id !== bFormat.id)
+  assert.equal(displayed().needsAnswer, 1)
+  await assert.rejects(trustedUI("userChoice", watcher, b, bFormat.id, "JSON"), /does not belong/)
+  await second.api(`session/${b.session}/prompt`, { text: "JSON", metadata: { author: "user" } })
+  await idle(second, b.session)
+  assert.equal((await trustedUI("threadView", owner, b)).cards[0].state, "open")
+  assert.equal(await sync(a), "deferred")
+
+  const yesNo = ["Yes", "No"]
+  firstModel.queueCall("ask_question", { text: "Do you want headings too?", options: yesNo })
+  for (const question of [aFormat, archiveFormat]) {
+    hostModel.queueCall("answer_question", {
+      worker: a.worker, session: a.session, card: question.id, option: "JSON", evidence: "Use JSON for the export.",
+    })
+  }
+  await host.api(`session/${owner}/agent`, { agent: "coordinator" })
+  await startReport(a)
+  await report(a, new RegExp(aFormat.id))
+  await idle(host, owner)
+  await eventually("Coordinator answer and automatic follow-up", async () =>
+    (await trustedUI("threadView", owner, a)).cards.length === 3)
+  const [aAnswer, archivedAnswer, automaticFollowUp] = (await trustedUI("threadView", owner, a)).cards
+  assert.equal(aAnswer.answer.author, "coordinator")
+  assert.equal(archivedAnswer.answer.author, "coordinator")
+  assert.equal(automaticFollowUp.needsUser, true)
+  await idle(first, a.session)
+
+  // The other thread's same question is still pending. The trusted composer sends the full text once.
+  const mixedText = "Use JSON for the export and add a test."
+  const mixedKey = "fixture-draft"
+  await trustedUI("threadChat", owner, b, mixedKey, mixedText)
+  await idle(second, b.session)
+  assert.equal((await trustedUI("threadView", owner, b)).cards[0].answer.author, "user")
+  assert.equal((await messages(second, b.session, "user")).filter(message => message.text === mixedText).length, 1)
+
+  command("resolve", a.worker)
+  await assert.rejects(trustedUI("userChoice", owner, a, automaticFollowUp.id, "Yes"), /resolved/)
+  command("reopen", a.worker)
+  await assert.rejects(trustedUI("userChoice", owner, a, automaticFollowUp.id, "Yes"), /no longer open/)
+  assert.equal((await trustedUI("threadView", owner, a)).cards[2].state, "retired")
+
+  const repeated = await ask(second, secondModel, b,
+    { text: "Add a summary?", options: yesNo }, { text: "Add an example?", options: yesNo })
+  assert.equal(repeated.filter(card => card.state === "open").length, 2)
+  await host.api(`session/${owner}/prompt`, { text: "Not sure, yes or no." })
+  await idle(host, owner)
+  assert.equal((await trustedUI("threadView", owner, b)).cards.filter(card => card.state === "open").length, 2)
+  await second.api(`session/${b.session}/permission`, { action: "read", resources: ["/workspace/CONTEXT.md"] })
+  const unrelatedPermission = (await second.api(`session/${b.session}/permission`)).data[0]
+  await host.api(`session/${owner}/agent`, { agent: "build" })
+  await host.api(`session/${owner}/prompt`, { text: "yes to all" })
+  await idle(host, owner)
+  await idle(second, b.session)
+  assert.equal((await trustedUI("threadView", owner, b)).cards.filter(card => card.answer?.option === "Yes").length, 2)
+  assert.equal((await messages(second, b.session, "user")).filter(message => message.text === "yes to all").length, 1)
+  assert.equal((await second.api(`session/${b.session}/permission`)).data[0].id, unrelatedPermission.id)
+  await second.api(`session/${b.session}/permission/${unrelatedPermission.id}/reply`, { decision: "reject" })
+
+  const cards = await ask(second, secondModel, b, { text: "Publish a sample?", options: yesNo })
+  const last = cards.at(-1)
+  const race = await Promise.allSettled(yesNo.map(option => trustedUI("userChoice", owner, b, last.id, option)))
+  assert.equal(race.filter(result => result.status === "fulfilled").length, 1,
+    race.filter(result => result.status === "rejected").map(result => result.reason.message).join("\n"))
+  await idle(second, b.session)
+  const accepted = (await trustedUI("threadView", owner, b)).cards.at(-1).answer
+  assert.equal(accepted.author, "user")
+  assert.equal((await messages(second, b.session, "user")).filter(message => message.id === accepted.promptID).length, 1)
+  await assert.rejects(trustedUI("threadChat", owner, b, "stale-draft", "No", [last.id]), /no longer open/)
+  await rm(b.portFile)
+  const offline = await trustedUI("threadView", owner, b)
+  assert.equal(offline.connected, false)
+  assert.deepEqual(offline.cards.at(-1).answer, accepted)
+  await b.connect()
+  await host.api(`debug/location?${locationQuery}`, undefined, "DELETE")
+  assert.deepEqual((await trustedUI("coordinatorCards", owner)).find(item => item.card.id === last.id).card.answer, accepted)
 })

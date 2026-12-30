@@ -93,8 +93,10 @@ export async function registerCoordinator(ctx: Plugin.Context, launcher = launch
     if (isCoordinator(event.agent)) {
       const reportOnly = turn?.reports.length && !turn.human
       const canAnswer = turn?.reports.some(message => message.metadata?.reply === true)
+      const hasCards = turn?.reports.some(message => Array.isArray(message.metadata?.cards) && message.metadata.cards.length)
       for (const name of Object.keys(tools)) {
-        if (!allowed.has(name) || (reportOnly && (name !== "send_thread" || !canAnswer))) {
+        const reportTool = (name === "send_thread" && canAnswer && !hasCards) || (name === "answer_question" && hasCards)
+        if (!allowed.has(name) || (reportOnly && !reportTool)) {
           delete tools[name]
         }
       }
@@ -118,7 +120,13 @@ export async function registerCoordinator(ctx: Plugin.Context, launcher = launch
     if (isCoordinator(event.agent)) {
       if (!allowed.has(event.tool)) throw new Error(`Coordinator cannot use ${event.tool}`)
       const turn = await activeReports(ctx, event.sessionID)
-      if ((turn.reports.length || event.tool === "send_thread") && !turn.human &&
+      if (!turn.human && event.tool === "answer_question") {
+        const input = event.input as Partial<Target & { card: string }> | undefined
+        const sent = turn.reports.some(message =>
+          input && typeof input.card === "string" && message.metadata?.worker === input.worker && message.metadata?.session === input.session &&
+          Array.isArray(message.metadata?.cards) && message.metadata.cards.includes(input.card))
+        if (!sent) throw new Error("An automatic answer requires a question in the current report")
+      } else if ((turn.reports.length || event.tool === "send_thread") && !turn.human &&
           (event.tool !== "send_thread" || !event.input || !replyTo(turn.reports, event.input as Partial<Target>))) {
         throw new Error("An automatic thread report can only be answered in its sending thread")
       }

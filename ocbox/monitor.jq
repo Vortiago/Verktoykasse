@@ -20,6 +20,7 @@ split("\u0000")[:3] | map(try fromjson catch null) as [$state, $list, $summary]
 | $meta | {worker, session, project, model, branch, allowWork: (.allowWork // false), $status, resolvedAt,
            activity: ($ARGS.named.live.activity // "unknown"),
            queued: $ARGS.named.live.queued, lastOutcome: $ARGS.named.live.lastOutcome}
+ | if ($ARGS.named.needsAnswer // 0) > 0 then . + {needsAnswer:$ARGS.named.needsAnswer} else . end
 # Only monitor returns sidecar text. The listing contains the parent ID and counts.
 | if $ARGS.named | has("coordinator") then
     . + {revision: $meta.revision, coordinator: ($ARGS.named.coordinator | select(. != "")) // null,

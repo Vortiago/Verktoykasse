@@ -1,9 +1,12 @@
 // Reconcile worker events with the host's durable report cursor.
 import { createHash } from "node:crypto"
+import { existsSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { activation, binding, optional, reportSource, sameBinding, save, state, type Binding } from "./records.ts"
 import { readWorker, type Message, type PageHint } from "./worker.ts"
+import { retrySubmissions } from "../questions/host.ts"
+import { cardsFor, observeQuestions, questionSource, type CardView } from "../questions/state.ts"
 
 const answerSource = "ocfleet.coordinator-answer"
 const outcomes = new Set(["succeeded", "failed", "interrupted"])
@@ -18,6 +21,7 @@ type Notice =
   | { kind: "permission", request: string }
   | { kind: "gap", after: string }
   | { kind: "overflow", category: "turn" | "permission", after: string }
+  | { kind: "question", card: CardView }
 type Cursor = {
   thread: Binding
   turn?: Turn
@@ -28,6 +32,7 @@ type Cursor = {
   queue?: Notice[]
   inFlight?: number
   overflow?: Partial<Record<"turn" | "permission", string>>
+  questions?: string[]
 }
 
 async function nextTurn(
@@ -55,7 +60,7 @@ async function nextTurn(
     const turn = { id: message.id, at: message.time.created }
     const afterCursor = first < messages.length || turn.at > (cursor?.at ?? since)
     if (afterCursor && !completeWindow && !user) user = await previousUser(messages[messages.length - 1].time.created)
-    const task = user && (!user.metadata?.source || user.metadata.source === answerSource)
+    const task = user && (!user.metadata?.source || user.metadata.source === answerSource || user.metadata.source === questionSource)
     if (afterCursor && task) {
       const outcome = message.outcome!
       if (outcome !== "succeeded" || text) {
@@ -72,12 +77,14 @@ async function nextTurn(
 }
 
 export function reportBody(thread: Binding, notice: Notice) {
-  const event = notice.kind === "permission" ? notice.request : notice.kind === "turn" ? notice.turn.id :
+  const event = notice.kind === "question" ? notice.card.id : notice.kind === "permission" ? notice.request : notice.kind === "turn" ? notice.turn.id :
     notice.kind === "gap" ? `history:${notice.after}` : `capacity:${notice.category}:${notice.after}`
   const id = `msg_${createHash("sha256").update(JSON.stringify([thread.worker, thread.session, thread.owner, event])).digest("hex")}`
   const branch = `ocfleet/${thread.worker.slice(6)}`
   const sender = `Thread ${thread.worker} (${thread.session}, branch ${branch})`
-  const summary = notice.kind === "overflow" ? `reached its ${notice.category} report limit. Earlier observations were kept; some later events may be missing.` :
+  const summary = notice.kind === "question"
+    ? `asked question ${event}${notice.card.needsUser ? " (needs the user’s answer)" : ""}: ${JSON.stringify(notice.card.text)}. Options: ${JSON.stringify(notice.card.options)}.`
+    : notice.kind === "overflow" ? `reached its ${notice.category} report limit. Earlier observations were kept; some later events may be missing.` :
     notice.kind === "gap" ? "has a gap in its report history. Check the thread before assuming what was answered." :
     notice.kind === "permission" ? `reported waiting for permission (${notice.request}).` :
     notice.outcome === "succeeded" ? "finished its turn." : `had a ${notice.outcome} turn.`
@@ -88,6 +95,7 @@ export function reportBody(thread: Binding, notice: Notice) {
     metadata: {
       source: reportSource, worker: thread.worker, session: thread.session, branch, event,
       reply: notice.kind === "turn" && notice.reply, at: notice.kind === "turn" ? notice.turn.at : null,
+      cards: notice.kind === "question" && !notice.card.needsUser ? [notice.card.id] : [],
     },
   }
 }
@@ -102,7 +110,7 @@ function batchBody(thread: Binding, notices: Notice[]) {
     id: `msg_${createHash("sha256").update(reports.map(report => report.id).join()).digest("hex")}`,
     description: `${thread.worker}: ${reports.length} reports`,
     text: reports.map(report => report.text).join("\n\n"),
-    metadata: lastTurn < 0 ? first.metadata : reports[lastTurn].metadata,
+    metadata: { ...(lastTurn < 0 ? first.metadata : reports[lastTurn].metadata), cards: reports.flatMap(report => report.metadata.cards) },
   }
 }
 
@@ -131,6 +139,29 @@ export async function reconcile(
 
   const { created, messages, hasOlder, requests, previousUser, pageHint, gapAfter } =
     await readWorker(thread, signal, cursor.pageHint, cursor.turn?.at ?? since)
+  const sawQuestion = messages.some(message => message.content?.some(part => part.name === "ask_question"))
+  if (sawQuestion || existsSync(join(state, thread.worker, "questions.json"))) {
+    const earlier = sawQuestion && hasOlder && messages.length ? await previousUser(messages.at(-1)!.time.created) : undefined
+    await observeQuestions(thread, messages, earlier ?? undefined)
+    if (existsSync(join(state, thread.worker, "questions.json"))) {
+      await retrySubmissions(thread, signal)
+      const cards = await cardsFor(thread)
+      const open = cards.filter(card => card.state === "open" && card.openedAt > since)
+      for (let i = queue.length - 1; i >= (cursor.inFlight ?? 0); i--) {
+        const item = queue[i]
+        if (item.kind === "question" && !open.some(card => card.id === item.card.id)) queue.splice(i, 1)
+      }
+      const seen = cursor.questions = (cursor.questions ?? []).filter(id => cards.some(card => card.id === id))
+      let outstanding = queue.filter(notice => notice.kind === "question").length
+      for (const card of open) {
+        if (outstanding >= 16) break
+        if (seen.includes(card.id)) continue
+        seen.push(card.id)
+        queue.push({ kind: "question", card })
+        outstanding++
+      }
+    }
+  }
   if (pageHint) cursor.pageHint = pageHint
   else delete cursor.pageHint
   const requestIDs = [...new Set(requests?.map(request => request.id)

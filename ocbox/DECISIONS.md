@@ -161,3 +161,22 @@ If an agent switch races admission, the [server context hook](https://opencode.a
 A human turn in another agent continues without the report text. A raced admission can still appear in the original session transcript.
 No report wakes a session that has never used ocfleet's restricted Coordinator agent.
 The private server tests exercise provider calls, delivery, follow-ups and retries against OpenCode 2.6.7.
+
+## Question cards
+
+Use the trusted host's `/threads` conversation and the OpenCode Coordinator composer.
+The [TUI plugin](https://opencode.ai/docs/build/plugins/cli) renders cards above the native composer. It does not replace it.
+The worker's `ask_question` returns ordinary tool output. It does not use a form, ask for permission, or access a new host endpoint.
+The host reconciles that output from the already-bound worker session. Native worker prompts provide no trusted human authorship.
+
+The host binds the record to the owner, worker and original session. Lock the same record as launcher resolution before accepting a choice.
+The first eligible choice wins. Record its author and admit its worker submission with a stable ID, so retries do not resume twice.
+Send the complete human instruction with the choice, without asking for the text again or replacing the original Coordinator prompt.
+Clear option phrases and unambiguous “yes to all” are supported. Ambiguous instructions leave cards open.
+
+Coordinator answers cite a stored user instruction, an agreed plan or the host-verified branch. A question whose origin is uncertain needs the user.
+A new question after a Coordinator answer also needs the user; previously open independent cards keep their own state.
+An explicit resolution retires open cards. Reopening does not revive them. Pending worker submissions cannot cross a later resolution.
+
+Keep up to 64 cards per assignment, pruning the oldest closed cards first. The Coordinator composer shows up to four open cards at once.
+The trusted thread conversation shows the retained cards and up to twenty recent text messages. Reconciliation uses the bounded native message window.

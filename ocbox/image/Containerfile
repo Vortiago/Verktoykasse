@@ -6,6 +6,7 @@ RUN apk add --no-cache npm \
     && npm install --ignore-scripts --no-fund --no-audit "marked@$(node -p 'require("/tmp/summary.json").dependencies.marked')"
 COPY tasklist-sidecar/ tasklist-sidecar/
 COPY summary-sidecar/ summary-sidecar/
+COPY worker-questions/ worker-questions/
 RUN chmod -R a+rX /opt/ocbox
 
 FROM ghcr.io/anomalyco/opencode:2.6.7

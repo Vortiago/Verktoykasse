@@ -1,10 +1,12 @@
 // The sidebar lists the coordinator's threads. The panel shows their saved tasks and summaries.
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import type { PanelInput } from "@opencode/plugin/tui/context"
-import type { MouseEvent } from "@opentui/core"
-import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import type { MouseEvent, TextareaRenderable } from "@opentui/core"
+import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js"
 import { isResolved, progress, resolutionAction, taskLabels, threadTitle, watchWorkers, type Worker } from "./sidebar.ts"
-import { setResolution } from "./threads.ts"
+import { setResolution, type Target } from "./threads.ts"
+import { coordinatorCards, draftID, threadChat, threadView, userChoice } from "./questions/host.ts"
+import type { CardView } from "./questions/state.ts"
 
 const panelName = "ocbox.workers"
 
@@ -41,6 +43,131 @@ function Status(props: { worker: Worker }) {
     return text.muted
   }
   return <text selectable={false} fg={colour()} wrapMode="none" truncate>{progress(props.worker)}</text>
+}
+
+function QuestionCard(props: { card: CardView, choose: (option: string) => Promise<void> }) {
+  const context = usePlugin()
+  const [busy, setBusy] = createSignal(false)
+  async function choose(option: string) {
+    if (busy() || props.card.state !== "open") return
+    setBusy(true)
+    try { await props.choose(option) } catch (error) {
+      context.ui.toast.show({ variant: "error", message: error instanceof Error ? error.message : "Could not answer" })
+    } finally { setBusy(false) }
+  }
+  return (
+    <box flexShrink={0}>
+      <text>{props.card.text}</text>
+      <Show when={props.card.state === "open"}>
+        <box flexDirection="row" flexWrap="wrap" gap={1}>
+          <text fg={context.theme.text.feedback.warning.base}>Needs your answer</text>
+          <For each={props.card.options}>{option => (
+            <text selectable={false} fg={context.theme.text.base} onMouseUp={click(() => void choose(option))}>[{option}]</text>
+          )}</For>
+        </box>
+      </Show>
+      <Show when={props.card.answer}>
+        {(answer: Accessor<NonNullable<CardView["answer"]>>) =>
+          <text fg={context.theme.text.muted}>{answer().option} · {answer().author === "user" ? "User" : "Coordinator"}</text>}
+      </Show>
+      <Show when={props.card.state === "retired"}><text fg={context.theme.text.muted}>Retired</text></Show>
+    </box>
+  )
+}
+
+function CoordinatorCards(props: { owner: string }) {
+  const context = usePlugin()
+  const [cards, setCards] = createSignal<Awaited<ReturnType<typeof coordinatorCards>>>([])
+  async function refresh() {
+    const owner = props.owner
+    const result = await coordinatorCards(owner).catch(() => [])
+    if (props.owner === owner) setCards(result)
+  }
+  createEffect(() => {
+    const owner = props.owner
+    setCards([])
+    void refresh()
+    const timer = setInterval(() => { if (props.owner === owner) void refresh() }, 5_000)
+    onCleanup(() => clearInterval(timer))
+  })
+  async function answer(target: Target, id: string, option: string) {
+    const route = context.ui.router.current()
+    if (route.type !== "session" || route.sessionID !== props.owner) return
+    try { await userChoice(route.sessionID, target, id, option) } finally { await refresh() }
+  }
+  const pending = () => cards().filter(item => item.card.state === "open")
+  const visible = () => [...pending().slice(0, 4), ...cards().filter(item => item.card.state !== "open").slice(-1)]
+  return (
+    <box>
+      <For each={visible()}>{item => (
+        <box>
+          <text fg={context.theme.text.muted}>{item.target.worker} · /threads</text>
+          <QuestionCard card={item.card} choose={option => answer(item.target, item.card.id, option)} />
+        </box>
+      )}</For>
+      <Show when={pending().length > 4}><text>{pending().length - 4} more in /threads</text></Show>
+    </box>
+  )
+}
+
+function ThreadView(props: { owner: string, thread: Worker, back: () => void }) {
+  const context = usePlugin()
+  const [contents, setContents] = createSignal<Awaited<ReturnType<typeof threadView>>>()
+  const [sending, setSending] = createSignal(false)
+  const controller = new AbortController()
+  let editor: TextareaRenderable | undefined
+  let draft: { id: string, text: string, cards: string[] } | undefined
+  function selected() {
+    return !controller.signal.aborted && context.ui.panel.current()?.sessionID === props.owner
+  }
+  async function refresh() {
+    if (!selected()) return
+    try {
+      const view = await threadView(props.owner, props.thread, controller.signal)
+      if (selected()) setContents(previous => ({ ...view, conversation: view.connected ? view.conversation : previous?.conversation ?? [] }))
+    } catch { /* Keep the last readable conversation during a reconnect. */ }
+  }
+  const timer = setInterval(() => void refresh(), 5_000)
+  onCleanup(() => { clearInterval(timer); controller.abort() })
+  void refresh()
+  async function send() {
+    const text = editor?.plainText
+    if (!selected() || sending() || !text?.trim()) return
+    if (draft?.text !== text) draft = { id: draftID(), text,
+      cards: contents()?.cards.filter(card => card.state === "open").map(card => card.id) ?? [] }
+    setSending(true)
+    try {
+      await threadChat(props.owner, props.thread, draft.id, text, draft.cards)
+      if (editor?.plainText === text) editor.clear()
+      draft = undefined
+    } catch (error) {
+      context.ui.toast.show({ variant: "error", message: error instanceof Error ? error.message : "Could not send" })
+    } finally {
+      setSending(false)
+      void refresh()
+    }
+  }
+  context.keymap.layer(() => ({ commands: [{ bind: "escape", run: props.back }] }))
+  return (
+    <box flexGrow={1} paddingX={1}>
+      <text selectable={false} onMouseUp={click(props.back)}>Back · {threadTitle(props.thread)} · {props.thread.worker}</text>
+      <Show when={contents()?.connected === false}><text>Worker unavailable · showing saved cards</text></Show>
+      <scrollbox flexGrow={1}>
+        <For each={contents()?.conversation}>{message => <text>{message.role === "user" ? "Input" : "Thread"}: {message.text}</text>}</For>
+        <For each={contents()?.cards}>{card => <QuestionCard card={card} choose={async option => {
+          if (selected()) try { await userChoice(props.owner, props.thread, card.id, option) } finally { await refresh() }
+        }} />}</For>
+      </scrollbox>
+      <textarea ref={node => { editor = node }} height={3} focused
+        placeholder="Message this thread · Enter to send"
+        keyBindings={[
+          { name: "return", action: "submit" },
+          { name: "kpenter", action: "submit" },
+          { name: "return", shift: true, action: "newline" },
+        ]}
+        onSubmit={() => void send()} />
+    </box>
+  )
 }
 
 function Row(props: { worker: Worker, open: (worker: string) => void }) {
@@ -89,6 +216,7 @@ function Details(props: { worker: Worker }) {
       <box>
         <text fg={text().base}><strong>{threadTitle(props.worker)}</strong></text>
         <Status worker={props.worker} />
+        <Show when={props.worker.needsAnswer}><text fg={context.theme.text.feedback.warning.base}>Needs your answer</text></Show>
         <text fg={text().muted}>{props.worker.worker} · {props.worker.status}</text>
         <text fg={text().muted}>{props.worker.session}</text>
         <text fg={text().muted}>{context.ui.format.path(props.worker.project)} · {props.worker.model || "No model"}</text>
@@ -120,6 +248,7 @@ function Details(props: { worker: Worker }) {
 function Panel(props: { panel: PanelInput, first?: string }) {
   const context = usePlugin()
   const { workers, refresh } = useWorkers(() => props.panel.sessionID)
+  const [selected, setSelected] = createSignal<Worker>()
   const ordered = createMemo(() => (workers() ?? []).toSorted((a, b) =>
     Number(b.worker === props.first) - Number(a.worker === props.first)))
   const options = createMemo(() => ordered().flatMap(worker => {
@@ -147,8 +276,15 @@ function Panel(props: { panel: PanelInput, first?: string }) {
   context.keymap.layer(() => ({ commands: [
     { bind: "escape", run: props.panel.close },
     { bind: "r", run: chooseAssignment },
-  ] }))
+    { bind: "o", run: async () => {
+      const owner = props.panel.sessionID
+      const worker = await context.ui.dialog.select({ title: "Open a thread conversation",
+        options: ordered().map(item => ({ title: threadTitle(item), value: item })) })
+      if (worker && owner === props.panel.sessionID) setSelected(worker)
+    } },
+  ], enabled: () => !selected() }))
   return (
+    <Show when={selected()} keyed fallback={
     <box flexGrow={1} paddingX={1} gap={1}>
       <box flexDirection="row" justifyContent="space-between">
         <text fg={context.theme.text.base}><strong>Threads</strong></text>
@@ -166,10 +302,18 @@ function Panel(props: { panel: PanelInput, first?: string }) {
       </Show>
       <scrollbox flexGrow={1} scrollX={false} focused={props.panel.focused}>
         <box flexShrink={0} gap={1}>
-          <Index each={ordered()}>{worker => <Details worker={worker()} />}</Index>
+        <Index each={ordered()}>{worker => (
+          <box>
+            <Details worker={worker()} />
+            <text selectable={false} onMouseUp={click(() => setSelected(worker()))}>Open conversation · o</text>
+          </box>
+        )}</Index>
         </box>
       </scrollbox>
     </box>
+    }>
+      {(worker: Worker) => <ThreadView owner={props.panel.sessionID} thread={worker} back={() => setSelected(undefined)} />}
+    </Show>
   )
 }
 
@@ -205,9 +349,14 @@ export default Plugin.define({
         </Show>
       ),
     })
+    const questions = context.ui.slot({
+      append: "session.composer.top",
+      render: input => <CoordinatorCards owner={input.sessionID} />,
+    })
     return () => {
       sidebar()
       panel()
+      questions()
     }
   },
 })

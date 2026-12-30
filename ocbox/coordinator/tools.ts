@@ -2,8 +2,10 @@
 import type { Plugin } from "@opencode/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { assertPermission, checkTarget, invoke, thread, type Target } from "../threads.ts"
+import { deliverSubmission } from "../questions/host.ts"
+import { cardsFor, ownedThread, submit } from "../questions/state.ts"
 
-export const coordinatorTools = new Set(["list_threads", "thread_messages", "thread_review", "coordinator_plan"])
+export const coordinatorTools = new Set(["list_threads", "thread_messages", "thread_review", "coordinator_plan", "answer_question"])
 const maxPlanLength = 32_000
 const views = ["changes", "pr", "diff", "comments"]
 
@@ -18,6 +20,38 @@ export async function registerCoordinatorTools(ctx: Plugin.Context, launcher: st
     await assertPermission(ctx, call, action, target?.worker ?? call.sessionID, target ?? {})
   }
   await ctx.tool.transform(editor => {
+    editor.add({
+      name: "answer_question",
+      description: "Answer one open question from its sending thread as Coordinator. Cite an exact excerpt of a user instruction or agreed plan, or the verified fact 'Thread branch: ocfleet/…'. Leave uncertain decisions to the user.",
+      options: { codemode: false },
+      input: {
+        type: "object", additionalProperties: false, required: ["worker", "session", "card", "option", "evidence"],
+        properties: { ...thread, card: { type: "string" }, option: { type: "string" }, evidence: { type: "string" } },
+      },
+      async execute(input, call) {
+        const { worker, session, card, option, evidence } = input as Target & { card: string, option: string, evidence: string }
+        await authorise(call, "answer_question", { worker, session })
+        const current = await ctx.session.get({ sessionID: call.sessionID })
+        if (!current.agent || !isCoordinator(current.agent) || current.time.archived) throw new Error("Select Coordinator to answer as Coordinator")
+        const owned = await ownedThread(call.sessionID, { worker, session })
+        const question = (await cardsFor(owned)).find(item => item.id === card)
+        if (!question || question.state !== "open" || question.needsUser || !question.options.includes(option)) {
+          throw new Error("That question requires the user or is no longer open")
+        }
+        const excerpt = evidence?.trim()
+        if (!excerpt || excerpt.length > 480 || !excerpt.toLowerCase().includes(option.toLowerCase()) ||
+            /\b(?:not|or|instead of)\b/i.test(excerpt)) throw new Error("Quote the instruction that settles this choice")
+        const history = await ctx.session.context({ sessionID: call.sessionID })
+        const plan = await ctx.storage.get(`plan:${call.sessionID}`)
+        const verified = history.some(message => message.type === "user" && !message.metadata?.source && message.text.includes(excerpt)) ||
+          typeof plan === "string" && plan.includes(excerpt) ||
+          (excerpt === `Thread branch: ocfleet/${owned.worker.slice(6)}` && option === `ocfleet/${owned.worker.slice(6)}`)
+        if (!verified) throw new Error("No matching instruction or agreed plan was found")
+        const id = await submit(owned, { key: `automatic:${card}`, choices: [{ id: card, option }], author: "coordinator" })
+        if (id) await deliverSubmission(owned, id, call.signal)
+        return result({ card, option, author: "coordinator" })
+      },
+    })
     editor.add({
       name: "list_threads",
       description: "List approved project names and models, plus the threads owned by this session.",

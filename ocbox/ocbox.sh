@@ -57,7 +57,7 @@ select_project() {
   fi
   [[ -f $recipe && ! -L $recipe ]] || fail "expected a project Containerfile at $recipe"
   toolbox=$(git -C "$here/.." rev-parse --verify HEAD)
-  trees=$(git -C "$here/.." rev-parse "$toolbox:tasklist-sidecar" "$toolbox:summary-sidecar")
+  trees=$(git -C "$here/.." rev-parse "$toolbox:tasklist-sidecar" "$toolbox:summary-sidecar" "$toolbox:ocbox/questions/worker")
   hash=$({ echo "$trees"; cat "$here/image/"{Containerfile,ocbox-start,ocfleet-web} "$recipe"; } | sha256sum)
   image="localhost/ocbox-project:${hash%% *}"
 }
@@ -69,6 +69,8 @@ build() (
   mkdir "$context/base" "$context/empty"
   # Only the committed sidecars enter the base image. The project recipe still gets an empty context.
   git -C "$here/.." archive "$toolbox" tasklist-sidecar summary-sidecar | tar -xf - -C "$context/base"
+  mkdir "$context/base/worker-questions"
+  git -C "$here/.." archive "$toolbox:ocbox/questions/worker" | tar -xf - -C "$context/base/worker-questions"
   cp "$here/image/"{Containerfile,ocbox-start,ocfleet-web} "$context/base/"
   podman build -q --http-proxy=false --pull=missing -t localhost/ocbox-base:1 "$context/base" >/dev/null
   podman build -q --http-proxy=false --pull=never -t "$image" -f - "$context/empty" <"$recipe" >/dev/null
@@ -136,14 +138,19 @@ worker_provider() {
 
 worker_config() {
   local target=$1
-  worker_provider | jq -e '
+  worker_provider | jq -e --argjson questions "$(worker_questions)" '
     (if .model then
        (.model | split("#")) as [$name,$effort]
        | {model:$name} + if $effort then {effort:$effort} else {} end
      else {} end) as $options
-    | .plugins = (["tasklist-sidecar", "summary-sidecar"] | map({package:("/opt/ocbox/" + .), $options}))
+     | .plugins = (["tasklist-sidecar", "summary-sidecar"] | map({package:("/opt/ocbox/" + .), $options}))
+       + (if $questions then ["/opt/ocbox/worker-questions"] else [] end)
   ' >"$target"
   model=$(jq -r '.model // ""' "$target")
+}
+
+worker_questions() {
+  if [[ -n $profile && ${OPENCODE_SESSION_ID:-} =~ ^ses_[a-zA-Z0-9]+$ ]]; then echo true; else echo false; fi
 }
 
 prepare_seed() {
@@ -184,8 +191,8 @@ api() {
   local path=$1
   shift
   # Read credentials on stdin so they stay out of the process list.
-  curl -qfsS --noproxy '*' --max-time 10 --config - "$endpoint/api/$path" "$@" \
-    <<<"user = opencode:$(<"$record/password")"
+  curl -qfsS --noproxy '*' --max-time 10 --config /dev/fd/7 "$endpoint/api/$path" "$@" \
+    7<<<"user = opencode:$(<"$record/password")"
 }
 
 wait_for_server() {
@@ -258,6 +265,9 @@ create_session() {
   else
     permissions=$(ask_permissions)
   fi
+  if [[ $(worker_questions) == true ]]; then
+    permissions=$(jq -c '. + [{action:"ask_question",resource:"*",effect:"allow"}]' <<<"$permissions")
+  fi
   body=$(jq -cn --arg title "${title:-$worker}" --argjson selection "$selection" --argjson permissions "$permissions" '
     {$title, location:{directory:"/workspace"}, $permissions} + $selection')
   session=$(api session --json "$body" |
@@ -283,6 +293,9 @@ sync_work() {
   fi
   expected=$(work_permissions)
   current=$(api "session/$session" | jq -ec --arg id "$session" '.data | select(.id == $id) | .permissions')
+  if jq -e 'any(.[]; . == {action:"ask_question",resource:"*",effect:"allow"})' <<<"$current" >/dev/null; then
+    expected=$(jq -c '. + [{action:"ask_question",resource:"*",effect:"allow"}]' <<<"$expected")
+  fi
   if [[ $current != "$expected" ]]; then
     # Only replace the two known launcher policies. Leave custom restrictions intact.
     jq -e --argjson ask "$(ask_permissions)" '
@@ -519,6 +532,15 @@ monitor() {
     same_thread 2>/dev/null || continue
     fields=(--argjson meta "$meta" --arg status "$status")
     if [[ $1 == --threads ]]; then fields+=(--arg coordinator "$owner"); fi
+    if [[ -f $record/questions.json ]]; then
+      local needs_answer
+      needs_answer=$(jq -c --arg session "$session" --arg owner "$owner" --arg container "$container" --argjson meta "$meta" '
+        select(.thread.session == $session and .thread.owner == $owner and .thread.container == $container)
+        | if $meta.resolvedAt != null then 0
+          else [.cards[] | select(.answer == null and .openedAt > ($meta.lastResolvedAt // 0))] | length end
+      ' "$record/questions.json") || needs_answer=0
+      fields+=(--argjson needsAnswer "${needs_answer:-0}")
+    fi
     jq -Rsc "${fields[@]}" --argjson live "$live" -f "$here/monitor.jq" \
       < <(if [[ $status == running ]]; then sidecar_files "$container" "$session" "${folders[@]}"; fi)
   done
@@ -600,11 +622,21 @@ send_follow_up() {
   fi
   prompt=$(send_task "$1" "${2:-}") || fail 'could not confirm follow-up admission'
   reopen_thread
+  if [[ -f $record/questions.json ]]; then
+    jq -ec --arg session "$session" --argjson at "$(date +%s%3N)" '
+      select(.session == $session) | .lastTrustedInputAt = $at
+    ' "$record/metadata.json" >"$record/metadata.tmp"
+    mv "$record/metadata.tmp" "$record/metadata.json"
+  fi
   echo "$prompt"
 }
 
 send_automatic_answer() {
   local text=$1 id=$2 event=$3 at=$4
+  if [[ -f $record/questions.json ]] && jq -e --arg session "$session" \
+    --argjson last "$(jq -c '.lastResolvedAt // 0' "$record/metadata.json")" '
+    .thread.session == $session and any(.cards[]; .answer == null and .openedAt > $last)
+  ' "$record/questions.json" >/dev/null; then fail 'use answer_question for an open question card'; fi
   jq -e --argjson at "$at" '.resolvedAt == null and $at > (.lastResolvedAt // 0)' "$record/metadata.json" >/dev/null ||
     fail 'the assignment was resolved after this report'
   if thread_activity | jq -e '.activity == "idle"' >/dev/null &&
@@ -625,6 +657,22 @@ send_automatic_answer() {
     return
   fi
   fail 'the report is no longer the latest finished turn'
+}
+
+send_question_submission() {
+  local id=$1 body last
+  [[ -n ${OPENCODE_SESSION_ID:-} && -n ${OCBOX_SESSION:-} ]] || fail 'expected an owned thread'
+  endpoint=$(worker_endpoint)
+  last=$(jq -ce 'select(.resolvedAt == null) | .lastResolvedAt // 0' "$record/metadata.json") ||
+    fail 'the assignment is resolved'
+  body=$(jq -ce --arg id "$id" --arg owner "$owner" --arg session "$session" --arg container "$container" --argjson last "$last" '
+    select(.thread.owner == $owner and .thread.session == $session and .thread.container == $container)
+    | .deliveries[$id] | select(.at > $last and .body.id == $id) | .body
+  ' "$record/questions.json") || fail 'no current submission for that question'
+  if [[ -f $record/route.json ]]; then activate_proxy; fi
+  same_thread
+  api "session/$session/prompt" --json @- <<<"$body" |
+    jq -ec --arg id "$id" --arg session "$session" '.data | select(.id == $id and .sessionID == $session) | {id,sessionID}'
 }
 
 # shellcheck source=coordinator/review.sh
@@ -674,6 +722,7 @@ case ${1:-} in
   send)
     [[ $# == 3 || ($# == 7 && $4 == answer && $5 =~ ^msg_[a-f0-9]{64}$ &&
       $6 =~ ^msg_[a-zA-Z0-9]+$ && $7 =~ ^[1-9][0-9]{12}$) ]] || fail 'expected send WORKER TASK' ;;
+  question-send) [[ $# == 3 && $3 =~ ^msg_[a-f0-9]{64}$ ]] || fail 'expected question-send WORKER SUBMISSION' ;;
   rename) [[ $# == 3 ]] || fail 'expected rename WORKER TITLE' ;;
   result) [[ $# == 2 || ($# == 3 && $3 == --thread) ]] || fail 'expected result WORKER [--thread]' ;;
   resolve|reopen|destroy|requests|sync-work) [[ $# == 2 ]] || fail "expected $1 WORKER" ;;
@@ -706,11 +755,12 @@ case $action in
     review_thread "$record" "$container" "$2" "$3" ;;
   messages) messages "$@" ;;
   destroy) select_owned_worker "$1"; remove_worker ;;
-  send|resolve|reopen)
+  send|question-send|resolve|reopen)
     select_owned_worker "$1"
     lock_thread
     same_thread
     if [[ $action == send ]]; then send_follow_up "$2" "${@:4}"; exit 0; fi
+    if [[ $action == question-send ]]; then send_question_submission "$2"; exit 0; fi
     if [[ $action == resolve ]]; then resolve_thread; else reopen_thread; fi
     jq -c '{worker,session,resolvedAt}' "$record/metadata.json" ;;
   result|requests|reply|rename|sync-work)

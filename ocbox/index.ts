@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url"
 import { Plugin, Skill } from "@opencode/plugin"
 import { registerDelivery } from "./background/delivery.ts"
 import { registerCoordinator } from "./coordinator/agent.ts"
+import { coordinatorChat } from "./questions/host.ts"
 import { launcherPath, registerThreads } from "./threads.ts"
 
 export default Plugin.define({
@@ -14,6 +15,9 @@ export default Plugin.define({
     const { isCoordinator, answerID } = await registerCoordinator(ctx)
     await registerThreads(ctx, launcherPath, answerID)
     await registerDelivery(ctx, isCoordinator)
+    await ctx.session.hook("prompt", async event => {
+      if (!event.metadata?.source) await coordinatorChat(event.sessionID, event.messageID, event.prompt.text)
+    })
     await ctx.skill.transform(editor => {
       if (editor.get("ocfleet")) return
       editor.add({

@@ -24,6 +24,7 @@ export type Worker = {
   status: string
   activity: keyof typeof activity
   queued: number | null
+  needsAnswer?: number
   resolvedAt: number | null
   title: string
   headline: string
@@ -83,6 +84,7 @@ export function parseWorkers(output: string): Worker[] {
       status: line(item.status) || "unknown",
       activity: parseActivity(item.activity),
       queued: Number.isSafeInteger(item.queued) && item.queued >= 0 ? item.queued : null,
+      needsAnswer: Number.isSafeInteger(item.needsAnswer) && item.needsAnswer > 0 ? item.needsAnswer : undefined,
       resolvedAt: Number.isSafeInteger(item.resolvedAt) && item.resolvedAt >= 0 ? item.resolvedAt : null,
       title: line(item.title),
       headline: line(item.headline),
