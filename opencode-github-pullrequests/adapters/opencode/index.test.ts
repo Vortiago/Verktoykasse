@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { setImmediate } from "node:timers/promises"
 import { after, test, type TestContext } from "node:test"
 import type { Context } from "@opencode/plugin/promise/plugin"
-import type { readPullRequest } from "../../scripts/github.ts"
+import type { ReadPullRequest } from "../../scripts/github.ts"
 import { followPullRequests } from "./index.ts"
 import type { WireList } from "./rpc.ts"
 
@@ -29,7 +29,7 @@ type SessionTime = { created: number; updated: number; busy?: number; idle?: num
 
 async function start(
   t: TestContext,
-  read: typeof readPullRequest,
+  read: ReadPullRequest,
   options: Context["options"] = {},
   contexts = new Map<string, object[]>(),
   time: SessionTime = { created: 1, updated: 1 },
@@ -110,7 +110,7 @@ async function start(
 }
 
 test("a child's creation shows on the parent and delivers one synthetic notice that can steer or resume it", async t => {
-  const read = t.mock.fn<typeof readPullRequest>(async found => {
+  const read = t.mock.fn<ReadPullRequest>(async found => {
     assert.equal(found, url)
     return {
       pullRequest: { url, title: "A draft", state: "draft" },
@@ -153,7 +153,7 @@ test("a child's creation shows on the parent and delivers one synthetic notice t
 })
 
 const opened = { url, title: "An example", state: "open" } as const
-const readOpened: typeof readPullRequest = async () => ({ pullRequest: opened, events: [], incomplete: false })
+const readOpened: ReadPullRequest = async () => ({ pullRequest: opened, events: [], incomplete: false })
 const command = "gh pr create --repo octo/repo --base main --head docs/example --title Example --body Text"
 const shellOutput = { output: `${url}\n`, size: url.length + 1, cursor: url.length + 1, truncated: false }
 const shellResult = {

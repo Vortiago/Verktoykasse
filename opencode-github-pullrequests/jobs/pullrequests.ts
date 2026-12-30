@@ -1,4 +1,5 @@
 import type { Job } from "../sidecar-core/sidecar.js"
+import { shorten } from "../sidecar-core/transcript.js"
 
 const WEB_PREFIX = "https://github.com/"
 const PR_PATH = /^([\w-]+)\/([\w.-]+)\/pull\/([1-9]\d{0,14})$/
@@ -19,6 +20,18 @@ export function pullRequestURLs(output: string) {
     if (ref) urls.add(ref.url)
   }
   return [...urls]
+}
+
+/** What the job reads about a tool result, or undefined if it holds no pull request link. */
+export function creationRecord(tool: string, input: object, output: string) {
+  const urls = pullRequestURLs(output)
+  if (!urls.length) return
+  return JSON.stringify({
+    tool,
+    input: shorten(JSON.stringify(input), 2_000),
+    output: shorten(output, 4_000),
+    urls: urls.slice(0, 50),
+  })
 }
 
 export const pullRequestJob: Job<string[]> = {

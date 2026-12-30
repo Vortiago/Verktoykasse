@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createMonitor, type TrackedPullRequests } from "./monitor.ts"
+import { createMonitor, withPullRequests, type TrackedPullRequests } from "./monitor.ts"
 import type { GitHubEvent, PullRequestState } from "./github.ts"
 
 const url = "https://github.com/octo/repo/pull/12"
@@ -11,11 +11,14 @@ function fixture() {
   const saved = new Map<string, TrackedPullRequests>()
   const notices: { sessionID: string; text: string }[] = []
   const problems: (string | undefined)[] = []
+  const reads: string[] = []
   let observation: { state: PullRequestState; events: GitHubEvent[] } | undefined
   let refuseNotice = false
   const host = {
     load: (sessionID: string) => structuredClone(saved.get(sessionID) ?? {}),
-    save: (sessionID: string, requests: TrackedPullRequests) => { saved.set(sessionID, requests) },
+    async change(sessionID: string, change: (requests: TrackedPullRequests) => TrackedPullRequests) {
+      saved.set(sessionID, change(structuredClone(saved.get(sessionID) ?? {})))
+    },
     update: (_sessionID: string, _changed: boolean, problem?: string) => { problems.push(problem) },
     async notify(sessionID: string, text: string) {
       if (refuseNotice) throw new Error("Session inbox unavailable")
@@ -23,13 +26,15 @@ function fixture() {
       return true
     },
     async read(url: string) {
+      reads.push(url)
       if (!observation) throw new Error("GitHub offline")
       const { state, events } = observation
       return { pullRequest: { url, state, title: "PR title" }, events, incomplete: false }
     },
   }
   return {
-    host, notices, problems,
+    host, notices, problems, reads,
+    track: (sessionID: string, urls = [url]) => host.change(sessionID, requests => withPullRequests(requests, urls)),
     start: () => createMonitor(host, new AbortController().signal),
     observe: (state: PullRequestState, events: GitHubEvent[] = []) => { observation = { state, events } },
     offline: () => { observation = undefined },
@@ -40,8 +45,7 @@ function fixture() {
 test("polls captured links independently of the model and deduplicates notices across restarts", async () => {
   const f = fixture()
   const monitor = f.start()
-  assert.equal(monitor.track("session", [url]), true)
-  assert.equal(monitor.track("session", [url]), false)
+  await f.track("session")
   f.observe("draft")
   await monitor.poll("session")
   assert.equal(f.host.load("session")[url].pullRequest?.state, "draft")
@@ -65,7 +69,7 @@ test("polls captured links independently of the model and deduplicates notices a
 test("retries a saved notice even if the check clears or GitHub is unavailable", async () => {
   const f = fixture()
   const monitor = f.start()
-  monitor.track("session", [url])
+  await f.track("session")
   f.refuseNotice(true)
   f.observe("open", [failed])
   await monitor.poll("session")
@@ -84,11 +88,45 @@ test("dropping a session stops its in-flight poll before it can notify", async (
   const f = fixture()
   const result = Promise.withResolvers<Awaited<ReturnType<typeof f.host.read>>>()
   const monitor = createMonitor({ ...f.host, read: () => result.promise }, new AbortController().signal)
-  monitor.track("session", [url])
+  await f.track("session")
   const polling = monitor.poll("session")
   monitor.forget("session")
   result.resolve({ pullRequest: { url, state: "open", title: "PR" }, events: [review], incomplete: false })
   await polling
   assert.deepEqual(f.notices, [])
   assert.equal(f.host.load("session")[url].pullRequest, undefined)
+})
+
+test("adds only new pull request links, and keeps the same list when there is none", () => {
+  const known = withPullRequests({}, [url, "https://github.com/octo/repo/issues/3"])
+  assert.deepEqual(known, { [url]: { notified: [], pending: [] } })
+  assert.equal(withPullRequests(known, [url]), known)
+})
+
+test("a pull request tracked during a poll is kept", async () => {
+  const f = fixture()
+  const other = "https://github.com/octo/repo/pull/13"
+  const result = Promise.withResolvers<Awaited<ReturnType<typeof f.host.read>>>()
+  const monitor = createMonitor({ ...f.host, read: () => result.promise }, new AbortController().signal)
+  await f.track("session")
+  const polling = monitor.poll("session")
+  await f.track("session", [other])
+  result.resolve({ pullRequest: { url, state: "open", title: "PR" }, events: [review], incomplete: false })
+  await polling
+  assert.deepEqual(Object.keys(f.host.load("session")), [url, other])
+  assert.deepEqual(f.host.load("session")[url].notified, ["inline:1"])
+})
+
+test("a merged pull request is final, so it is read no more", async () => {
+  const f = fixture()
+  const monitor = f.start()
+  await f.track("session")
+  f.refuseNotice(true)
+  f.observe("merged", [review])
+  await monitor.poll("session")
+  f.refuseNotice(false)
+  await monitor.poll("session")
+  assert.equal(f.notices.length, 1)
+  await monitor.poll("session")
+  assert.equal(f.reads.length, 2)
 })

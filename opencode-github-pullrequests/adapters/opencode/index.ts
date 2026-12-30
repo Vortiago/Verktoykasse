@@ -10,8 +10,9 @@ import { isOwnRootSession } from "../../sidecar-core/session.ts"
 import { readSettings } from "../../sidecar-core/settings.js"
 import { createSidecar } from "../../sidecar-core/sidecar.js"
 import { pullRequestJob, pullRequestURLs } from "../../jobs/pullrequests.ts"
-import { createMonitor, type TrackedPullRequests } from "../../scripts/monitor.ts"
-import type { readPullRequest } from "../../scripts/github.ts"
+import { readPullRequest, type ReadPullRequest } from "../../scripts/github.ts"
+import { createMonitor, withPullRequests, type TrackedPullRequests } from "../../scripts/monitor.ts"
+import { gh } from "./gh.ts"
 import { creationEvidence } from "./messages.ts"
 import { recognitionRecovery } from "./recovery.ts"
 import { PullRequests, type WireList } from "./rpc.ts"
@@ -47,7 +48,9 @@ function recognitionGenerator(ctx: Context) {
   }
 }
 
-export async function followPullRequests(ctx: Context, read?: typeof readPullRequest) {
+const readWithGh: ReadPullRequest = (url, signal) => readPullRequest(url, signal, gh)
+
+export async function followPullRequests(ctx: Context, read = readWithGh) {
   const { directory, workspaceID } = ctx.location
   const generate = recognitionGenerator(ctx)
   const { signal, takeOver, release } = claimLocation(ID, ctx.location)
@@ -111,7 +114,7 @@ export async function followPullRequests(ctx: Context, read?: typeof readPullReq
 
   const monitor = createMonitor({
     load,
-    save: (sessionID, data) => tracked.save(sessionID, { seen: [], data }),
+    change: async (sessionID, change) => tracked.save(sessionID, { seen: [], data: change(load(sessionID)) }),
     read,
     async notify(sessionID, text, stop) {
       if (!(await follows(sessionID, stop))) return false
@@ -153,7 +156,10 @@ export async function followPullRequests(ctx: Context, read?: typeof readPullReq
       },
       save(sessionID, state) {
         const rootID = roots.get(sessionID)
-        if (rootID && monitor.track(rootID, state.data)) {
+        const before = rootID ? load(rootID) : {}
+        const requests = withPullRequests(before, state.data)
+        if (rootID && requests !== before) {
+          tracked.save(rootID, { seen: [], data: requests })
           updated(rootID)
           void monitor.poll(rootID).catch(report)
         }

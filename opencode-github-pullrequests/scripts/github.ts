@@ -1,8 +1,5 @@
-import { execFile } from "node:child_process"
-import { promisify } from "node:util"
 import { pullRequestRef } from "../jobs/pullrequests.ts"
 
-const run = promisify(execFile)
 const FAILED_CHECKS = new Set(["failure", "timed_out", "startup_failure", "action_required"])
 const FAILED_STATUSES = new Set(["failure", "error"])
 
@@ -19,15 +16,9 @@ export interface GitHubEvent {
   kind: "review" | "ci"
 }
 
+/** Runs `gh` with these arguments and returns its output. */
 export type GitHubCommand = (args: string[], signal?: AbortSignal) => Promise<string>
-
-const gh: GitHubCommand = async (args, signal) => {
-  const { stdout } = await run("gh", args, {
-    signal, timeout: 25_000, maxBuffer: 16 * 1024 * 1024,
-    env: { ...process.env, GH_PROMPT_DISABLED: "1" },
-  })
-  return stdout
-}
+export type ReadPullRequest = (url: string, signal?: AbortSignal) => ReturnType<typeof readPullRequest>
 
 interface Details {
   title: string
@@ -43,7 +34,7 @@ interface Check extends Comment { conclusion: string | null; completed_at: strin
 interface Status extends Comment { state: string }
 
 /** Only GitHub supplies state and events. The model supplies candidate PR URLs. */
-export async function readPullRequest(url: string, signal?: AbortSignal, command = gh) {
+export async function readPullRequest(url: string, signal: AbortSignal | undefined, command: GitHubCommand) {
   const ref = pullRequestRef(url)
   if (!ref) throw new Error("Invalid GitHub pull request URL")
   const repo = `repos/${ref.repository}`
