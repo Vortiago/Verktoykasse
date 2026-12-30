@@ -9,11 +9,11 @@ export function sessionPath(directory: string, sessionID: string, extension: str
 }
 
 /** Another program can read the file at any time, and a rename never shows it half a file. */
-export function replaceFile(path: string, text: string) {
+export function replaceFile(path: string, text: string, mode?: number) {
   // The random part keeps two writers apart.
   const temporary = `${path}.${Math.random().toString(36).slice(2)}.tmp`
   try {
-    writeFileSync(temporary, text)
+    writeFileSync(temporary, text, { mode })
     renameSync(temporary, path)
   } catch (error) {
     rmSync(temporary, { force: true })

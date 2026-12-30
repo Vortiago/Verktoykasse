@@ -19,7 +19,7 @@ export interface Context {
   classifyAllShell: boolean
 }
 
-export type Route = "run" | "ask" | "review"
+export type Route = "read-only" | "project-edit" | "allow-rule" | "ask" | "review"
 
 const READ_ONLY_ACTIONS = new Set([
   "read",
@@ -54,12 +54,15 @@ export function routeOf(request: Request, context: Context): Route {
   if (context.targets === null || resources.length === 0) return "review"
   if (reachesGuardedFile(request, context.targets)) return "review"
   if (action === "edit" && context.targets.length) {
-    if (context.targets.every((path) => !isOutsideProject(path))) return "run"
-    return resources.every((path) => isOutsideProject(path) && isAllowedByRule(request, path, context)) ? "run" : "review"
+    if (context.targets.every((path) => !isOutsideProject(path))) return "project-edit"
+    return resources.every((path) => isOutsideProject(path) && isAllowedByRule(request, path, context)) ? "allow-rule" : "review"
   }
-  return resources.every((resource) => isAllowedByRule(request, resource, context) || isReadOnly(action, resource))
-    ? "run"
-    : "review"
+  let route: Route = action === "edit" ? "project-edit" : "read-only"
+  for (const resource of resources) {
+    if (isAllowedByRule(request, resource, context)) route = "allow-rule"
+    else if (!isReadOnly(action, resource)) return "review"
+  }
+  return route
 }
 
 /** False only when a blanket rule, or no rule at all, explains why OpenCode would ask. */

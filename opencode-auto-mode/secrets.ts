@@ -1,4 +1,6 @@
-// Recognises a path whose name marks its content as a secret.
+// Recognises private text and paths whose names mark their contents as secret.
+
+export const PRIVATE_TEXT = /\0|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|secret|token|api[_-]?key)["']?\s*[:=]\s*\S|bearer\s+\S|:\/\/[^/\s]+:[^/\s]+@/i
 
 const SECRET_FILE =
   /^(\.env(\.(?!example$|sample$|template$).+)?|\.(netrc|npmrc|pypirc|yarnrc(\.ya?ml)?|pgpass|git-credentials)|credentials(\.\w+)?|auth\.json|id_(rsa|dsa|ecdsa|ed25519)|.+\.(pem|key|p12|pfx|kdbx))$/i

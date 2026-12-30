@@ -5,8 +5,10 @@ export interface Options {
   quickModel: string | null
   /** Both passes accept `provider/model` or `provider/model#effort`. */
   fullModel: string
-  /** `log` records verdicts and changes nothing. `enforce` applies them. */
+  /** `log` previews the reviewer's decision. `enforce` applies it. */
   mode: "log" | "enforce"
+  /** Writes decision history to disk. The activity dialog works in either case. */
+  logging: boolean
   /** False when nobody can answer a prompt. A call that would ask is then denied. */
   attended: boolean
   /** Reviews a shell command even when a rule allows it. Read-only commands still run. */
@@ -52,6 +54,7 @@ export function resolveOptions(input: Readonly<Record<string, unknown>>): Option
     model = DEFAULT_FULL_MODEL,
     fullModel: selected = model,
     mode = "log",
+    logging = mode === "log",
     attended = true,
     classifyAllShell = false,
     timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -60,6 +63,9 @@ export function resolveOptions(input: Readonly<Record<string, unknown>>): Option
   const quickModel = quickModelFor(input, fullModel)
   if (mode !== "log" && mode !== "enforce") {
     throw new Error(`expected mode "log" or "enforce", got ${JSON.stringify(mode)}`)
+  }
+  if (typeof logging !== "boolean") {
+    throw new Error(`expected logging as true or false, got ${JSON.stringify(logging)}`)
   }
   if (typeof attended !== "boolean") {
     throw new Error(`expected attended as true or false, got ${JSON.stringify(attended)}`)
@@ -70,7 +76,7 @@ export function resolveOptions(input: Readonly<Record<string, unknown>>): Option
   if (typeof timeoutMs !== "number" || !(timeoutMs > 0)) {
     throw new Error(`expected timeoutMs above 0, got ${JSON.stringify(timeoutMs)}`)
   }
-  return { quickModel, fullModel, mode, attended, classifyAllShell, timeoutMs }
+  return { quickModel, fullModel, mode, logging, attended, classifyAllShell, timeoutMs }
 }
 
 export function parseModel(name: string): ModelRef {

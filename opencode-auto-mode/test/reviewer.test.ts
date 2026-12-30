@@ -241,10 +241,18 @@ test("the shared policy covers uncertain installation hooks without requiring ev
 test("the defaults are Quick and Full on Sol, with no third model", () => {
   assert.deepEqual(resolveOptions({}), {
     mode: "log", quickModel: "openai/gpt-6.2-sol#low", fullModel: "openai/gpt-6.2-sol#medium",
-    attended: true, classifyAllShell: false, timeoutMs: 60_000,
+    logging: true, attended: true, classifyAllShell: false, timeoutMs: 60_000,
   })
   assert.equal(resolveOptions({ quickModel: null }).quickModel, null)
   assert.equal(resolveOptions({ fullModel: "local/private" }).quickModel, "local/private")
+})
+
+test("only log mode writes decision history by default", () => {
+  assert.equal(resolveOptions({ mode: "enforce" }).logging, false)
+  assert.equal(resolveOptions({ mode: "log" }).logging, true)
+  assert.equal(resolveOptions({ mode: "enforce", logging: true }).logging, true)
+  assert.equal(resolveOptions({ logging: false }).logging, false)
+  assert.throws(() => resolveOptions({ logging: "false" }), /expected logging as true or false/)
 })
 
 test("existing model settings stay on the selected provider and cannot add a refusal retry", () => {

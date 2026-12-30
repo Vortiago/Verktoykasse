@@ -3,11 +3,19 @@
 A small model follows a coding session and keeps its task list. It can remind
 the main model about unfinished work. The main model needs no task tools.
 
-It runs in [OpenCode](https://opencode.ai) 2.6.7 or later. The core knows
-nothing about OpenCode, so another tool needs only an adapter, and another
-sidecar needs only a job.
+It runs in Claude Code and in [OpenCode](https://opencode.ai) 2.6.7 or later.
+The job knows nothing about either tool. Each tool has its own adapter.
 
 ## Install
+
+### Claude Code
+
+```sh
+claude plugin marketplace add Vortiago/Verktoykasse
+claude plugin install tasklist-sidecar@verktoykasse
+```
+
+### OpenCode
 
 ```sh
 opencode plugin add 'github:Vortiago/Verktoykasse#main::path:tasklist-sidecar'
@@ -16,6 +24,13 @@ opencode plugin add 'github:Vortiago/Verktoykasse#main::path:tasklist-sidecar'
 Install it on the machine that runs the OpenCode server.
 
 ## Settings
+
+### Claude Code
+
+Open `/config` and set **Model** to `haiku`, `sonnet` or `opus`. The default is
+`haiku`. The sidecar runs on your Claude Code login at low effort.
+
+### OpenCode
 
 Set the model and its effort in `opencode.jsonc`:
 
@@ -90,6 +105,16 @@ Click the heading to show or hide older tasks.
 You can also press `Ctrl+P` and choose **Toggle older completed tasks**.
 Neither action calls a model.
 
+### Claude Code pane
+
+The two sidecars share one pane, beside the conversation in the fullscreen
+layout. It opens with the session in a terminal of 144 columns or more.
+Each plugin also works alone.
+
+- The pane groups tasks as the OpenCode sidebar does.
+- Click **▸ older completed tasks** to show or hide older tasks.
+- `/tasklist` opens the pane at any width.
+
 ### Slow or failed updates
 
 Each update has nine minutes, including retries. A slow request can keep its
@@ -138,7 +163,19 @@ The first model call after a finished compaction gets all open tasks and the
 100 most recent completions once, as its last message.
 The saved list and sidebar keep all completions.
 
+## In Claude Code
+
+The parts above hold in Claude Code too, with these differences:
+
+- The list is saved with the session. It survives a resume, and `/clear` starts a new list.
+- There is no reminder in plan mode, or while background work or a scheduled wake-up is pending.
+- A run without a person, such as `claude -p`, has no sidecar.
+- There are no log or state files.
+
 ## Files
+
+OpenCode only.
+
 
 Each session has these files in `~/.opencode/tasklist-sidecar/`:
 
@@ -160,6 +197,7 @@ Each session has these files in `~/.opencode/tasklist-sidecar/`:
 - `jobs/tasklist/` holds the prompt, the checks on each change, and the reminder
   text. Every function is pure.
 - `adapters/opencode/` connects both to OpenCode, and draws the sidebar.
+- `adapters/claude-code/` connects both to Claude Code, and draws the card in the pane.
 
 To build another sidecar, follow the steps in
 [`sidecar-core`](../sidecar-core/README.md).

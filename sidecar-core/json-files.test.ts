@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
+import { createFileStore } from "./file-store.js"
 import { appendJsonLine, replaceFile, sessionPath } from "./json-files.ts"
 
 function tempFolder(t: TestContext) {
@@ -39,4 +40,10 @@ test("a log that cannot be written reports it and does not throw", t => {
   writeFileSync(notAFolder, "")
   appendJsonLine(join(notAFolder, "log.jsonl"), {})
   assert.equal(reported.mock.callCount(), 1)
+})
+
+test("only the owner can read the saved state, because it describes the conversation", { skip: process.platform === "win32" }, t => {
+  const folder = tempFolder(t)
+  createFileStore(folder).save("ses_1", { seen: [], data: "Fix the login" })
+  assert.equal(statSync(join(folder, "ses_1.json")).mode & 0o777, 0o600)
 })

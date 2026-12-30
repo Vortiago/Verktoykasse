@@ -7,10 +7,10 @@ import type { Context } from "@opencode/plugin/promise/plugin"
 import { createFileStore } from "../../sidecar-core/file-store.js"
 import { textGenerator } from "../../sidecar-core/generate.ts"
 import { claimLocation } from "../../sidecar-core/ownership.ts"
-import { describeSettings, readSettings } from "../../sidecar-core/settings.js"
-import { createSidecar, type Host } from "../../sidecar-core/sidecar.js"
+import { describeStatus, readSettings } from "../../sidecar-core/settings.js"
+import { createSidecar, timeoutAfter, type Host } from "../../sidecar-core/sidecar.js"
 import { tasklistJob } from "../../jobs/tasklist/index.js"
-import { formatTaskContext } from "../../jobs/tasklist/prompt.js"
+import { formatCompactionContext } from "../../jobs/tasklist/prompt.js"
 import { toMessages } from "./messages.ts"
 import { TasklistSidecar } from "./rpc.ts"
 import { createSessionTree } from "./session-tree.ts"
@@ -55,9 +55,7 @@ export default Plugin.define({
     const rpc = await ctx.rpc.register(TasklistSidecar, {
       list: async (input) => {
         const { sessionID } = input as { sessionID: string }
-        const problem = problems.get(sessionID)
-        // The contract has no undefined: a key without text fails the whole call.
-        return { tasks: tasksOf(sessionID), ...describeSettings(settings), ...(problem === undefined ? {} : { problem }) }
+        return { tasks: tasksOf(sessionID), ...describeStatus(settings, problems.get(sessionID)) }
       },
     })
 
@@ -81,7 +79,7 @@ export default Plugin.define({
 
     const sidecar = createSidecar({
       job: tasklistJob, host, signal,
-      timeout: { ms: LOOK_TIMEOUT_MINUTES * 60_000, problem: `Update timed out after ${LOOK_TIMEOUT_MINUTES} minutes.` },
+      timeout: timeoutAfter(LOOK_TIMEOUT_MINUTES, "Update"),
     })
     await ctx.session.hook("compaction", ({ sessionID }) =>
       sidecar.beforeCompaction(sessionID).catch(() => {
@@ -122,14 +120,12 @@ function stopLegacyCopy({ directory, workspaceID }: Context["location"]) {
 async function injectAfterCompaction(
   ctx: Context,
   compacted: Set<string>,
-  tasksOf: (sessionID: string) => Parameters<typeof formatTaskContext>[0],
+  tasksOf: (sessionID: string) => Parameters<typeof formatCompactionContext>[0],
 ) {
   await ctx.session.hook("context", (event) => {
     if (!compacted.delete(event.sessionID)) return
-    const tasks = tasksOf(event.sessionID)
-    if (tasks.length === 0) return
-    const text = `Current task list, a summary added automatically after a compaction, with no new instructions:\n${formatTaskContext(tasks)}`
-    event.messages.push({ role: "user", content: [{ type: "text", text }] })
+    const text = formatCompactionContext(tasksOf(event.sessionID))
+    if (text) event.messages.push({ role: "user", content: [{ type: "text", text }] })
   })
 }
 

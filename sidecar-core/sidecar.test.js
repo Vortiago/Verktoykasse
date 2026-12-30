@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import * as core from "./sidecar.js";
 
@@ -172,12 +173,12 @@ test("a notice cannot mask a user delivery queued during an update", async () =>
   const sidecar = createSidecar({ job: echoJob(), host });
   const request = message("2", "user", "Check the build");
   const notice = message("3", "notice", "Build passed");
-  host.generate = async (prompt, signal) => {
+  host.generate = async (prompt, signal, sessionID) => {
     host.generate = generate;
     records.messages.push(request, notice);
     void sidecar.promptDelivered(SESSION, request.id);
     void sidecar.promptDelivered(SESSION, notice.id);
-    return generate(prompt, signal);
+    return generate(prompt, signal, sessionID);
   };
   const first = message("1", "user", "Prepare the release");
   records.messages = [first];
@@ -671,6 +672,24 @@ test("a failed look is tried again, and one that recovers is no problem", async 
   assert.deepEqual(records.logs.map((entry) => Object.keys(entry)[0]), ["retry", "retry", "report", "reminder"]);
 });
 
+test("a host without Node's timers waits with its own", async () => {
+  /** @type {number[]} */
+  const waits = [];
+  const { host, records } = flakyHost(2);
+  host.sleep = async (ms) => void waits.push(ms);
+  const sidecar = createSidecar({ job: echoJob(), host, retryDelaysMs: [2_000, 10_000] });
+  records.messages = [message("1", "user", "one")];
+  await sidecar.promptDelivered(SESSION);
+  assert.deepEqual(waits, [2_000, 10_000]);
+  assert.equal(records.states.size, 1);
+});
+
+test("the loop imports nothing from Node, so it also runs where Node is absent", () => {
+  for (const file of ["sidecar.js", "transcript.js", "json-reply.js"]) {
+    assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), "utf8"), /from "node:/, file);
+  }
+});
+
 test("a look that keeps failing becomes one problem", async () => {
   const { host, records } = flakyHost(9);
   const sidecar = createSidecar({ job: echoJob(), host, retryDelaysMs: [0, 0] });
@@ -702,10 +721,15 @@ test("reading the conversation and generating a reply share the same deadline", 
 });
 
 test("a transport retry has only the time left from the first attempt", async (t) => {
-  const deadline = new AbortController();
-  const timer = t.mock.method(AbortSignal, "timeout", () => deadline.signal);
   const { host, records } = flakyHost(1);
   const timeout = { ms: 540_000, problem: "Update timed out after 9 minutes." };
+  const deadline = Promise.withResolvers();
+  /** @type {number[]} */
+  const waits = [];
+  host.sleep = async (ms) => {
+    waits.push(ms);
+    if (ms === timeout.ms) await deadline.promise;
+  };
   const sidecar = createSidecar({ job: echoJob(), host, timeout, retryDelaysMs: [0, 0] });
   records.messages = [message("1", "user", "one")];
   const retry = Promise.withResolvers();
@@ -718,28 +742,29 @@ test("a transport retry has only the time left from the first attempt", async (t
   const look = sidecar.promptDelivered(SESSION);
   await retry.promise;
   assert.equal(generate.mock.callCount(), 2);
-  deadline.abort();
+  deadline.resolve(undefined);
   await look;
-  assert.equal(timer.mock.callCount(), 1);
+  assert.deepEqual(waits, [timeout.ms, 0]);
   assert.equal(records.logs[1].problem, timeout.problem);
   assert.equal(records.states.size, 0);
 });
 
-test("a turn ending during a timed out delivery still reads the missing request and the result once", async (t) => {
-  const deadline = new AbortController();
-  t.mock.method(AbortSignal, "timeout", () => deadline.signal, { times: 1 });
+test("a turn ending during a timed out delivery still reads the missing request and the result once", async () => {
+  const deadline = Promise.withResolvers();
   const { host, records } = fakeHost();
+  host.sleep = () => (generate === host.generate ? new Promise(() => {}) : deadline.promise);
   const timeout = { ms: 540_000, problem: "Update timed out after 9 minutes." };
   const sidecar = createSidecar({ job: echoJob(), host, timeout });
   const request = message("1", "user", "Check the build");
   const result = message("2", "assistant", "Build passed");
   const generate = host.generate;
-  host.generate = async () => {
+  host.generate = async (_prompt, signal) => {
     host.generate = generate;
     records.messages = [result];
     void sidecar.turnEnded(SESSION);
     void sidecar.promptDelivered(SESSION, "notice");
-    deadline.abort();
+    deadline.resolve(undefined);
+    await once(signal, "abort");
     throw new Error("interrupted");
   };
   records.messages = [request];

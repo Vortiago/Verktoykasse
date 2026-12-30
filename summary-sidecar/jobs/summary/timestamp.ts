@@ -1,7 +1,12 @@
-// The open pitch shows the local update time and the age of any later confirmation.
-import type { SummaryTimes } from "./rpc.ts"
+// A pitch shows the local update time and the age of any later confirmation.
 
-const MINUTE_MS = 60_000
+export interface SummaryTimes {
+  updatedAt?: number
+  checkedAt?: number
+}
+
+/** The age counts in minutes, so a label is drawn again this often. */
+export const MINUTE_MS = 60_000
 const localTime = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" })
 const relative = new Intl.RelativeTimeFormat("en-GB", { style: "short" })
 
@@ -24,18 +29,4 @@ export function summaryTimestamp({ updatedAt, checkedAt }: SummaryTimes, now: nu
   if (checkedAt === undefined || checkedAt === at) return stamp
   const check = checkedAt > now ? localTime.format(checkedAt) : age(checkedAt, now)
   return `${stamp} · Checked ${check}`
-}
-
-export function watchTimestamp(times: SummaryTimes, show: (label: string) => void) {
-  const dates = [times.updatedAt, times.checkedAt].filter(at => at !== undefined)
-  let timer: ReturnType<typeof setTimeout>
-  function tick() {
-    const now = Date.now()
-    show(summaryTimestamp(times, now))
-    if (!dates.length) return
-    const delays = dates.map(at => at > now ? at - now : MINUTE_MS - (now - at) % MINUTE_MS)
-    timer = setTimeout(tick, Math.min(MINUTE_MS, ...delays))
-  }
-  tick()
-  return () => clearTimeout(timer)
 }

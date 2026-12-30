@@ -2,6 +2,9 @@
 
 /** @typedef {import("./sidecar.js").Message} Message */
 
+/** How much of one message a job reads. */
+export const MESSAGE_CHARS = 6_000;
+
 const GAP = " … ";
 
 /**

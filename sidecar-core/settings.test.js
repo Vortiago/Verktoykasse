@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { describeSettings, readSettings } from "./settings.js";
+import { describeStatus, readSettings } from "./settings.js";
 
 test("no options means Haiku at low effort", () => {
   assert.deepEqual(readSettings({}), {
@@ -32,6 +32,7 @@ test("a sidecar can bring its own default model, and a chosen model drops that m
 });
 
 test("the shown settings leave out an effort that is not set", () => {
-  assert.deepEqual(describeSettings(readSettings({})), { model: "anthropic/claude-haiku-5-5", effort: "low" });
-  assert.deepEqual(describeSettings(readSettings({ model: "ollama/qwen/qwen3" })), { model: "ollama/qwen/qwen3" });
+  assert.deepEqual(describeStatus(readSettings({})), { model: "anthropic/claude-haiku-5-5", effort: "low" });
+  assert.deepEqual(describeStatus(readSettings({ model: "ollama/qwen/qwen3" })), { model: "ollama/qwen/qwen3" });
+  assert.equal(describeStatus(readSettings({}), "Timed out.").problem, "Timed out.");
 });

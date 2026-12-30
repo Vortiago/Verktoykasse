@@ -37,8 +37,12 @@ export const STATUS_PROPERTIES = /** @type {const} */ ({
 /** @param {SidecarStatus} status */
 export const modelLabel = ({ model, effort }) => `${model} · ${effort ?? "default effort"}`;
 
-/** The settings as a sidebar shows them. Without an effort the key is absent, because an RPC contract
- * has no undefined. @param {Settings} settings @returns {SidecarStatus} */
-export function describeSettings({ model, effort }) {
-  return { model: `${model.providerID}/${model.id}`, ...(effort === undefined ? {} : { effort }) };
+/** The status as a sidebar shows it. A key without a value is absent, because an RPC contract has no
+ * undefined. @param {Settings} settings @param {string} [problem] @returns {SidecarStatus} */
+export function describeStatus({ model, effort }, problem) {
+  return {
+    model: `${model.providerID}/${model.id}`,
+    ...(effort === undefined ? {} : { effort }),
+    ...(problem === undefined ? {} : { problem }),
+  };
 }

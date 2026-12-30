@@ -6,7 +6,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { globSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const CORE = fileURLToPath(new URL("../", import.meta.url));
@@ -22,17 +22,18 @@ const usesCore = (folder) => sourcesOf(folder).some((path) => /["'](?:\.{1,2}\/)
 
 /** @param {string} source */
 export const coreImports = (source) =>
-  Array.from(source.matchAll(/["'](?:\.{1,2}\/)+sidecar-core\/([\w-]+\.[jt]sx?)["']/g), ([, name]) => name);
+  Array.from(source.matchAll(/["'](?:\.{1,2}\/)+sidecar-core\/((?:[\w-]+\/)*[\w-]+\.[jt]sx?)["']/g), ([, name]) => name);
 
-/** @param {string} source */
-const siblingImports = (source) => Array.from(source.matchAll(/["']\.\/([\w-]+\.[jt]sx?)["']/g), ([, name]) => name);
+/** The core files that a core file imports. @param {string} name @param {string} source */
+const importsOf = (name, source) =>
+  Array.from(source.matchAll(/["'](\.{1,2}\/(?:[\w-]+\/)*[\w-]+\.[jt]sx?)["']/g), ([, path]) => posix.join(posix.dirname(name), path));
 
 /** The core files the plugin needs, in order of name. @param {string} plugin */
 function neededFiles(plugin, core = CORE) {
   const needed = new Set(sourcesOf(join(core, "..", plugin)).flatMap((path) => coreImports(readFileSync(path, "utf8"))));
   // A set visits what is added while it runs, so this also follows the imports of an imported file.
   for (const name of needed) {
-    for (const imported of siblingImports(readFileSync(join(core, name), "utf8"))) needed.add(imported);
+    for (const imported of importsOf(name, readFileSync(join(core, name), "utf8"))) needed.add(imported);
   }
   return [...needed].sort();
 }
@@ -63,7 +64,9 @@ function isCurrent(name, body, copy) {
 /** @param {string} folder */
 function filesIn(folder) {
   try {
-    return readdirSync(folder);
+    return readdirSync(folder, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => relative(folder, join(entry.parentPath, entry.name)).replaceAll(sep, "/"));
   } catch (error) {
     if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") return [];
     throw error;
@@ -87,8 +90,10 @@ export function findDrift(plugin, core = CORE) {
 export function vendor(plugin, revision, core = CORE) {
   const { outdated, unneeded } = findDrift(plugin, core);
   const folder = vendoredFolder(plugin, core);
-  if (outdated.length) mkdirSync(folder, { recursive: true });
-  for (const name of outdated) writeFileSync(join(folder, name), stamped(name, revision, readLf(join(core, name))));
+  for (const name of outdated) {
+    mkdirSync(dirname(join(folder, name)), { recursive: true });
+    writeFileSync(join(folder, name), stamped(name, revision, readLf(join(core, name))));
+  }
   for (const name of unneeded) rmSync(join(folder, name));
 }
 

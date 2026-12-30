@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/settings.js@21c1fbe sha256:8bab1a40b7b6c58695536ce1b60200d73c1b55b7dd76fff7a6c6a44e5b5d727e - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/settings.js@3fb74e0 sha256:003bae5dcfb3f35a15235ed062537029254bf4f5f34152a902b7ff60a520ea64 - @generated vendored copy, do not edit here
 // The model settings a user writes in the config of their tool, and the status a sidebar shows.
 
 /** @typedef {{ model: { providerID: string, id: string }, effort: string | undefined }} Settings */
@@ -38,8 +38,12 @@ export const STATUS_PROPERTIES = /** @type {const} */ ({
 /** @param {SidecarStatus} status */
 export const modelLabel = ({ model, effort }) => `${model} · ${effort ?? "default effort"}`;
 
-/** The settings as a sidebar shows them. Without an effort the key is absent, because an RPC contract
- * has no undefined. @param {Settings} settings @returns {SidecarStatus} */
-export function describeSettings({ model, effort }) {
-  return { model: `${model.providerID}/${model.id}`, ...(effort === undefined ? {} : { effort }) };
+/** The status as a sidebar shows it. A key without a value is absent, because an RPC contract has no
+ * undefined. @param {Settings} settings @param {string} [problem] @returns {SidecarStatus} */
+export function describeStatus({ model, effort }, problem) {
+  return {
+    model: `${model.providerID}/${model.id}`,
+    ...(effort === undefined ? {} : { effort }),
+    ...(problem === undefined ? {} : { problem }),
+  };
 }
