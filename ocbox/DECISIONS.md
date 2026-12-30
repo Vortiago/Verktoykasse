@@ -99,7 +99,7 @@ OpenCode 2.6.7 offers `--auto` in the [CLI](https://opencode.ai/docs/cli/command
 The worker image reports “Unrecognized flag” for `opencode serve --auto`, `--yolo` and `--sandbox`.
 Use [session permissions](https://opencode.ai/docs/build/plugins/server/#permissions) for `allowWork` threads with a restricted network.
 Allow reads, searches, edits, shell commands, container directories, skills and `execute`. OpenCode checks nested tools separately.
-Refuse unsupported tools immediately. Use plain text for questions and the host proxy for approved network operations.
+Refuse unsupported tools immediately. Use `ask_question` for structured choices, plain text for other blockers, and the host proxy for approved network operations.
 Keep the host, other workers and dedicated provider sessions outside the permission change.
 Check the actual worker with `bash test/test-sol.sh --allow-work`. It fails on a single permission request.
 
@@ -180,7 +180,7 @@ Keep ambiguous instructions in the original conversation. Process admitted Coord
 
 A Coordinator answer cites a complete decision for the exact subject or named card. A shared subject needs a card code. Missing or superseded decisions and access requests stay open. A verified checkout branch answers only a question about the current checkout.
 Store the evidence in the host record; do not send it to the worker. A question whose origin is uncertain needs the user.
-A new question after a Coordinator answer also needs the user; previously open independent cards keep their own state.
+A follow-up question to an automatic reply needs the user. If the bounded worker history suggests a prior answer that the host cannot verify, withhold automation for that card and flag the uncertainty. Worker receipts never establish an answer's author, and unrelated questions remain eligible.
 An explicit resolution retires open cards. Reopening does not revive them. Pending worker submissions cannot cross a later resolution.
 
 Keep up to 64 cards per assignment, pruning the oldest closed cards first. The Coordinator composer shows up to four open cards at once.

@@ -6,9 +6,8 @@ import { join } from "node:path"
 import { activation, binding, optional, reportSource, sameBinding, save, state, type Binding } from "./records.ts"
 import { readWorker, type Message, type PageHint } from "./worker.ts"
 import { retrySubmissions } from "../questions/host.ts"
-import { cardsFor, observeQuestions, questionSource, type CardView } from "../questions/state.ts"
+import { automaticAnswerSource, cardsFor, observeQuestions, questionAttention, questionSource, type CardView } from "../questions/state.ts"
 
-const answerSource = "ocfleet.coordinator-answer"
 const outcomes = new Set(["succeeded", "failed", "interrupted"])
 const messageID = /^msg_[A-Za-z0-9]{1,96}$/
 const permissionID = /^per_[A-Za-z0-9]+$/
@@ -60,7 +59,7 @@ async function nextTurn(
     const turn = { id: message.id, at: message.time.created }
     const afterCursor = first < messages.length || turn.at > (cursor?.at ?? since)
     if (afterCursor && !completeWindow && !user) user = await previousUser(messages[messages.length - 1].time.created)
-    const task = user && (!user.metadata?.source || user.metadata.source === answerSource || user.metadata.source === questionSource)
+    const task = user && (!user.metadata?.source || user.metadata.source === automaticAnswerSource || user.metadata.source === questionSource)
     if (afterCursor && task) {
       const outcome = message.outcome!
       if (outcome !== "succeeded" || text) {
@@ -82,8 +81,11 @@ export function reportBody(thread: Binding, notice: Notice) {
   const id = `msg_${createHash("sha256").update(JSON.stringify([thread.worker, thread.session, thread.owner, event])).digest("hex")}`
   const branch = `ocfleet/${thread.worker.slice(6)}`
   const sender = `Thread ${thread.worker} (${thread.session}, assigned branch ${branch})`
+  const attention = notice.kind === "question" ? questionAttention(notice.card) : undefined
+  const questionNote = notice.kind === "question" && notice.card.needsUser
+    ? ` (${attention ? `${attention.toLowerCase()}; ` : ""}needs the user’s answer)` : ""
   const summary = notice.kind === "question"
-    ? `asked question ${event}${notice.card.needsUser ? " (needs the user’s answer)" : ""}: ${JSON.stringify(notice.card.text)}. Options: ${JSON.stringify(notice.card.options)}.`
+    ? `asked question ${event}${questionNote}: ${JSON.stringify(notice.card.text)}. Options: ${JSON.stringify(notice.card.options)}.`
     : notice.kind === "overflow" ? `reached its ${notice.category} report limit. Earlier observations were kept; some later events may be missing.` :
     notice.kind === "gap" ? "has a gap in its report history. Check the thread before assuming what was answered." :
     notice.kind === "permission" ? `reported waiting for permission (${notice.request}).` :
@@ -150,7 +152,10 @@ export async function reconcile(
       const open = cards.filter(card => card.state === "open" && card.openedAt > since)
       for (let i = queue.length - 1; i >= (cursor.inFlight ?? 0); i--) {
         const item = queue[i]
-        if (item.kind === "question" && !open.some(card => card.id === item.card.id)) queue.splice(i, 1)
+        if (item.kind !== "question") continue
+        const current = open.find(card => card.id === item.card.id)
+        if (current) item.card = current
+        else queue.splice(i, 1)
       }
       firstNew = queue.length
       const seen = cursor.questions = (cursor.questions ?? []).filter(id => cards.some(card => card.id === id))

@@ -6,7 +6,7 @@ import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup, ty
 import { isResolved, progress, resolutionAction, taskLabels, threadTitle, watchWorkers, type Worker } from "./sidebar.ts"
 import { setResolution, type Target } from "./threads.ts"
 import { coordinatorCards, draftID, refreshCoordinatorCards, threadChat, threadView, trackThreadView, userChoice } from "./questions/host.ts"
-import { questionCode, visibleQuestionLimit, type CardView } from "./questions/state.ts"
+import { questionAttention, questionCode, visibleQuestionLimit, type CardView } from "./questions/state.ts"
 
 const panelName = "ocbox.workers"
 
@@ -67,7 +67,7 @@ function QuestionCard(props: { card: CardView, choose: (option: string) => Promi
       <text>{questionCode(props.card)} {props.card.text}</text>
       <Show when={props.card.state === "open"}>
         <box flexDirection="row" flexWrap="wrap" gap={1}>
-          <text fg={context.theme.text.feedback.warning.base}>Needs your answer</text>
+          <text fg={context.theme.text.feedback.warning.base}>{questionAttention(props.card) ?? "Needs your answer"}</text>
           <For each={props.card.options}>{option => (
             <text selectable={false} fg={context.theme.text.base} onMouseUp={click(() => void choose(option))}>[{option}]</text>
           )}</For>
@@ -120,34 +120,37 @@ function CoordinatorCards(props: { owner: string }) {
   const visible = () => pending().length ? pending().slice(0, visibleQuestionLimit) : cards().filter(item => item.card.state !== "open").slice(-1)
   return (
     <Show when={visible().length}>
-    <box height={visible().length + Number(pending().length > visibleQuestionLimit)} flexShrink={0} overflow="hidden">
-      <For each={visible()}>{item => (
-        <box height={1} flexShrink={0} flexDirection="row" gap={1} overflow="hidden">
-          <text flexGrow={1} flexShrink={1} minWidth={0} wrapMode="none" truncate
-            fg={context.theme.text.muted}>{questionCode(item.card)} {item.title} · {item.card.text}</text>
-          <Show when={item.card.state === "open"} fallback={<text wrapMode="none" truncate>
-            {item.card.answer ? `${item.card.answer.option} · ${item.card.answer.author === "coordinator" ? "Coordinator" : "User"}` : "Retired"}
-          </text>}>
-            <text width={9} flexShrink={0} wrapMode="none" selectable={false} onMouseUp={click(() => void (async () => {
-              const route = context.ui.router.current()
-              if (route.type !== "session" || route.sessionID !== props.owner) return
-              const option = await context.ui.dialog.select({ title: item.card.text,
-                options: item.card.options.map(value => ({ title: value, value })) })
-              if (option && route.sessionID === props.owner) {
-                try { await answer(item.target, item.card.id, option) }
-                catch (error) { context.ui.toast.show({ variant: "error", message: error instanceof Error ? error.message : "Could not answer" }) }
-              }
-            })())}>[Options]</text>
-          </Show>
-          <text width={10} flexShrink={0} fg={context.theme.text.muted} wrapMode="none">· /threads</text>
-        </box>
-      )}</For>
-      <Show when={pending().length > visibleQuestionLimit}>
-        <text height={1} fg={context.theme.text.muted} wrapMode="none" truncate>
-          {pending().length - visibleQuestionLimit} more open in /threads
-        </text>
-      </Show>
-    </box>
+      <box height={visible().length + Number(pending().length > visibleQuestionLimit)} flexShrink={0} overflow="hidden">
+        <For each={visible()}>{item => {
+          const attention = item.card.state === "open" ? questionAttention(item.card) : undefined
+          return (
+            <box height={1} flexShrink={0} flexDirection="row" gap={1} overflow="hidden">
+              <text flexGrow={1} flexShrink={1} minWidth={0} wrapMode="none" truncate
+                fg={context.theme.text.muted}>{questionCode(item.card)} {attention ? `${attention} · ` : ""}{item.title} · {item.card.text}</text>
+              <Show when={item.card.state === "open"} fallback={<text wrapMode="none" truncate>
+                {item.card.answer ? `${item.card.answer.option} · ${item.card.answer.author === "coordinator" ? "Coordinator" : "User"}` : "Retired"}
+              </text>}>
+                <text width={9} flexShrink={0} wrapMode="none" selectable={false} onMouseUp={click(() => void (async () => {
+                  const route = context.ui.router.current()
+                  if (route.type !== "session" || route.sessionID !== props.owner) return
+                  const option = await context.ui.dialog.select({ title: attention ? `${attention} · ${item.card.text}` : item.card.text,
+                    options: item.card.options.map(value => ({ title: value, value })) })
+                  if (option && route.sessionID === props.owner) {
+                    try { await answer(item.target, item.card.id, option) }
+                    catch (error) { context.ui.toast.show({ variant: "error", message: error instanceof Error ? error.message : "Could not answer" }) }
+                  }
+                })())}>[Options]</text>
+              </Show>
+              <text width={10} flexShrink={0} fg={context.theme.text.muted} wrapMode="none">· /threads</text>
+            </box>
+          )
+        }}</For>
+        <Show when={pending().length > visibleQuestionLimit}>
+          <text height={1} fg={context.theme.text.muted} wrapMode="none" truncate>
+            {pending().length - visibleQuestionLimit} more open in /threads
+          </text>
+        </Show>
+      </box>
     </Show>
   )
 }

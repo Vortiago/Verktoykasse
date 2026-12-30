@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto"
 import { readWorker } from "../background/worker.ts"
 import type { Binding } from "../background/records.ts"
 import { invoke, launcherPath, type Target } from "../threads.ts"
-import { cardsFor, forgetSubmission, isBulkAnswer, observeQuestions, optionsInText, ownedThread, ownedThreads, ownedWorkerIDs, pendingSubmissions, submit, titledCardsFor, visibleQuestionLimit } from "./state.ts"
+import { automaticAnswerSource, cardsFor, forgetSubmission, isBulkAnswer, observeQuestions, optionsInText, ownedThread, ownedThreads, ownedWorkerIDs, pendingSubmissions, questionSource, submit, titledCardsFor, visibleQuestionLimit } from "./state.ts"
 
 export const chatCandidateKey = "ocfleet.question-candidate"
 const openThreadViews = new Set<string>()
@@ -62,7 +62,7 @@ export async function threadView(owner: string, target: Target, signal: AbortSig
         id: message.id, role: message.type === "assistant" ? "Thread" :
           authors.get(message.id) === "coordinator" ? "Coordinator" :
           authors.get(message.id) === "user" ? "User" :
-          message.metadata?.source === "ocfleet.question-answer" || message.metadata?.source === "ocfleet.coordinator-answer"
+          message.metadata?.source === questionSource || message.metadata?.source === automaticAnswerSource
             ? "Forwarded input" : "Input",
         text: (message.text ?? message.content?.filter(part => part.type === "text").map(part => part.text).join("\n") ?? "")
           .slice(0, 1600).replace(/[\p{Cc}\p{Cf}]/gu, char => "\n\t".includes(char) ? char : ""),

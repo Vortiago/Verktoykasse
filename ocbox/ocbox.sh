@@ -688,13 +688,6 @@ source "$here/activity.sh"
 case ${1:-} in
   ''|-h|--help) usage; exit 0 ;;
   build|spawn) ;;
-  binding)
-    [[ $# == 2 ]] || fail 'expected binding WORKER'
-    select_worker "$2"
-    match_thread "${OPENCODE_SESSION_ID:-}" "${OCBOX_SESSION:-}"
-    jq -cn --arg worker "$2" --arg session "$session" --arg owner "$owner" --arg container "$container" \
-      '{$worker,$session,$owner,$container}'
-    exit 0 ;;
   list)
     if [[ $# == 2 && $2 == --threads ]]; then
       monitor --threads

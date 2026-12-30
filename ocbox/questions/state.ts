@@ -10,6 +10,7 @@ import type { Message } from "../background/worker.ts"
 import { checkQuestion } from "./worker/shape.ts"
 
 export const questionSource = "ocfleet.question-answer"
+export const automaticAnswerSource = "ocfleet.coordinator-answer"
 export const visibleQuestionLimit = 4
 export type Card = {
   id: string
@@ -18,6 +19,7 @@ export type Card = {
   openedAt: number
   discoveredAt?: number
   needsUser: boolean
+  attention?: "prior-answer" | "automatic-follow-up"
   answer?: { option: string, author: "user" | "coordinator", at: number, promptID: string, origin?: string }
 }
 type Prompt = { id: string, text: string, metadata: { source?: string, author: string } }
@@ -122,11 +124,45 @@ export async function titledCardsFor(thread: Binding) {
   return { title: ledger.title ?? thread.worker, cards: ledger.cards.map(card => view(card, assignment)) }
 }
 
+export function questionAttention(card: Card) {
+  if (card.attention === "prior-answer") return "Prior answer unverified"
+  if (card.attention === "automatic-follow-up") return "Follow-up to an automatic reply"
+}
+
+function knownSubmission(ledger: Ledger, id: string) {
+  return ledger.received?.includes(id) || Object.hasOwn(ledger.deliveries, id) ||
+    ledger.cards.some(card => card.answer?.promptID === id)
+}
+
+function withholdReplayedAnswers(ledger: Ledger, assignment: Assignment, receipt: Message) {
+  if (typeof receipt.text !== "string" || !receipt.text || receipt.text.length > 32_000 ||
+      ledger.cards.some(card => card.answer?.promptID === receipt.id) ||
+      ledger.deliveries[receipt.id]?.body?.text === receipt.text) return
+  const lines = receipt.text.split("\n")
+  const header = lines.findIndex(line => /^Accepted answers? from (?:the user|Coordinator):$/.test(line))
+  const choices = header < 0 ? new Set<string>() : new Set(lines.slice(header + 1))
+  for (const card of ledger.cards) {
+    if (card.openedAt > receipt.time.created || view(card, assignment).state !== "open") continue
+    if (card.options.some(option => choices.has(`${card.text} → ${option}`)) ||
+        (header < 0 && optionsInText(receipt.text, [view(card, assignment)]).length)) {
+      // A worker receipt can only withhold automation. Only host submissions record an answer.
+      card.needsUser = true
+      card.attention = "prior-answer"
+    }
+  }
+}
+
 export async function observeQuestions(thread: Binding, messages: Message[], earlierUser?: Message, title?: string) {
-  const observations: { question: ReturnType<typeof checkQuestion>, call: string, at: number, user?: Message }[] = []
+  type Observation = { question: NonNullable<ReturnType<typeof checkQuestion>>, call: string, at: number, user?: Message }
+  const observations: (Observation | { receipt: Message })[] = []
   let user = earlierUser
+  if (user?.metadata?.source === questionSource) observations.push({ receipt: user })
   for (const message of [...messages].reverse()) {
-    if (message.type === "user") user = message
+    if (message.type === "idle") user = undefined
+    if (message.type === "user") {
+      user = message
+      if (message.metadata?.source === questionSource) observations.push({ receipt: message })
+    }
     if (message.type !== "assistant") continue
     for (const part of message.content ?? []) {
       if (part.type !== "tool" || part.name !== "ask_question" || !part.id ||
@@ -134,17 +170,33 @@ export async function observeQuestions(thread: Binding, messages: Message[], ear
       const output = part.state.content?.find(item => item.type === "text")?.text
       if (!output || output.length > 8_192) continue
       try {
-        observations.push({ question: checkQuestion(JSON.parse(output)), call: `${message.id}/${part.id}`, at: message.time.created, user })
+        const question = checkQuestion(JSON.parse(output))
+        if (question) observations.push({ question, call: `${message.id}/${part.id}`, at: message.time.created, user })
       } catch { /* A malformed worker record is not a question. */ }
     }
   }
   if (!observations.length) return
   await update(thread, (ledger, assignment) => {
+    if (assignment.resolvedAt) return
     if (title) ledger.title = title.replace(/[\p{Cc}\p{Cf}]/gu, "").trim().slice(0, 72) || ledger.title
-    for (const { question, call, at, user } of observations) {
-      if (!question || assignment.resolvedAt || at <= Math.max(assignment.lastResolvedAt ?? 0, ledger.prunedThrough ?? 0)) continue
+    for (const observation of observations) {
+      if ("receipt" in observation) {
+        withholdReplayedAnswers(ledger, assignment, observation.receipt)
+        continue
+      }
+      const { question, call, at, user } = observation
+      if (at <= Math.max(assignment.lastResolvedAt ?? 0, ledger.prunedThrough ?? 0)) continue
       const id = identity("card", thread, call)
-      if (ledger.cards.some(card => card.id === id)) continue
+      const automaticOrigin = user?.metadata?.source === automaticAnswerSource ||
+        ledger.cards.some(card => card.answer?.author === "coordinator" && card.answer.promptID === user?.id)
+      const existing = ledger.cards.find(card => card.id === id)
+      if (existing) {
+        if (!existing.answer && automaticOrigin) {
+          existing.needsUser = true
+          existing.attention ??= "automatic-follow-up"
+        }
+        continue
+      }
       if (ledger.cards.length >= 64) {
         const oldestClosed = ledger.cards.findIndex(card => view(card, assignment).state !== "open")
         if (oldestClosed < 0) break
@@ -152,10 +204,12 @@ export async function observeQuestions(thread: Binding, messages: Message[], ear
         if (ledger.evidence) delete ledger.evidence[ledger.cards[oldestClosed].id]
         ledger.cards.splice(oldestClosed, 1)
       }
-      const automaticOrigin = ledger.cards.some(card => card.answer?.author === "coordinator" && card.answer.promptID === user?.id)
       const lastHuman = Math.max(ledger.lastHumanInput ?? 0, assignment.lastTrustedInputAt ?? 0)
       const unansweredExchange = ledger.lastAutomaticAnswer && ledger.lastAutomaticAnswer <= at && ledger.lastAutomaticAnswer >= lastHuman
-      ledger.cards.push({ ...question, id, openedAt: at, discoveredAt: Date.now(), needsUser: !user || automaticOrigin || !!unansweredExchange })
+      const attention = automaticOrigin || unansweredExchange ? "automatic-follow-up" : undefined
+      const unknownSubmission = user?.metadata?.source === questionSource && !knownSubmission(ledger, user.id)
+      ledger.cards.push({ ...question, id, openedAt: at, discoveredAt: Date.now(),
+        needsUser: !user || !!attention || unknownSubmission, attention })
     }
   })
 }
