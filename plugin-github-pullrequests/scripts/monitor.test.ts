@@ -211,6 +211,39 @@ test("a merged pull request is final, so it is read no more", async t => {
   assert.equal(f.reads.length, length)
 })
 
+test("a merge and a close each give one notice, and a reopened pull request can close again", async t => {
+  const f = fixture(t)
+  const monitor = f.start()
+  await monitor.found("session", [url], call())
+  for (const state of ["CLOSED", "CLOSED", "OPEN", "CLOSED", "MERGED", "MERGED"] as const) {
+    f.github.state = state
+    await monitor.poll("session")
+  }
+  const lines = f.notices.map(({ text }) => text.split("\n").slice(1).join("\n"))
+  assert.deepEqual(lines, ["- It was closed without a merge.", "- It was closed without a merge.", "- It was merged."])
+})
+
+test("a pull request that the session merged at once gives no notice of it", async t => {
+  const f = fixture(t)
+  f.github.state = "MERGED"
+  await f.start().found("session", [url], call())
+  assert.deepEqual(f.notices, [])
+})
+
+test("a merge that could not be told is told later", async t => {
+  const f = fixture(t)
+  const monitor = f.start()
+  await monitor.found("session", [url], call())
+  f.inbox.isClosed = true
+  f.github.state = "MERGED"
+  await monitor.poll("session")
+  f.inbox.isClosed = false
+  await f.start().poll("session")
+  assert.match(f.notices[0].text, /\n- It was merged\.$/)
+  await monitor.poll("session")
+  assert.equal(f.notices.length, 1)
+})
+
 test("an incomplete read updates the pull request and shows the problem", async t => {
   const f = fixture(t)
   const monitor = f.start()
