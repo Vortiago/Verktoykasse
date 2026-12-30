@@ -1,10 +1,9 @@
 // The sidebar lists the coordinator's workers. The session panel shows their saved tasks and summaries.
-import { basename } from "node:path"
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import type { PanelInput } from "@opencode/plugin/tui/context"
 import type { MouseEvent } from "@opentui/core"
 import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
-import { isResolved, progress, resolutionAction, taskLabels, watchWorkers, type Worker } from "./sidebar.ts"
+import { isResolved, progress, resolutionAction, taskLabels, threadTitle, watchWorkers, type Worker } from "./sidebar.ts"
 import { setResolution } from "./threads.ts"
 
 const panelName = "ocbox.workers"
@@ -29,10 +28,6 @@ function useWorkers(sessionID: () => string) {
     })
   })
   return { workers, refresh: () => setRevision(value => value + 1) }
-}
-
-function title(worker: Worker) {
-  return worker.headline || basename(worker.project) || worker.worker
 }
 
 function Status(props: { worker: Worker }) {
@@ -60,7 +55,7 @@ function Row(props: { worker: Worker, open: (worker: string) => void }) {
       backgroundColor={hovered() ? context.theme.background.raised.high : undefined}
     >
       <text selectable={false} fg={context.theme.text.base} wrapMode="none" truncate>
-        {props.worker.worker.slice(6)} · {title(props.worker)}
+        {props.worker.worker.slice(6)} · {threadTitle(props.worker)}
       </text>
       <Status worker={props.worker} />
     </box>
@@ -92,7 +87,7 @@ function Details(props: { worker: Worker }) {
   return (
     <box flexShrink={0} gap={1}>
       <box>
-        <text fg={text().base}><strong>{title(props.worker)}</strong></text>
+        <text fg={text().base}><strong>{threadTitle(props.worker)}</strong></text>
         <Status worker={props.worker} />
         <text fg={text().muted}>{props.worker.worker} · {props.worker.status}</text>
         <text fg={text().muted}>{props.worker.session}</text>
@@ -131,7 +126,7 @@ function Panel(props: { panel: PanelInput, first?: string }) {
     const action = resolutionAction(worker)
     if (!action) return []
     const label = action === "resolve" ? "Resolve" : "Reopen"
-    return [{ title: `${label} · ${worker.worker.slice(6)} · ${title(worker)}`, value: { worker, action } }]
+    return [{ title: `${label} · ${worker.worker.slice(6)} · ${threadTitle(worker)}`, value: { worker, action } }]
   }))
   const [saving, setSaving] = createSignal(false)
   async function chooseAssignment() {

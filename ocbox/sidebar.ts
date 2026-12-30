@@ -24,6 +24,7 @@ export type Worker = {
   status: string
   activity: keyof typeof activity
   resolvedAt: number | null
+  title: string
   headline: string
   pitch: string
   measurements: string
@@ -81,6 +82,7 @@ export function parseWorkers(output: string): Worker[] {
       status: line(item.status) || "unknown",
       activity: parseActivity(item.activity),
       resolvedAt: Number.isSafeInteger(item.resolvedAt) && item.resolvedAt >= 0 ? item.resolvedAt : null,
+      title: line(item.title),
       headline: line(item.headline),
       pitch: typeof item.pitch === "string" ? item.pitch.split("\n").map(line).join("\n") : "",
       measurements: measurements(item.results),
@@ -88,6 +90,18 @@ export function parseWorkers(output: string): Worker[] {
     })
   }
   return workers
+}
+
+export function threadTitle(worker: Worker) {
+  if (worker.title && worker.title !== worker.worker) return worker.title
+  if (worker.headline) return worker.headline
+  for (const status of ["in_progress", "blocked", "waiting", "pending", "completed"]) {
+    const task = worker.tasks.find(item => item.status === status)
+    if (task) return task.subject
+  }
+  const parts = worker.project.split(/[\\/]+/).filter(part => part && part !== "." && part !== "..")
+  if (parts.at(-1)?.toLowerCase() === "main") parts.pop()
+  return parts.at(-1) || "Thread"
 }
 
 function isActive(worker: Worker) {

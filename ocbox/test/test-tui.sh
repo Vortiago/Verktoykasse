@@ -51,7 +51,8 @@ else
 fi
 at=null
 if [[ -e $HOME/resolved ]]; then at=$(<"$HOME/resolved"); fi
-jq -cn --argjson resolvedAt "$at" '{worker:"ocbox-12345678",session:"ses_test",status:"running",headline:"Answer only",activity:"idle",$resolvedAt}'
+jq -cn --argjson resolvedAt "$at" '{worker:"ocbox-12345678",session:"ses_test",status:"running",project:"/repos/Example/main",
+  title:"Answer only",headline:"Checking sources",activity:"idle",$resolvedAt}'
 FIXTURE
 jq -n --arg plugin "$plugin" '{plugins:[$plugin]}' >.config/opencode/opencode.json
 echo '{"highlights":false}' >.config/opencode/cli.json

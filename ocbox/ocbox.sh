@@ -9,12 +9,13 @@ profile=''
 usage() {
   cat <<'USAGE'
 Usage: bash ocbox.sh build [--project NAME]
-       bash ocbox.sh spawn [--project NAME] [--model PROVIDER/MODEL[#EFFORT]] [--allow-work] [--request-id ID] [--] [TASK]
+       bash ocbox.sh spawn [--project NAME] [--model PROVIDER/MODEL[#EFFORT]] [--allow-work] [--title TITLE] [--request-id ID] [--] [TASK]
        bash ocbox.sh list [--threads]
        bash ocbox.sh monitor COORDINATOR_SESSION
        bash ocbox.sh messages WORKER COORDINATOR_SESSION WORKER_SESSION [CURSOR]
        bash ocbox.sh send WORKER TASK | result WORKER [--thread] | destroy WORKER
        bash ocbox.sh resolve WORKER | reopen WORKER
+       bash ocbox.sh rename WORKER TITLE
        bash ocbox.sh requests WORKER | reply WORKER REQUEST_ID once|reject
        bash ocbox.sh sync-work WORKER
 
@@ -228,6 +229,13 @@ work_permissions() {
        {action:"read",resource:"*.env.example",effect:"allow"}]'
 }
 
+thread_title() {
+  jq -ner --arg name "$1" '
+    $name | select(length <= 72 and (test("[\\p{Cc}\\p{Cf}]") | not))
+    | gsub("^\\s+|\\s+$"; "") | select(length > 0)' ||
+    fail 'expected a single-line thread title of 1 to 72 characters'
+}
+
 create_session() {
   local body selection permissions
   selection=$(session_model)
@@ -236,13 +244,22 @@ create_session() {
   else
     permissions=$(ask_permissions)
   fi
-  body=$(jq -cn --arg title "$worker" --argjson selection "$selection" --argjson permissions "$permissions" '
+  body=$(jq -cn --arg title "${title:-$worker}" --argjson selection "$selection" --argjson permissions "$permissions" '
     {$title, location:{directory:"/workspace"}, $permissions} + $selection')
   session=$(api session --json "$body" |
     jq -er --argjson selection "$selection" --argjson permissions "$permissions" '
       .data | select(.location.directory == "/workspace" and .permissions == $permissions)
       | select($selection.model == null or .model == $selection.model) | .id | select(test("^ses_[a-zA-Z0-9]+$"))') ||
     fail 'could not create an OpenCode session with the requested model and permissions in /workspace'
+}
+
+rename_thread() {
+  local title
+  title=$(thread_title "$1")
+  api "session/$session" --request PATCH --json "$(jq -cn --arg title "$title" '{$title}')" >/dev/null
+  api "session/$session" | jq -ec --arg session "$session" --arg title "$title" '
+    .data | select(.id == $session and .title == $title) | {$session,title}' ||
+    fail 'could not verify the thread title'
 }
 
 sync_work() {
@@ -321,7 +338,7 @@ admit_task() {
 
 spawn() {
   local revision record worker container endpoint session model='' changes requested='' branch proxy_port='' allow_work=false
-  local request_id='' receipt=''
+  local request_id='' receipt='' title=''
   if [[ ${1:-} == --model ]]; then
     [[ -n ${2:-} ]] || fail 'expected --model provider/model#effort'
     requested=$2
@@ -331,6 +348,10 @@ spawn() {
     [[ -n $profile ]] || fail '--allow-work requires a restricted --project worker'
     allow_work=true
     shift
+  fi
+  if [[ ${1:-} == --title ]]; then
+    title=$(thread_title "${2:-}")
+    shift 2
   fi
   if [[ ${1:-} == --request-id ]]; then
     [[ -n ${2:-} ]] || fail 'expected a request ID'
@@ -571,6 +592,7 @@ case ${1:-} in
     exit 0 ;;
   messages) [[ $# == 4 || ($# == 5 && -n $5) ]] || fail 'expected messages WORKER COORDINATOR_SESSION WORKER_SESSION [CURSOR]' ;;
   send) [[ $# == 3 ]] || fail 'expected send WORKER TASK' ;;
+  rename) [[ $# == 3 ]] || fail 'expected rename WORKER TITLE' ;;
   result) [[ $# == 2 || ($# == 3 && $3 == --thread) ]] || fail 'expected result WORKER [--thread]' ;;
   resolve|reopen|destroy|requests|sync-work) [[ $# == 2 ]] || fail "expected $1 WORKER" ;;
   reply) [[ $# == 4 ]] || fail 'expected reply WORKER REQUEST_ID once|reject' ;;
@@ -604,7 +626,7 @@ case $action in
     if [[ $action == send ]]; then send_follow_up "$2"; exit 0; fi
     if [[ $action == resolve ]]; then resolve_thread; else reopen_thread; fi
     jq -c '{worker,session,resolvedAt}' "$record/metadata.json" ;;
-  result|requests|reply|sync-work)
+  result|requests|reply|rename|sync-work)
     select_owned_worker "$1"
     endpoint=$(worker_endpoint)
     case $action in
@@ -612,6 +634,7 @@ case $action in
         if [[ ${2:-} == --thread ]]; then thread_result; else result; fi ;;
       requests) requests ;;
       reply) reply "$2" "$3" ;;
+      rename) rename_thread "$2" ;;
       sync-work) sync_work ;;
     esac
     ;;

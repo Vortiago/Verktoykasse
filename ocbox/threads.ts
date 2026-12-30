@@ -20,7 +20,7 @@ const thread = {
 type Target = { worker: string, session: string }
 type Caller = { sessionID: string, signal?: AbortSignal }
 export type ResolutionAction = "resolve" | "reopen"
-type Launch = { project: string, model: string, task: string, requestID: string, allowWork?: boolean }
+type Launch = { project: string, model: string, task: string, requestID: string, allowWork?: boolean, title?: string }
 
 function check(value: string, pattern: string, name: string) {
   if (typeof value !== "string" || !new RegExp(pattern).test(value)) throw new Error(`Expected a valid ${name}`)
@@ -81,21 +81,26 @@ export async function registerThreads(ctx: Plugin.Context, launcher = launcherPa
           project: { type: "string", pattern: projectPattern, description: "Trusted project name on the host" },
           model: { type: "string", pattern: modelPattern, description: "Approved openai/model#effort" },
           requestID: { type: "string", pattern: projectPattern, description: "Stable task name within this coordinator" },
+          title: { type: "string", minLength: 1, maxLength: 72, description: "Short assignment title, for example GitHub PR watcher" },
           task: message,
           allowWork: { type: "boolean", description: "Run edits, shell, skills and execute unattended in this restricted worker with user approval" },
         },
       },
       async execute(input, call) {
-        const { project, model, requestID, task, allowWork = false } = input as Launch
+        const { project, model, requestID, task, title, allowWork = false } = input as Launch
         check(project, projectPattern, "project")
         check(model, modelPattern, "model and effort")
         check(requestID, projectPattern, "request ID")
         checkMessage(task)
+        if (title !== undefined && (typeof title !== "string" || !title.trim() || [...title].length > 72 || /[\p{Cc}\p{Cf}]/u.test(title))) {
+          throw new Error("Expected a single-line thread title of 1 to 72 characters")
+        }
         if (typeof allowWork !== "boolean") throw new Error("Expected a boolean for allowWork")
         await assertPermission(ctx, call, "spawn_thread", `${project}:${model}:${allowWork ? "work" : "ask"}`,
-          { project, model, requestID, task, allowWork })
+          { project, model, requestID, task, title, allowWork })
         const args = ["spawn", "--project", project, "--model", model]
         if (allowWork) args.push("--allow-work")
+        if (title) args.push("--title", title)
         const result = await invoke(launcher, call, "", [...args, "--request-id", requestID, "--", task])
         const { worker, session, branch, revision, reused = false } = result
         checkTarget({ worker, session })

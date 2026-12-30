@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# Check the real registry and GitHub without publishing a branch. A third argument opts into local web review.
+# Check the real registry and GitHub without publishing a branch. Pin the approved reviewer before a live model call.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export OPENCODE_SESSION_ID=ses_ocfleetNetworkTest
 project=${1:?expected a project name}
+profile="${XDG_CONFIG_HOME:-$HOME/.config}/ocbox/projects/$project.json"
+if [[ ${3:-} == --local-review ]]; then
+  jq -e --arg expected "${OCBOX_REVIEW_MODEL:?set OCBOX_REVIEW_MODEL to the approved model and effort}" \
+    '.reviewModel == $expected' "$profile" >/dev/null || { echo 'unexpected web reviewer in the host profile' >&2; exit 1; }
+fi
 worker=''
 cleanup() {
   if [[ -n $worker ]]; then bash ocbox.sh destroy "$worker"; fi
@@ -33,14 +38,13 @@ podman exec "$worker" bash -ec '
   npm ci --fetch-retries=0 --ignore-scripts --cache=/tmp/fresh
 '
 echo 'ok: npm installed scoped and unscoped packages twice without recording a worker address'
-repository=$(jq -er .repository "${XDG_CONFIG_HOME:-$HOME/.config}/ocbox/projects/$project.json")
+repository=$(jq -er .repository "$profile")
 branch=${2:-main}
 expected=$(git ls-remote --exit-code "https://github.com/$repository.git" "refs/heads/$branch" | cut -f1)
 podman exec "$worker" git fetch --quiet --no-tags origin "$branch"
 [[ $(podman exec "$worker" git rev-parse FETCH_HEAD) == "$expected" ]]
 echo "ok: $worker fetched $repository $branch at $expected"
 if [[ ${3:-} == --local-review ]]; then
-  jq -e '.reviewModel == "koishi/current#low"' "${XDG_CONFIG_HOME:-$HOME/.config}/ocbox/projects/$project.json" >/dev/null
   podman exec "$worker" bash -ec '
     ocfleet-web fetch https://opencode.ai/docs/permissions >/tmp/public-docs || {
       grep -E "^The (web |reviewer |request )" /tmp/public-docs >&2
@@ -48,5 +52,5 @@ if [[ ${3:-} == --local-review ]]; then
     }
     grep -qi Permissions /tmp/public-docs
   '
-  echo 'ok: Koishi approved the public documentation and the worker received the page'
+  echo 'ok: the configured reviewer approved the public documentation and the worker received the page'
 fi

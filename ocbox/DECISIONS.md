@@ -22,6 +22,13 @@ An accepted follow-up clears the timestamp. A failed send or a retry of the orig
 OpenCode displays a [queued prompt](https://opencode.ai/docs/build/plugins/server/#sessions) from another coordinator as a pending user message until the current turn ends.
 Check the published result directly for routine status updates. Use `steer` for a requested report so the next model step receives it.
 
+## 30 December 2026: thread names
+
+A checkout called `main` can contain many assignments. A follow-up can change the summary headline while the assignment stays the same.
+Give the OpenCode session a short assignment title at launch. A retry keeps the existing name, including any manual rename.
+Use the summary headline when there is no title, then the current task or project name.
+Only the coordinator's `monitor` returns titles and summaries. Keep the public listing free of conversation text.
+
 ## 29 December 2026: model and repository access
 
 Atle chose the signed-in host OpenCode for model calls. Keep provider credentials on the host.
@@ -41,7 +48,8 @@ Allow package downloads, SearXNG searches and public web reads. Limit external w
 Atle suggested using the auto-mode reviewer as a library in the proxy. A model verdict cannot grant access outside those limits.
 The host reuses the [policy](../opencode-auto-mode/prompt.ts) and [verdict parser](../opencode-auto-mode/verdict.ts).
 Send only the proposed public URL or query to the configured reviewer. Require an explicit low-risk approval.
-Use Koishi at low effort for web review in the Verktoykasse profile. The worker still runs Sol at medium effort.
+Keep the reviewer in the host profile. Public examples use a placeholder so each host can choose its own model and effort.
+For `test/test-profile.sh PROJECT BRANCH --local-review`, set `OCBOX_REVIEW_MODEL` to the approved model and effort first.
 SearXNG needs a trusted base URL. Keep search disabled until the project supplies one.
 
 The proxy constructs each request. It never forwards arbitrary worker headers, redirects or web request bodies.

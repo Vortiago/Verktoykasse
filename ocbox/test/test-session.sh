@@ -19,7 +19,7 @@ cat >"$OCBOX_CONFIG" <<'JSON'
 }
 JSON
 export OPENCODE_SESSION_ID=ses_coordinator
-first=$(ocbox spawn --model fixture/echo#medium)
+first=$(ocbox spawn --model fixture/echo#medium --title 'Check the token')
 second=$(ocbox spawn)
 jq -es 'all(.[]; .model == "fixture/echo#medium")' <<<"$first"$'\n'"$second" >/dev/null
 worker=$(jq -er .worker <<<"$first")
@@ -47,7 +47,7 @@ request -f -K - "$url/api/session" <<<"user = opencode:$(<"$record/password")" |
 request -f -K - "$other_url/api/session" <<<"user = opencode:$(<"$other/password")" |
   jq -e --arg id "$other_session" '(.data | map(.id)) == [$id]' >/dev/null
 request -f -K - "$url/api/session/$session" <<<"user = opencode:$(<"$record/password")" |
-  jq -e --arg id "$session" '.data | .id == $id and .location.directory == "/workspace"
+  jq -e --arg id "$session" '.data | .id == $id and .location.directory == "/workspace" and .title == "Check the token"
     and .model.providerID == "fixture" and .model.id == "echo" and .model.variant == "medium"
     and any(.permissions[]; .action == "*" and .effect == "ask")' >/dev/null
 
@@ -108,6 +108,9 @@ for action in result destroy requests sync-work resolve reopen; do
   [[ ! -s $tmp/out ]]
 done
 if OPENCODE_SESSION_ID=ses_other ocbox send "$worker" 'Wrong owner' >/dev/null 2>&1; then exit 1; fi
+if OPENCODE_SESSION_ID=ses_other ocbox rename "$worker" 'Wrong owner' >/dev/null 2>&1; then exit 1; fi
+if OCBOX_SESSION="$other_session" ocbox rename "$worker" 'Wrong session' >/dev/null 2>&1; then exit 1; fi
+if ocbox rename "$worker" $'Two\nlines' >/dev/null 2>&1; then exit 1; fi
 if ocbox sync-work "$worker" >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
 grep -q 'restricted worker' "$tmp/error"
 
@@ -123,8 +126,11 @@ resolved_at=$(jq -er --argjson first "$first" --argjson earliest "$earliest" --a
   select(. == {worker:$first.worker,session:$first.session,resolvedAt})
   | .resolvedAt | numbers | select(. >= $earliest and . <= $now)' <<<"$resolution")
 [[ $(ocbox resolve "$worker") == "$resolution" ]]
+OCBOX_SESSION="$session" ocbox rename "$worker" '  Token verification  ' |
+  jq -e --arg session "$session" '. == {$session,title:"Token verification"}' >/dev/null
+[[ $(ocbox resolve "$worker") == "$resolution" ]]
 ocbox list --threads | jq -es --arg worker "$worker" --argjson at "$resolved_at" '
-  length == 2 and all(.[]; .resolvedAt == (if .worker == $worker then $at else null end))' >/dev/null
+  length == 2 and all(.[]; (has("title") | not) and .resolvedAt == (if .worker == $worker then $at else null end))' >/dev/null
 ocbox monitor "$OPENCODE_SESSION_ID" | jq -es --arg worker "$worker" --argjson at "$resolved_at" '
   any(.[]; .worker == $worker and .activity == "idle" and .resolvedAt == $at)' >/dev/null
 ocbox result "$worker" --thread | jq -e --argjson at "$resolved_at" '
@@ -212,6 +218,7 @@ for _ in {1..30}; do
     (map(.session) | sort) == ([$first,$second] | sort) and all(.[];
       (if .session == $second then "yellow token" else "token" end) as $item
       | .activity == "idle" and .resolvedAt == null and .hasTaskList
+      and .title == (if .session == $first then "Token verification" else null end)
       and .headline == "Checking the \($item)" and .pitch == "The worker checked the \($item)."
       and .tasks == [{"subject":"Check the \($item)","status":"completed"}])' <<<"$view" >/dev/null; then
     echo 'ok: both workers publish their own tasks and summaries with the selected test model'

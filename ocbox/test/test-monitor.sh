@@ -8,6 +8,11 @@ threads=$(ocbox list --threads)
 [[ -z $threads ]]
 if ocbox list --threads extra 2>/dev/null; then exit 1; fi
 if ocbox monitor '../ses_one' 2>/dev/null; then exit 1; fi
+if ocbox spawn --title '   ' >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
+grep -q 'thread title' "$tmp/error"
+printf '%s\0' '{"id":"ses_other","title":"private"}' '{}' '{}' |
+  jq -Rsc --argjson meta '{"session":"ses_one"}' --arg status running -f "$here/../monitor.jq" |
+  jq -e 'has("title") and .title == null' >/dev/null
 if ocbox spawn 'No model' >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
 grep -q 'OCBOX_CONFIG' "$tmp/error"
 
@@ -67,7 +72,7 @@ failed_inspection 1 | jq -e '.status == "missing"' >/dev/null
 podman exec -i "$worker" bash -es -- "$session" <<'WORKER'
 mkdir -p "$HOME/.opencode/tasklist-sidecar/sessions" "$HOME/.opencode/summary-sidecar"
 cd "$HOME/.opencode"
-echo "{\"id\":\"$1\",\"busySince\":1,\"subagents\":[{\"title\":\"private\"}]}" >"tasklist-sidecar/sessions/$1.json"
+echo "{\"id\":\"$1\",\"title\":\"Test review\",\"busySince\":1,\"subagents\":[{\"title\":\"private\"}]}" >"tasklist-sidecar/sessions/$1.json"
 echo '{"data":{"list":{"tasks":[{"subject":"Run tests","status":"in_progress","source":"private"},
   {"subject":"Read files","status":"completed"},{"subject":"Invalid","status":"made_up"}]}}}' >"tasklist-sidecar/$1.json"
 echo '{"data":{"headline":"Reviewing tests","pitch":"Waiting for the tests.","extra":"private",
@@ -79,7 +84,7 @@ view=$(ocbox monitor ses_one)
 jq -es --arg worker "$worker" --arg session "$session" '
   length == 1 and (.[0] | .worker == $worker and .session == $session
   and .activity == "busy" and .status == "running"
-  and .hasTaskList and .headline == "Reviewing tests" and .pitch == "Waiting for the tests."
+  and .title == "Test review" and .hasTaskList and .headline == "Reviewing tests" and .pitch == "Waiting for the tests."
   and .results == {"scope":"Two builds","columns":["Before","After"],"rows":[["Time","8s","5s"]]}
   and .tasks == [{"subject":"Run tests","status":"in_progress"},{"subject":"Read files","status":"completed"}])' \
   <<<"$view" >/dev/null

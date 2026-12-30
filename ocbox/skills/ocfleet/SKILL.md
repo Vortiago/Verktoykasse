@@ -3,6 +3,7 @@ Pass on the user's goal and constraints. The thread owns investigation, implemen
 Send follow-ups to the same thread. For launch only, report the thread ID and stop.
 
 Use `spawn_thread` with the approved project name, `provider/model#effort`, a stable `requestID` and the whole task.
+Give `title` a short name for the assignment that still fits after a follow-up, such as “GitHub PR watcher”.
 Request questions in plain text. With sandbox work approval, set `allowWork` for automatic edits, shell, skills and `execute`.
 Tell the thread to use npm, Git and `ocfleet-web fetch HTTPS_URL` or `ocfleet-web search QUERY` for network access.
 Keep the returned `worker` and `session`. Retry with the same request ID. Use `send_thread` and `thread_result` with both IDs.

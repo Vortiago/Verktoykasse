@@ -1,7 +1,7 @@
 // Exercise the visible rows and the lifetime of a sidebar without a terminal.
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { parseWorkers, progress, resolutionAction, watchWorkers, type Worker } from "../sidebar.ts"
+import { parseWorkers, progress, resolutionAction, threadTitle, watchWorkers, type Worker } from "../sidebar.ts"
 
 const worker = {
   worker: "ocbox-12345678", session: "ses_one", project: "/test/project", model: "fixture/echo",
@@ -9,6 +9,30 @@ const worker = {
 }
 const rows = (...values: unknown[]) => values.map(value => JSON.stringify(value)).join("\n")
 const settle = () => new Promise<void>(resolve => setImmediate(resolve))
+
+test("a stable assignment title survives a change to the summary headline", () => {
+  const named = { ...worker, title: "GitHub PR watcher", project: "/repos/Toolbox/main" }
+  const entries = parseWorkers(rows(
+    { ...named, headline: "Review notifications" },
+    { ...named, headline: "Updating examples" },
+    { ...named, title: worker.worker, headline: "Review notifications" },
+    { ...named, title: "   ", headline: "Review notifications" },
+  ))
+  assert.deepEqual(entries.map(threadTitle), [
+    "GitHub PR watcher", "GitHub PR watcher", "Review notifications", "Review notifications",
+  ])
+})
+
+test("a thread without a title or summary uses its current task or project", () => {
+  const checkout = { ...worker, project: "/repos/Toolbox/main" }
+  const entries = parseWorkers(rows(
+    { ...checkout, tasks: [{ subject: "Read", status: "completed" }, { subject: "Test", status: "in_progress" }] },
+    { ...checkout, tasks: [{ subject: "Read", status: "completed" }, { subject: "Check the build", status: "blocked" }] },
+    { ...checkout, tasks: [{ subject: "Read", status: "pending" }] },
+    checkout, worker, { ...checkout, project: "main" }, { ...checkout, project: "C:\\repos\\Demo\\Main\\" },
+  ))
+  assert.deepEqual(entries.map(threadTitle), ["Test", "Check the build", "Read", "Toolbox", "project", "Thread", "Demo"])
+})
 
 test("a running container alone says nothing about the session", () => {
   const [idle, unknown, stopped] = parseWorkers(rows(

@@ -32,7 +32,9 @@ split("\u0000")[:3] | map(try fromjson catch null) as [$state, $list, $summary]
     . + {revision: $meta.revision, coordinator: ($ARGS.named.coordinator | select(. != "")) // null,
          completed: ([$tasks[] | select(.status == "completed")] | length), total: ($tasks | length)}
   else
-    . + {tasks: $tasks,
+    . + {title: (try ($state | select(.id == $meta.session) | .title | strings
+                      | select(. != $meta.worker) | .[:72]) catch null) // null,
+         tasks: $tasks,
          hasTaskList: (try ($list.data.list.tasks == [] or ($tasks | length) > 0) catch false),
          headline: (try ($summary.data.headline | strings | .[:72]) catch null) // null,
          pitch: (try ($summary.data.pitch | strings | .[:1500]) catch null) // null,

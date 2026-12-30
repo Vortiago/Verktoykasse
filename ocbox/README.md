@@ -24,9 +24,11 @@ Save a trusted profile as `~/.config/ocbox/projects/Demo.json`:
   "directory": "/path/to/Demo",
   "model": "openai/gpt-6.2-sol#medium",
   "repository": "owner/Demo",
-  "reviewModel": "koishi/current#low"
+  "reviewModel": "provider/reviewer#low"
 }
 ```
+
+Replace `provider/reviewer#low` with a model and effort available on your host. Omit `reviewModel` to disable reviewed web requests.
 
 Build the image after each recipe change:
 
@@ -40,20 +42,22 @@ bash "$launcher" build --project Demo
 > @ocfleet Start a Demo thread with GPT-6.2 Sol at medium effort. Summarise README.md and show me the reply.
 
 The coordinator uses `spawn_thread`, `thread_result` and `send_thread`. Reuse the same request ID for a retry.
-Open **Workers** or type `/workers` to see progress and permission waits.
+Open **Workers** or type `/workers` to see thread titles, progress and permission waits.
+Threads without an assigned title use the summary headline, current task or project name.
 **Idle** means the turn ended. Press `r` to choose an assignment to **Resolve** or **Reopen**.
 A follow-up reopens the assignment when the thread accepts it. Threads cannot wake an idle coordinator.
 
 The launcher also works directly:
 
 ```bash
-worker=$(bash "$launcher" spawn --project Demo -- 'Summarise README.md.' | jq -er .worker)
+worker=$(bash "$launcher" spawn --project Demo --title 'Installation guide' -- 'Summarise README.md.' | jq -er .worker)
 bash "$launcher" result "$worker"
 bash "$launcher" requests "$worker"
 bash "$launcher" send "$worker" 'Which tools does it require?'
 ```
 
 For `null`, check again without resending. Use `reply WORKER REQUEST_ID once|reject` for pending permissions.
+Use `rename WORKER TITLE` to change the session title without starting another turn.
 Use `result WORKER --thread` for activity and resolution. Use `resolve WORKER` or `reopen WORKER` to change resolution.
 **`destroy WORKER` discards the thread and its files.**
 

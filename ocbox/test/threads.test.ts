@@ -68,6 +68,20 @@ test("a failed launch names the blocker without echoing task arguments or host e
   assert.deepEqual(permissions[0].resources, ["Demo:openai/gpt-6.2-sol#medium:ask"])
 })
 
+test("spawn_thread keeps a short title separate from the private task and request ID", async t => {
+  const { execute, permissions } = await tools(t, `
+    [[ $6 == --allow-work && $7 == --title && $8 == "Review PRs" && $9 == --request-id && \${10} == watch ]]
+    echo '{"worker":"ocbox-a1234567","session":"ses_worker","model":"openai/gpt-6.2-sol#medium","allowWork":true,
+      "branch":"ocfleet/a1234567","revision":"abc"}'
+  `)
+  const start = (title: string) => execute("spawn_thread", { ...launch, allowWork: true, title })
+  for (const invalid of ["", "   ", "a\nb", "\u001b[2J", "x".repeat(73)]) {
+    await assert.rejects(start(invalid), /single-line thread title/)
+  }
+  assert.equal((await start("Review PRs")).worker, target.worker)
+  assert.equal(permissions.length, 1)
+})
+
 test("follow-ups and results require both IDs and return pending requests", async t => {
   const { execute } = await tools(t, `
     [[ $OCBOX_SESSION == ses_worker && $2 == ocbox-a1234567 ]]
