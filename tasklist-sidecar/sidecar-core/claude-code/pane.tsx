@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/claude-code/pane.tsx@b2f0a0b sha256:b0ad4256bca99bd892690495f357742db2df8b4c791cbdc5cd6f3d7d74d01a47 - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/claude-code/pane.tsx@e5bbf2b sha256:5a16c353b49df9730ce2b88b65244e9c6788ba8313ae3d13b972fc6e080a2a33 - @generated vendored copy, do not edit here
 // One pane for all sidecars. Each plugin draws its own card, and the plugin that opened the pane
 // places the cards of all of them. A plugin that is not installed leaves its place empty.
 import type { EngineInterface, On } from "claude-code"
@@ -10,9 +10,13 @@ const PANE = "sidecars"
  * registers the command that opens the pane.
  */
 export function drawSidecarPane(on: On, { command, title }: { command: string, title: string }) {
-  on("command.run", { command }, async $ => {
+  // In a narrow terminal only a person's command can place the pane, and only its holder can open it.
+  // So each sidecar tries for the commands of all of them.
+  on("command.run", { command: ["summary", "tasklist"] }, async ($, e, next) => {
+    if (!await isSidecarCommand($, e.command)) return next(e)
     await openSidecarPane($)
-    return { text: title }
+    const answer = await next(e)
+    return e.command === command ? { text: title } : answer
   })
   on("ui.render", { component: "Pane", requestId: PANE }, async ($, e) => {
     const { Box } = $.ui.resolve(e)
@@ -22,6 +26,11 @@ export function drawSidecarPane(on: On, { command, title }: { command: string, t
     ])
     return <Box flexDirection="column" paddingLeft={1}>{cards}</Box>
   })
+}
+
+/** The person can have a command of the same name, and that one stays theirs. */
+async function isSidecarCommand($: EngineInterface, name: string) {
+  return (await $.command.list()).some(known => known.name === name && known.plugin === `${name}-sidecar`)
 }
 
 /** Another sidecar can already hold the pane, and then it shows this card too. */

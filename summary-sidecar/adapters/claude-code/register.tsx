@@ -31,7 +31,8 @@ export const register: Register = (on, options) => {
       load: () => read($, saved),
       update: change => update($, saved, change, { lasts: "transcript" }),
     })
-    await $.command.register({ name: "summary", description: "Show the session summary" })
+    // Refused if the person has a command of that name. The pane still opens with the session.
+    await $.command.register({ name: "summary", description: "Show the session summary" }).catch(() => {})
     if (e.isInteractive) {
       void openSidecarPane($)
       // The age of the summary is part of the card.

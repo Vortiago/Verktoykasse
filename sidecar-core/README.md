@@ -89,15 +89,15 @@ file defines both types.
 3. Write `adapters/claude-code/register.tsx`:
 
    ```ts
-   const follower = createFollower({ self: "my-sidecar", job, model, effort: "low", timeout, readTool })
+   const follower = createFollower({ self: "mylist-sidecar", job, model, effort: "low", timeout, readTool })
    followSession(on, follower)
-   drawSidecarPane(on, { command: "my-list", title: "My list" })
+   drawSidecarPane(on, { command: "mylist", title: "My list" })
    ```
 
    In `session.start`, call `attachSession` with access to the saved view, and
    register the command.
    Then answer `ui.render` for the component `card`.
-4. Add the card to `claude-code/pane.tsx`.
+4. Add the card and the command to `claude-code/pane.tsx`. Name the plugin `<command>-sidecar`.
 5. Run `node sidecar-core/tools/vendor.mjs`, then the gate.
 6. Run `claude plugin validate <plugin>`. CI has no Claude Code, so it does not run this check.
 

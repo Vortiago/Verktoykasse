@@ -9,9 +9,13 @@ const PANE = "sidecars"
  * registers the command that opens the pane.
  */
 export function drawSidecarPane(on: On, { command, title }: { command: string, title: string }) {
-  on("command.run", { command }, async $ => {
+  // In a narrow terminal only a person's command can place the pane, and only its holder can open it.
+  // So each sidecar tries for the commands of all of them.
+  on("command.run", { command: ["summary", "tasklist"] }, async ($, e, next) => {
+    if (!await isSidecarCommand($, e.command)) return next(e)
     await openSidecarPane($)
-    return { text: title }
+    const answer = await next(e)
+    return e.command === command ? { text: title } : answer
   })
   on("ui.render", { component: "Pane", requestId: PANE }, async ($, e) => {
     const { Box } = $.ui.resolve(e)
@@ -21,6 +25,11 @@ export function drawSidecarPane(on: On, { command, title }: { command: string, t
     ])
     return <Box flexDirection="column" paddingLeft={1}>{cards}</Box>
   })
+}
+
+/** The person can have a command of the same name, and that one stays theirs. */
+async function isSidecarCommand($: EngineInterface, name: string) {
+  return (await $.command.list()).some(known => known.name === name && known.plugin === `${name}-sidecar`)
 }
 
 /** Another sidecar can already hold the pane, and then it shows this card too. */
