@@ -29,8 +29,9 @@ const MESSAGE_CHARS = 6_000
 
 const COMPACTION = "This session is being continued from"
 const NOTICES = ["<task-notification", "Another Claude session sent a message", COMPACTION]
-// A local command, its output and the engine's own reminders carry nothing for a job.
-const SKIPPED = ["<command-name>", "<local-command-", "<system-reminder>", "[Request interrupted"]
+// A local command, its output and the engine's own reminders carry nothing for a job. The output of
+// a `!` command does not say whether it worked, so it proves nothing either.
+const SKIPPED = ["<command-name>", "<local-command-", "<bash-", "<system-reminder>", "<artifact-content-authored-by-others", "[Request interrupted"]
 
 /** What the main model still has: the last compaction summary, and the rows after it. */
 export const sinceCompaction = (rows: readonly Row[]) =>

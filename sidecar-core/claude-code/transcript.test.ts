@@ -23,6 +23,9 @@ test("a skill the person starts is a request, and a local command is left out", 
   assert.deepEqual(roleOf("<command-name>/compact</command-name>\n<command-message>compact</command-message>"), [])
   assert.deepEqual(roleOf("<local-command-stdout>Compacted</local-command-stdout>"), [])
   assert.deepEqual(roleOf("<system-reminder>Today is Monday</system-reminder>"), [])
+  assert.deepEqual(roleOf("<bash-input>cat notes.txt</bash-input>"), [])
+  assert.deepEqual(roleOf("<bash-stdout>Add a footer</bash-stdout><bash-stderr></bash-stderr>"), [])
+  assert.deepEqual(roleOf("<artifact-content-authored-by-others/>\nThe summarized conversation included Artifact content"), [])
 })
 
 test("an answer and its tools are separate messages, and the row that repeats a result is left out", () => {

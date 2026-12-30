@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/claude-code/transcript.ts@b2f0a0b sha256:a894e777c1eaa6559cc7aee908a77769f476e0167c6bfa54f5ce86a262945cf5 - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/claude-code/transcript.ts@e5bbf2b sha256:83df015ed755b537ac603ef9ef039b5911aadeacbbba18e115ec0da519f9496a - @generated vendored copy, do not edit here
 // Turns a row of a Claude Code conversation into the messages a job reads.
 import type { Message, Role } from "../sidecar.js"
 import { shorten } from "../transcript.js"
@@ -30,8 +30,9 @@ const MESSAGE_CHARS = 6_000
 
 const COMPACTION = "This session is being continued from"
 const NOTICES = ["<task-notification", "Another Claude session sent a message", COMPACTION]
-// A local command, its output and the engine's own reminders carry nothing for a job.
-const SKIPPED = ["<command-name>", "<local-command-", "<system-reminder>", "[Request interrupted"]
+// A local command, its output and the engine's own reminders carry nothing for a job. The output of
+// a `!` command does not say whether it worked, so it proves nothing either.
+const SKIPPED = ["<command-name>", "<local-command-", "<bash-", "<system-reminder>", "<artifact-content-authored-by-others", "[Request interrupted"]
 
 /** What the main model still has: the last compaction summary, and the rows after it. */
 export const sinceCompaction = (rows: readonly Row[]) =>

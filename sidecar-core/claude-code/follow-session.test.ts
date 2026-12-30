@@ -43,7 +43,7 @@ function session({ isInteractive = true, saved = null as View<string[]> | null }
     timeout: { ms: 60_000, problem: "Timed out." }, readTool: use => use.text,
   })
   followSession(on as never, follower)
-  const raise = async (event: string, e: Record<string, unknown> = {}, during = () => {}) => {
+  const raise = async (event: string, e: Record<string, unknown> = {}, during: () => unknown = () => {}) => {
     for (const hook of hooks.get(event) ?? []) await hook($, e, async () => during())
   }
   const emit = async (...input: Parameters<typeof raise>) => {
@@ -61,8 +61,16 @@ function session({ isInteractive = true, saved = null as View<string[]> | null }
     follower, emit, start,
     async prompt(uuid: string, text: string) {
       // Claude Code reports the turn right after its prompt.
-      await raise("session.append", { door: "prompt", uuid, message: { content: text } }, () => rows.push({ uuid, role: "user", text }))
+      await raise("session.append", { door: "prompt", uuid, origin: { kind: "composer" }, message: { content: text } }, () => rows.push({ uuid, role: "user", text }))
       await emit("turn.start", { turnId: uuid })
+    },
+    /** Typed, queued or sent by a program while a turn runs. Claude Code wraps the text for the model. */
+    async deliver(uuid: string, kind: string, text: string) {
+      await raise("prompt.submit", { text, origin: { kind }, turnId: "1" })
+      await emit("session.append", {
+        door: "delivery", uuid, origin: { kind },
+        message: { content: [{ type: "text", text: `<system-reminder>\nReceived while you were working:\n${text}\n</system-reminder>` }] },
+      })
     },
     async finish(uuid: string, text: string, stop: object = {}, reason = "answer") {
       rows.push({ uuid, role: "assistant", text })
@@ -131,14 +139,41 @@ test("a message typed during a turn is read, although it never becomes a row", a
   const app = session()
   await app.start()
   await app.prompt("1", "Fix the build")
-  await app.emit("prompt.submit", { text: "And the title", origin: { kind: "composer" }, turnId: "1" })
-  await app.emit("session.append", {
-    door: "delivery", uuid: "9", origin: { kind: "composer" },
-    message: { content: [{ type: "text", text: "<system-reminder>\nThe user sent a new message while you were working:\nAnd the title\n" }] },
-  })
+  await app.deliver("9", "composer", "And the title")
   assert.deepEqual(app.view?.data, ["user: Fix the build", "user: And the title"])
   await app.finish("2", "Fixed both")
   assert.deepEqual(app.view?.data, ["user: Fix the build", "user: And the title", "assistant: Fixed both"])
+})
+
+test("a notification or another session's message during a turn is a notice, and waits for the end of the turn", async () => {
+  for (const kind of ["task-notification", "peer"]) {
+    const app = session()
+    await app.start()
+    await app.prompt("1", "Fix the build")
+    await app.deliver("9", kind, "The tests passed")
+    assert.equal(app.models.length, 1, kind)
+    await app.finish("2", "Fixed")
+    assert.deepEqual(app.view?.data, ["user: Fix the build", "notice: The tests passed", "assistant: Fixed"], kind)
+  }
+})
+
+test("a message taken back from the queue is not read from a later notification that repeats its words", async () => {
+  const app = session()
+  await app.start()
+  await app.prompt("1", "Fix the build")
+  await app.emit("prompt.submit", { text: "tests", origin: { kind: "composer" }, turnId: "1" })
+  await app.deliver("9", "task-notification", "The tests passed")
+  assert.deepEqual(app.view?.data, ["user: Fix the build"])
+})
+
+test("a skill the person starts is read at once, like a typed request", async () => {
+  const app = session()
+  await app.start()
+  const text = "<command-message>review</command-message>\n<command-name>/review</command-name>"
+  app.rows.push({ uuid: "1", role: "user", text })
+  await app.emit("session.append", { door: "command", uuid: "1", origin: { kind: "composer" }, message: { content: text } })
+  await app.emit("turn.start", { turnId: "1" })
+  assert.deepEqual(app.view?.data, ["user: /review"])
 })
 
 test("open work gets a reminder once the model stops, but not while something else will wake it", async () => {
@@ -201,6 +236,53 @@ test("a cleared session starts empty and is followed again", async () => {
   app.view = null
   await app.prompt("2", "Write the notes")
   assert.deepEqual(app.view, { ...app.view!, data: ["user: Write the notes"], cursor: "2", busy: false })
+})
+
+test("a rewind drops the look at the removed turn, and reads again what the restored view has not seen", async () => {
+  const app = session()
+  await app.start()
+  await app.prompt("1", "Fix the build")
+  const restored = app.view
+  await app.finish("2", "Fixed")
+  const answer = app.reply
+  let release = () => {}
+  app.reply = prompt => new Promise(resolve => { release = () => resolve(answer(prompt)) })
+  await app.prompt("3", "Delete the tests")
+  await app.emit("session.load", {}, () => {
+    app.rows.length = 2
+    app.view = restored
+    return { id: "session" }
+  })
+  release()
+  await settle()
+  assert.deepEqual(app.view?.data, ["user: Fix the build"])
+  app.reply = answer
+  await app.prompt("4", "Write the notes")
+  assert.deepEqual(app.view?.data, ["user: Fix the build", "assistant: Fixed", "user: Write the notes"])
+})
+
+test("a rewind to a view that was saved during a look does not show an update", async () => {
+  const app = session()
+  await app.start()
+  await app.prompt("1", "Fix the build")
+  await app.emit("session.load", {}, () => {
+    app.view = { ...app.view!, busy: true }
+    return { id: "session" }
+  })
+  assert.equal(app.view?.busy, false)
+})
+
+test("a rewind that another plugin refuses keeps the running look", async () => {
+  const app = session()
+  await app.start()
+  const answer = app.reply
+  let release = () => {}
+  app.reply = prompt => new Promise(resolve => { release = () => resolve(answer(prompt)) })
+  await app.prompt("1", "Fix the build")
+  await app.emit("session.load", {}, () => ({ skip: "on hold" }))
+  release()
+  await settle()
+  assert.deepEqual(app.view?.data, ["user: Fix the build"])
 })
 
 test("a subagent and a script run start no look", async () => {
