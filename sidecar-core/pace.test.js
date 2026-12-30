@@ -20,9 +20,9 @@ function paced(t) {
   const checks = [];
   return {
     checked, sleeps, checks,
-    /** @param {string} id */
-    async turn(id) {
-      void pace(id, () => { checks.push(id); });
+    /** @param {string} id @param {number} [spokeAt] */
+    async turn(id, spokeAt) {
+      void pace(id, () => { checks.push(id); }, spokeAt);
       await settle();
     },
     /** @param {number} now */
@@ -43,7 +43,7 @@ test("the first check runs at once, and turns within the interval share the next
   await app.turn("a");
   await app.turn("b");
   assert.deepEqual(app.checks, ["a", "b"]);
-  assert.deepEqual(app.sleeps.map(({ ms }) => ms), [300]);
+  assert.deepEqual(app.sleeps.map(({ ms }) => ms), [300, 300]);
   await app.at(1_300);
   assert.deepEqual(app.checks, ["a", "b", "a"]);
 });
@@ -58,6 +58,23 @@ test("a manual check starts a new interval", async (t) => {
   assert.equal(app.sleeps[0].ms, 200);
   await app.at(1_500);
   assert.deepEqual(app.checks, ["a"]);
+});
+
+test("the wait doubles while the person is away, and their next message ends that", async (t) => {
+  const app = paced(t);
+  app.checked.a = 1_000;
+  await app.turn("a", 0);
+  assert.equal(app.sleeps[0].ms, 1_000);
+  await app.at(2_000);
+  assert.deepEqual(app.checks, ["a"]);
+  app.checked.a = 2_000;
+  await app.turn("a", 0);
+  assert.equal(app.sleeps[0].ms, 2_000);
+  t.mock.timers.setTime(2_100);
+  await app.turn("a", 2_050);
+  assert.equal(app.sleeps[1].ms, 200);
+  await app.at(2_300);
+  assert.deepEqual(app.checks, ["a", "a"]);
 });
 
 test("a cleared session does not wait for the interval of the conversation before it", async (t) => {

@@ -49,16 +49,13 @@ const REVISE = `Revise the current summary. It covers the session up to the new 
 
 Return only {"unchanged":true} if the current summary covers the latest goal, approach, findings and results and follows this format and voice. Otherwise write a full pitch. Rewrite first-person narration or a progress report even when the facts have not changed. When rewriting for voice alone, keep the relevant "results" table intact.`
 
+/** The summary already covers the earlier messages, so only the last request comes with it. */
 export function evidence(previous: Summary | null, { earlier, unread }: Look) {
-  const recent = transcriptExcerpt(earlier, 4_000)
   const latest = transcriptExcerpt(unread, 12_000)
-  const request = unread.findLast(message => message.role === "user") ?? earlier.findLast(message => message.role === "user")
-  // A tool-heavy turn can push the last request out of both excerpts.
-  const missing = request && !earlier.includes(request, recent.omitted) && !unread.includes(request, latest.omitted)
+  const request = [...earlier, ...unread].findLast(message => message.role === "user")
   return [
     previous && `Current summary:\n${JSON.stringify(previous)}`,
-    missing && `Last user request:\n${shorten(request.text, 3_000)}`,
-    recent.text && `Earlier conversation:\n${recent.text}`,
+    request && !unread.includes(request, latest.omitted) && `Last user request:\n${shorten(request.text, 1_000)}`,
     `New conversation:\n${latest.text}`,
   ].filter(Boolean).join("\n\n")
 }

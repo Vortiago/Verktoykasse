@@ -43,6 +43,7 @@ export const register: Register = (on, options) => {
   })
 
   on("ui.render", { plugin: "summary-sidecar", component: "card" }, async ($, e) => {
+    follower.drawn()
     const { Box, Button, Markdown, Text } = $.ui.resolve(e)
     const view = await read($, saved)
     const summary = view?.data

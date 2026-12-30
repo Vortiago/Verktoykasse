@@ -2,37 +2,41 @@
 
 /**
  * @param {object} parts
- * @param {number} parts.intervalMs
+ * @param {number} parts.intervalMs The shortest time between two checks.
  * @param {(sessionID: string) => number | undefined | Promise<number | undefined>} parts.checkedAt
  * @param {(ms: number) => Promise<unknown>} parts.sleep Rejects when the host stops.
  */
 export function createPace({ intervalMs, checkedAt, sleep }) {
-  /** @type {Set<string>} */
-  const waiting = new Set();
+  /** @type {Map<string, symbol>} */
+  const latest = new Map();
 
-  /** @param {string} sessionID */
-  async function remaining(sessionID) {
+  /** @param {string} sessionID @param {number} spokeAt */
+  async function remaining(sessionID, spokeAt) {
     const last = await checkedAt(sessionID);
+    if (last === undefined) return 0;
+    // While the person is away, each wait is as long as the time they had been away at the last check.
+    const span = Math.max(intervalMs, last - spokeAt);
     // A clock that was set back must not stop the checks.
-    return last === undefined ? 0 : Math.min(intervalMs, last + intervalMs - Date.now());
+    return Math.min(span, last + span - Date.now());
   }
 
-  /** Runs `check` now, or once when the interval since the last check is over.
-   * @param {string} sessionID @param {() => void} check */
-  return async function pace(sessionID, check) {
-    let wait = await remaining(sessionID);
-    if (wait > 0) {
-      if (waiting.has(sessionID)) return;
-      waiting.add(sessionID);
-      try {
-        // A manual check in the meantime starts a new interval.
-        for (; wait > 0; wait = await remaining(sessionID)) await sleep(wait);
-      } catch {
-        return;
-      } finally {
-        waiting.delete(sessionID);
+  /**
+   * Runs `check` when it is due. A later call for the same session replaces one that still waits.
+   * @param {string} sessionID @param {() => void} check
+   * @param {number} [spokeAt] The time of the last message from the person.
+   */
+  return async function pace(sessionID, check, spokeAt = Infinity) {
+    const call = Symbol(sessionID);
+    latest.set(sessionID, call);
+    try {
+      for (let wait; (wait = await remaining(sessionID, spokeAt)) > 0;) {
+        await sleep(wait);
+        if (latest.get(sessionID) !== call) return;
       }
+    } catch {
+      return;
     }
+    if (latest.get(sessionID) === call) latest.delete(sessionID);
     check();
   };
 }

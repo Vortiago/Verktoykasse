@@ -13,7 +13,7 @@ import { isOwnRootSession } from "../../sidecar-core/session.ts"
 import { describeSettings, readSettings } from "../../sidecar-core/settings.js"
 import { createSidecar, timeoutAfter, type Host, type Message } from "../../sidecar-core/sidecar.js"
 import { CHECK_INTERVAL_MS, summaryJob, type Summary } from "../../jobs/summary/index.ts"
-import { atTurnEnd, toMessages } from "./messages.ts"
+import { atTurnEnd, isUserRequest, toMessages } from "./messages.ts"
 import type { SummaryTimes } from "../../jobs/summary/timestamp.ts"
 import { SummarySidecar } from "./rpc.ts"
 
@@ -217,10 +217,12 @@ export default Plugin.define({
         }
         if (!(await follows(ctx, sessionID)) || signal.aborted) continue
         let messages
+        let spokeAt: number | undefined
         try {
           const infos = await ctx.session.context({ sessionID })
           if (signal.aborted) return
           messages = atTurnEnd(infos, event.created)
+          spokeAt = infos.findLast(isUserRequest)?.time?.created
         } catch {
           if (signal.aborted) return
           forget(sessionID)
@@ -232,7 +234,7 @@ export default Plugin.define({
         pending.set(sessionID, messages)
         void pace(sessionID, () => {
           if (pending.has(sessionID)) track(sessionID, sidecar.turnStopped(sessionID))
-        })
+        }, spokeAt)
       }
     }
 

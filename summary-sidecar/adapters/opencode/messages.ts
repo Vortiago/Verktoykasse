@@ -5,9 +5,9 @@ import type { Message } from "../../sidecar-core/sidecar.js"
 import { shorten } from "../../sidecar-core/transcript.js"
 
 const MESSAGE_CHARS = 6_000
-const RESULT_CHARS = 1_500
+const RESULT_CHARS = 500
 
-function isUserRequest(info: SessionMessageInfo) {
+export function isUserRequest(info: SessionMessageInfo) {
   return info.type === "user" && !isSidecarPrompt(info) && Boolean(info.text.trim())
 }
 

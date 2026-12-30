@@ -28,6 +28,7 @@ function session({ isInteractive = true, saved = null as View<string[]> | null, 
   const app = {
     rows, reminders, models,
     view: saved,
+    isCardShown: true,
     reply: async (prompt: string): Promise<object> => ({ isAnswered: true, text: `{"read":${prompt}}` }),
   }
   const $ = {
@@ -56,7 +57,10 @@ function session({ isInteractive = true, saved = null as View<string[]> | null, 
   const start = async () => {
     attachSession($ as never, follower, { isInteractive }, {
       load: async () => app.view,
-      update: async change => { app.view = change(app.view) },
+      update: async change => {
+        app.view = change(app.view)
+        if (app.isCardShown) follower.drawn()
+      },
     })
     await settle()
   }
@@ -188,6 +192,7 @@ test("with an interval, only the end of a turn starts a look, and later turns sh
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 })
   const app = session({ intervalMs: 300_000 })
   await app.start()
+  app.follower.drawn()
   await app.prompt("1", "Fix the build")
   await app.deliver("9", "composer", "And the title")
   assert.equal(app.models.length, 0)
@@ -204,9 +209,31 @@ test("with an interval, only the end of a turn starts a look, and later turns sh
   assert.deepEqual(app.view?.data.slice(3), ["user: Now the notes", "assistant: Written", "user: And the date", "assistant: Added"])
 })
 
+test("with an interval, a card that is not on the screen costs nothing until it is drawn", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 })
+  const app = session({ intervalMs: 300_000 })
+  app.isCardShown = false
+  await app.start()
+  await app.prompt("1", "Fix the build")
+  await app.finish("2", "Fixed")
+  assert.equal(app.models.length, 0)
+  app.follower.drawn()
+  await settle()
+  assert.equal(app.models.length, 1)
+  await app.prompt("3", "Now the notes")
+  await app.finish("4", "Written")
+  t.mock.timers.setTime(1_300_000)
+  await app.wake()
+  assert.equal(app.models.length, 1)
+  app.follower.drawn()
+  await settle()
+  assert.deepEqual(app.view?.data, ["user: Fix the build", "assistant: Fixed", "user: Now the notes", "assistant: Written"])
+})
+
 test("with an interval, a refresh looks at once", async () => {
   const app = session({ intervalMs: 300_000 })
   await app.start()
+  app.follower.drawn()
   await app.prompt("1", "Fix the build")
   await app.finish("2", "Fixed")
   app.follower.refresh()

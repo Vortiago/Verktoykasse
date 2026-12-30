@@ -30,7 +30,10 @@ export interface Parts<Data> {
   effort: "low" | "medium" | "high"
   timeout: { ms: number, problem: string }
   retryDelaysMs?: readonly number[]
-  /** Only the end of a turn starts a look, at most once in this time. Such a sidecar sends no reminders. */
+  /**
+   * For a sidecar that only shows something. A look starts at the end of a turn, at most once in this
+   * time, less often while the person is away, and only if they saw the card since the last look.
+   */
   intervalMs?: number
   readTool: Reading["readTool"]
 }
@@ -39,12 +42,16 @@ export interface Follower<Data> {
   parts: Parts<Data>
   /** Reads the conversation again, on the person's request. */
   refresh(): void
+  /** The card is on the screen. */
+  drawn(): void
   /** Undefined until a session is attached, and in a run without a person. */
   live?: Live
 }
 
 interface Live {
   refresh(): void
+  drawn(): void
+  personSpoke(): void
   /** `prompt` is the row that started the turn. */
   turnStarted(prompt?: string): void
   turnEnded(isAnswer: boolean): void
@@ -63,7 +70,7 @@ const MAX_REPLY_TOKENS = 8_192
 const PERSON: readonly string[] = ["composer", "bridge", "slack-ping"]
 
 export function createFollower<Data>(parts: Parts<Data>): Follower<Data> {
-  const follower: Follower<Data> = { parts, refresh: () => follower.live?.refresh() }
+  const follower: Follower<Data> = { parts, refresh: () => follower.live?.refresh(), drawn: () => follower.live?.drawn() }
   return follower
 }
 
@@ -82,6 +89,7 @@ export function followSession<Data>(on: On, follower: Follower<Data>) {
     const appended = await next(e)
     if (e.agentId) return appended
     const { kind } = e.origin
+    if (PERSON.includes(kind)) follower.live?.personSpoke()
     const content = queued.length ? JSON.stringify(e.message.content) : ""
     const included = queued.filter(one => one.kind === kind && content.includes(JSON.stringify(one.text).slice(1, -1)))
     queued = queued.filter(one => !included.includes(one))
@@ -137,6 +145,9 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
   let written: Promise<unknown> = Promise.resolve()
   let isRunning = false
   let looks = 0
+  let spokeAt: number | undefined
+  let isDrawn = false
+  let waitsForCard = false
   const requestFailed = `The ${model} request failed: `
 
   function write(change: Partial<View<Data>>) {
@@ -159,6 +170,14 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
   function look(start: () => Promise<void>) {
     if (!looks++) write({ busy: true })
     void start().finally(() => { if (!--looks) write({ busy: false }) })
+  }
+
+  function lookIfSeen() {
+    waitsForCard = !isDrawn
+    if (!isDrawn) return
+    // A look changes the view, so a card on the screen is drawn again.
+    isDrawn = false
+    look(() => sidecar.turnStopped(SESSION))
   }
 
   const host: Host = {
@@ -215,6 +234,11 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
   follower.live = {
     waitsForOthers: false,
     refresh: () => look(() => sidecar.refresh(SESSION)),
+    drawn() {
+      isDrawn = true
+      if (waitsForCard) lookIfSeen()
+    },
+    personSpoke() { spokeAt = Date.now() },
     turnStarted(prompt) {
       isRunning = true
       sidecar.turnStarted(SESSION)
@@ -223,7 +247,7 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
     },
     turnEnded(isAnswer) {
       isRunning = false
-      if (pace) void pace(SESSION, () => look(() => sidecar.turnStopped(SESSION)))
+      if (pace) void pace(SESSION, lookIfSeen, spokeAt)
       else look(() => isAnswer ? sidecar.turnEnded(SESSION) : sidecar.turnStopped(SESSION))
     },
     keepBeforeCompaction: () => sidecar.beforeCompaction(SESSION).catch(() => {}),
@@ -248,5 +272,6 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
     },
   }
   // The conversation can be older than the plugin, and a reload can cut a look off.
-  look(() => sidecar.turnStopped(SESSION))
+  if (pace) lookIfSeen()
+  else look(() => sidecar.turnStopped(SESSION))
 }

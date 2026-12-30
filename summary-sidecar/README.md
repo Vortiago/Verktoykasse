@@ -49,7 +49,8 @@ The plugin runs independently of `tasklist-sidecar`.
 ### Claude Code
 
 Open `/config` and set **Model** to `haiku`, `sonnet` or `opus`. The default is
-`haiku`. The sidecar runs on your Claude Code login at low effort.
+`sonnet`. Haiku costs less, but its summary drifts to the newest work in a long
+session. The sidecar runs on your Claude Code login at low effort.
 
 ### OpenCode
 
@@ -97,6 +98,11 @@ minutes. A turn is everything between a message and the end of the answer.
 Turns that end sooner share the next check. An interrupted or failed turn
 counts too.
 
+- **While you are away**, background jobs can keep a session busy. Each check
+  without a new message from you makes the wait longer, up to the time you have
+  been away. Your next message ends that.
+- **In Claude Code**, a check also waits until the card is on the screen.
+
 Click **Refresh** for a check at once, even during a long turn. In OpenCode,
 opening the dialog reads the saved summary. Press **Esc** or click **Close**
 to return to the session.
@@ -128,9 +134,9 @@ clears the warning.
 
 ## What the model sees
 
-Each check sends the saved summary and a bounded excerpt of the conversation
-to the configured model. The excerpt can include a compaction summary and
-output from successful shell commands. It excludes reasoning, system messages
+Each check sends the saved summary, your last request and a bounded excerpt
+of the new conversation to the configured model. The excerpt can include a
+compaction summary and output from successful shell commands. It excludes reasoning, system messages
 and tool inputs. The sidecar writes nothing to the conversation.
 
 One reply updates the headline, pitch and results together. The model can
