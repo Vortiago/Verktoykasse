@@ -5,7 +5,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { Status } from "../rpc.ts"
 import { label, watchReview } from "../status-line.ts"
 
-const idle: Status = { model: "koishi/current#low", state: "idle", files: [], findings: [], durationMs: 0 }
+const idle: Status = { model: "provider/model#low", state: "idle", files: [], findings: [], durationMs: 0 }
 const finding = { path: "time.js", line: 1, rule: "Dead code", reason: "Unused.", fix: "Remove it." }
 const settle = () => new Promise<void>(resolve => setImmediate(resolve))
 

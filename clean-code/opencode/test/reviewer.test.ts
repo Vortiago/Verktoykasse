@@ -42,8 +42,8 @@ test("session is the default and an override chooses its own variant", () => {
   assert.equal(optionsFor({ model: "session" }).model, undefined)
   assert.deepEqual(optionsFor({ model: "openai/gpt-6.2-sol#low" }).model,
     { providerID: "openai", id: "gpt-6.2-sol", variant: "low" })
-  assert.deepEqual(optionsFor({ model: "koishi/current#low" }).model,
-    { providerID: "koishi", id: "current", variant: "low" })
+  assert.deepEqual(optionsFor({ model: "provider/model#low" }).model,
+    { providerID: "provider", id: "model", variant: "low" })
   assert.deepEqual(optionsFor({ model: "local/team/model" }).model, { providerID: "local", id: "team/model" })
   for (const value of [true, {}, "", "missing", "a/b#", "a/#low", "a/b#x#y", "a/ b"]) {
     assert.throws(() => optionsFor({ model: value }), /model/)

@@ -84,7 +84,7 @@ async function host(t: TestContext, options = {}) {
 }
 
 test("the status follows a review and exposes only the findings queued for Build", async t => {
-  const app = await host(t, { model: "koishi/current#low" })
+  const app = await host(t, { model: "provider/model#low" })
   const started = Promise.withResolvers<void>()
   const finish = Promise.withResolvers<void>()
   app.reply(async () => {
@@ -96,7 +96,7 @@ test("the status follows a review and exposes only the findings queued for Build
   assert.equal((await app.status()).state, "idle")
   await app.write()
   assert.deepEqual(await app.status(), {
-    state: "pending", model: "koishi/current#low", durationMs: 0, files: [], findings: [],
+    state: "pending", model: "provider/model#low", durationMs: 0, files: [], findings: [],
   })
   assert.deepEqual(await app.status("ses_other"), {})
   assert.equal(app.calls.length, 0)
@@ -105,7 +105,7 @@ test("the status follows a review and exposes only the findings queued for Build
   await started.promise
   const running = await app.status()
   assert.equal(running.state, "running")
-  assert.equal(running.model, "koishi/current#low")
+  assert.equal(running.model, "provider/model#low")
   assert.ok(running.remainingMs && running.remainingMs >= 239_000)
   assert.deepEqual(running.files, [path])
   assert.deepEqual(running.findings, [])
@@ -155,7 +155,7 @@ test("only a successful tracked edit marks the current request pending, once", a
 })
 
 test("the pending dialog follows a change of Build model unless the reviewer has an override", async t => {
-  for (const override of [undefined, "koishi/current#low"]) {
+  for (const override of [undefined, "provider/model#low"]) {
     const app = await host(t, { model: override })
     await app.prompt()
     const primary = { agent: "build", kind: "primary", model }
@@ -381,7 +381,7 @@ test("a real Build request gets one queued synthetic note and the follow-up edit
 })
 
 test("a clean result with an override makes one model call after the background work finishes", async t => {
-  const app = await host(t, { model: "koishi/current#low" })
+  const app = await host(t, { model: "provider/model#low" })
   app.reply(async () => ({ findings: [] }))
   await app.prompt()
   await app.write()
@@ -392,7 +392,7 @@ test("a clean result with an override makes one model call after the background 
   await app.run("experimental.step", { first: true })
   await app.idle()
   await app.emit()
-  assert.deepEqual(app.calls.map(call => call.model), [{ providerID: "koishi", id: "current", variant: "low" }])
+  assert.deepEqual(app.calls.map(call => call.model), [{ providerID: "provider", id: "model", variant: "low" }])
   assert.deepEqual(app.notes, [])
 })
 

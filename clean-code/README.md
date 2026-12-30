@@ -73,7 +73,7 @@ choose a separate reviewer, edit the entry in `plugins` in `opencode.jsonc`:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `model` | `"session"` | `provider/model` uses that model's default variant. `provider/model#variant` selects a variant, for example `koishi/current#low`. |
+| `model` | `"session"` | `provider/model` uses that model's default variant. `provider/model#variant` selects a variant, for example `provider/model#low`. |
 | `timeoutMs` | `240000` | Time for all reviewer calls and lookups together, including time in a provider queue. |
 
 **Choose a provider you trust with the project's source.** A fixed model
