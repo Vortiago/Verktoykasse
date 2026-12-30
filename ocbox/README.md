@@ -10,7 +10,7 @@ Use Linux with OpenCode 2.6.7, rootless Podman, `pasta` with `--splice-only`, cg
 Keep the full Verktoykasse checkout. Sign in to OpenCode and configure Git on the host.
 
 Add the absolute path of `ocbox` to `plugins` in `~/.config/opencode/opencode.jsonc`.
-One entry supplies the [skill](skills/ocfleet/SKILL.md), tools and sidebar.
+One entry supplies the **Coordinator** agent, [skill](skills/ocfleet/SKILL.md), tools and sidebar.
 
 ```json
 { "plugins": ["/path/to/Verktoykasse/ocbox"] }
@@ -22,13 +22,13 @@ Save a trusted profile as `~/.config/ocbox/projects/Demo.json`:
 ```json
 {
   "directory": "/path/to/Demo",
-  "model": "openai/gpt-6.2-sol#medium",
+  "model": "openai/model#medium",
   "repository": "owner/Demo",
   "reviewModel": "provider/reviewer#low"
 }
 ```
 
-Replace `provider/reviewer#low` with a model and effort available on your host. Omit `reviewModel` to disable reviewed web requests.
+Replace both model names and efforts with ones available on your host. Omit `reviewModel` to disable reviewed web requests.
 
 Build the image after each recipe change:
 
@@ -39,9 +39,14 @@ bash "$launcher" build --project Demo
 
 ## Delegate
 
-> @ocfleet Start a Demo thread with GPT-6.2 Sol at medium effort. Summarise README.md and show me the reply.
+Press **Shift+Tab** until **Coordinator** appears. **Build** stays the default. Switching agents keeps the session and its threads.
 
-The coordinator uses `spawn_thread`, `thread_result` and `send_thread`. Reuse the same request ID for a retry.
+> Start a Demo thread to check the installation guide. Save the plan and review the changes.
+
+Coordinator can ask questions, keep a plan for this session and review its threads' conversations and Git changes.
+With `repository` and a signed-in `gh` on the host, it can also read their pull requests, diffs, comments and CI results.
+It has no host shell, general file tools or subagents. In Build, use `@ocfleet` to delegate without switching agents.
+
 Open **Threads** or type `/threads` to see thread titles, progress and permission waits. `/workers` remains an alias.
 Threads without an assigned title use the summary headline, current task or project name.
 **Idle** means the turn ended. Press `r` to choose an assignment to **Resolve** or **Reopen**.

@@ -16,6 +16,10 @@ else
 fi
 bash test-monitor.sh
 bash test-messages.sh
+bash test-review.sh
+if command -v opencode >/dev/null && command -v node >/dev/null; then
+  node --test coordinator-server.mjs
+fi
 if command -v tmux >/dev/null && command -v opencode >/dev/null; then
   bash test-tui.sh
 else

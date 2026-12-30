@@ -12,6 +12,9 @@ Usage: bash ocbox.sh build [--project NAME]
        bash ocbox.sh spawn [--project NAME] [--model PROVIDER/MODEL[#EFFORT]] [--allow-work] [--title TITLE] [--request-id ID] [--] [TASK]
        bash ocbox.sh list [--threads]
        bash ocbox.sh monitor COORDINATOR_SESSION
+       bash ocbox.sh overview
+       bash ocbox.sh conversation WORKER [CURSOR]
+       bash ocbox.sh review WORKER changes|pr|diff|comments OFFSET
        bash ocbox.sh messages WORKER COORDINATOR_SESSION WORKER_SESSION [CURSOR]
        bash ocbox.sh send WORKER TASK | result WORKER [--thread] | destroy WORKER
        bash ocbox.sh resolve WORKER | reopen WORKER
@@ -589,6 +592,9 @@ send_follow_up() {
   echo "$prompt"
 }
 
+# shellcheck source=coordinator/review.sh
+source "$here/coordinator/review.sh"
+
 case ${1:-} in
   ''|-h|--help) usage; exit 0 ;;
   build|spawn) ;;
@@ -602,6 +608,16 @@ case ${1:-} in
     [[ $# == 2 && $2 =~ ^ses_[a-zA-Z0-9]+$ ]] || fail 'expected monitor COORDINATOR_SESSION'
     monitor "$2"
     exit 0 ;;
+  overview)
+    [[ $# == 1 && ${OPENCODE_SESSION_ID:-} =~ ^ses_[a-zA-Z0-9]+$ ]] || fail 'expected a coordinator session for overview'
+    coordinator_overview "$OPENCODE_SESSION_ID"
+    exit 0 ;;
+  conversation) [[ $# == 2 || ($# == 3 && -n $3) ]] || fail 'expected conversation WORKER [CURSOR]' ;;
+  review)
+    [[ $# == 4 && $3 =~ ^(changes|pr|diff|comments)$ && $4 =~ ^(0|[1-9][0-9]{0,15})$ ]] ||
+      fail 'expected review WORKER changes|pr|diff|comments OFFSET'
+    [[ ${OPENCODE_SESSION_ID:-} =~ ^ses_[a-zA-Z0-9]+$ && ${OCBOX_SESSION:-} =~ ^ses_[a-zA-Z0-9]+$ ]] ||
+      fail 'expected a coordinator and thread session for review' ;;
   messages) [[ $# == 4 || ($# == 5 && -n $5) ]] || fail 'expected messages WORKER COORDINATOR_SESSION WORKER_SESSION [CURSOR]' ;;
   send) [[ $# == 3 ]] || fail 'expected send WORKER TASK' ;;
   rename) [[ $# == 3 ]] || fail 'expected rename WORKER TITLE' ;;
@@ -630,6 +646,10 @@ case $action in
     fi
     ;;
   list) list_workers ;;
+  conversation) conversation "$@" ;;
+  review)
+    select_owned_worker "$1"
+    review_thread "$record" "$container" "$2" "$3" ;;
   messages) messages "$@" ;;
   destroy) select_owned_worker "$1"; remove_worker ;;
   send|resolve|reopen)

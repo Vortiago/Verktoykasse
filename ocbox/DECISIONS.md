@@ -8,6 +8,27 @@ The thread owns investigation, implementation, tests and delivery. Route follow-
 On a launch-only request, confirm the thread and stop. If the launch fails, report the blocker. Never substitute local work or subagents.
 Closing the terminal leaves delegated work running within approved limits. Permission changes still require approval.
 
+## 30 December 2026: the Coordinator agent
+
+The [server plugin](https://opencode.ai/docs/build/plugins/server#agent) registers [Coordinator](coordinator/agent.ts) as an optional [primary agent](https://opencode.ai/docs/agents).
+Keep the current model, default agent and any existing agent with the same ID. The session owns the threads across agent switches.
+The [instructions](coordinator/instructions.md) give investigation and delivery to the thread. Build keeps the ocfleet skill for occasional delegation.
+
+OpenCode 2.6.7 gives new agents broad [permissions](https://opencode.ai/docs/permissions). The last matching rule wins.
+Deny all actions first. Allow questions, the four thread tools and the four [Coordinator tools](coordinator/tools.ts).
+Ask for approval when a launch requests `allowWork`. Filter the model's tools and check each call before execution.
+Keep the plan and decisions in plugin storage under the session ID. The model cannot choose a host path.
+
+The [review commands](coordinator/review.sh) check the owner and thread session. Conversation pages omit tool logs and mark shortened messages.
+Each review page holds up to 24,000 characters. The next byte offset starts at the next complete UTF-8 character.
+Run Git inside the worker against its starting revision. Take the GitHub repository from the host profile and the branch from the worker ID.
+A branch can have several pull requests. Prefer its open pull request and exclude forks.
+
+OpenCode presents [synthetic messages](https://opencode.ai/docs/build/plugins/server#sessions) to the model as user input.
+Record when a session uses Coordinator. After an agent switch, check the stored message types since the last idle marker or switch.
+An automatic update gets no tools. A new user prompt restores the selected agent's tools.
+The [private server test](test/coordinator-server.mjs) checks the actual model requests and the approval prompt with a local provider.
+
 ## 30 December 2026: activity and resolution
 
 Atle follows the [Idle and Resolved distinction in Claude Code Projects](https://code.claude.com/docs/en/claude-projects#see-what-needs-you-in-overview).
@@ -27,7 +48,7 @@ Check the published result directly for routine status updates. Use `steer` for 
 A checkout called `main` can contain many assignments. A follow-up can change the summary headline while the assignment stays the same.
 Give the OpenCode session a short assignment title at launch. A retry keeps the existing name, including any manual rename.
 Use the summary headline when there is no title, then the current task or project name.
-Only the coordinator's `monitor` returns titles and summaries. Keep the public listing free of conversation text.
+Only the owning coordinator gets titles and summaries from `monitor` and `list_threads`. Keep the public listing free of conversation text.
 The terminal calls the sessions **Threads**. A worker is the container that runs a thread. Keep `/workers` as an alias for `/threads`.
 
 ## 29 December 2026: model and repository access

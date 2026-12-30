@@ -94,6 +94,8 @@ jq -e '.cursor == {next:null}
   and .data[0].type == "assistant" and (.data[0].time.created | type) == "number"
   and all(.data[]; has("native") or has("credentialID") | not)' <<<"$page" >/dev/null
 [[ $page != *"$(<"$record/password")"* && $page != *"$url"* ]]
+OCBOX_SESSION="$session" ocbox conversation "$worker" | jq -e '
+  [.data[].text] == ["received blue-607", "Reply with the token: blue-607"] and .cursor.next == null' >/dev/null
 if ocbox messages "$worker" ses_other "$session" >"$tmp/out" 2>/dev/null; then exit 1; fi
 [[ ! -s $tmp/out ]]
 if ocbox messages "$worker" "$OPENCODE_SESSION_ID" "$other_session" >"$tmp/out" 2>/dev/null; then exit 1; fi
@@ -205,6 +207,8 @@ echo 'ok: an accepted follow-up reopens the assignment and a failed send preserv
 page=$(ocbox messages "$worker" "$OPENCODE_SESSION_ID" "$session")
 cursor=$(jq -er '.cursor.next' <<<"$page")
 earlier=$(ocbox messages "$worker" "$OPENCODE_SESSION_ID" "$session" "$cursor")
+OCBOX_SESSION="$session" ocbox conversation "$worker" "$cursor" | jq -e '
+  .data[-1].text == "Reply with the token: blue-607" and all(.data[]; .type == "assistant" or .type == "user")' >/dev/null
 jq -es '
   .[0].data[0].content[0].text == "received red-509" and .[1].cursor.next == null
   and .[1].data[-1].text == "Reply with the token: blue-607"

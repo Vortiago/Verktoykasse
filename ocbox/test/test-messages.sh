@@ -41,3 +41,15 @@ jq -e '.cursor == {next:"a/b+c="} and [.data[].type] == ["assistant","shell","sy
   and .data[2].description == "Note" and .data[2].text == "Reminder"
   and .data[3].files[0].name == "targets.md" and .data[3].metadata.source == "tasklist-sidecar"' <<<"$page" >/dev/null
 echo 'ok: worker pages contain only visible messages, tool calls and the older page cursor'
+
+# shellcheck source=../coordinator/review.sh
+source ../coordinator/review.sh
+messages() {
+  echo "$page"
+}
+conversation ocbox-12345678 | jq -e '
+  . == {data:[{id:"msg_5",type:"assistant",text:"Checked."}],cursor:{next:"a/b+c="}}' >/dev/null
+page=$(jq -cn '{data:[{type:"user",text:("a"*14000)},{type:"assistant",content:[{type:"text",text:("b"*12000)}]}],cursor:{next:null}}')
+conversation ocbox-12345678 | jq -e '
+  [.data[].text | length] == [12000,12000] and .data[0].truncated and (.data[1] | has("truncated") | not)' >/dev/null
+echo 'ok: Coordinator conversation pages omit tool logs and flag shortened messages'

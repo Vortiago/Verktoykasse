@@ -1,7 +1,8 @@
-// One OpenCode plugin provides both the coordinator tools and the ocfleet skill.
+// The ocfleet plugin supplies the Coordinator agent, thread tools and skill.
 import { readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import { Plugin, Skill } from "@opencode/plugin"
+import { registerCoordinator } from "./coordinator/agent.ts"
 import { launcherPath, registerThreads } from "./threads.ts"
 
 export default Plugin.define({
@@ -10,6 +11,7 @@ export default Plugin.define({
     const path = fileURLToPath(new URL("./skills/ocfleet/SKILL.md", import.meta.url))
     const instructions = await readFile(path, "utf8")
     await registerThreads(ctx)
+    await registerCoordinator(ctx)
     await ctx.skill.transform(editor => {
       if (editor.get("ocfleet")) return
       editor.add({

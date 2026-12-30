@@ -34,7 +34,7 @@ expect_text() {
 }
 
 mkdir -p .config/opencode "$plugin"
-cp -r "$source_dir"/{package.json,index.ts,threads.ts,sidebar.ts,tui.tsx,skills} "$plugin/"
+cp -r "$source_dir"/{package.json,index.ts,threads.ts,sidebar.ts,tui.tsx,skills,coordinator} "$plugin/"
 # The terminal runs in a private home with no Podman state. Only the launcher is a fixture.
 cat >"$plugin/ocbox.sh" <<'FIXTURE'
 set -eu
@@ -71,6 +71,12 @@ isolated opencode api --standalone get "/api/session/$session/message" | jq -e \
 echo 'ok: the plugin supplies the ocfleet skill and the local launcher without a separate install'
 terminal new-session -d -s ocbox -x 160 -y 40 opencode --standalone --session "$session"
 expect_text 'Threads · 0 +/threads'
+expect_text 'Build ·'
+terminal send-keys -t ocbox BTab
+expect_text 'Plan ·'
+terminal send-keys -t ocbox BTab
+expect_text 'Coordinator ·'
+echo 'ok: Build remains the default and Shift+Tab selects Coordinator beside Plan'
 open_panel() {
   terminal send-keys -t ocbox -l "$1"
   expect_text '/(threads|workers) +Show threads'
@@ -97,3 +103,8 @@ terminal send-keys -t ocbox Enter
 expect_text 'Idle'
 [[ ! -e $tmp/resolved ]]
 echo 'ok: /workers still opens the panel to resolve and reopen a thread without a checklist'
+terminal send-keys -t ocbox Escape
+expect_text 'Threads · 1 +/threads'
+terminal send-keys -t ocbox BTab
+expect_text '(Build|Plan) ·'
+echo 'ok: Shift+Tab switches away from Coordinator in the same session'

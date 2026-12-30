@@ -12,12 +12,12 @@ const modelPattern = "^openai/[A-Za-z0-9._-]+#[A-Za-z0-9_-]+$"
 const workerPattern = "^ocbox-[A-Za-z0-9]{8}$"
 const sessionPattern = "^ses_[A-Za-z0-9]+$"
 const message = { type: "string", minLength: 1, maxLength: 24000 }
-const thread = {
+export const thread = {
   worker: { type: "string", pattern: workerPattern },
   session: { type: "string", pattern: sessionPattern },
 }
 
-type Target = { worker: string, session: string }
+export type Target = { worker: string, session: string }
 type Caller = { sessionID: string, signal?: AbortSignal }
 export type ResolutionAction = "resolve" | "reopen"
 type Launch = { project: string, model: string, task: string, requestID: string, allowWork?: boolean, title?: string }
@@ -32,12 +32,12 @@ function checkMessage(text: string) {
   }
 }
 
-function checkTarget({ worker, session }: Target) {
+export function checkTarget({ worker, session }: Target) {
   check(worker, workerPattern, "worker")
   check(session, sessionPattern, "worker session")
 }
 
-async function assertPermission(ctx: Plugin.Context, call: ToolContext, action: string, resource: string, metadata: object) {
+export async function assertPermission(ctx: Plugin.Context, call: ToolContext, action: string, resource: string, metadata: object) {
   check(call.sessionID, sessionPattern, "coordinator session")
   await ctx.permission.assert({
     action, resources: [resource], sessionID: call.sessionID, agent: call.agent, metadata: { ...metadata },
@@ -45,7 +45,7 @@ async function assertPermission(ctx: Plugin.Context, call: ToolContext, action: 
   })
 }
 
-async function invoke(launcher: string, call: Caller, session: string, args: string[]) {
+export async function invoke(launcher: string, call: Caller, session: string, args: string[]) {
   const env = { ...process.env, OPENCODE_SESSION_ID: call.sessionID, OCBOX_SESSION: session }
   try {
     const { stdout } = await run("bash", [launcher, ...args], { env, signal: call.signal, timeout: 120_000 })
