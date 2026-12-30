@@ -50,16 +50,16 @@ export function formatTasks(tasks) {
  * tasks and results.
  * @param {TaskList} list
  * @param {readonly unknown[]} changes
- * @param {{ unread: Message[], earlier: Message[] }} look
+ * @param {{ unread: Message[], earlier: Message[], isRefresh?: boolean }} look
  */
-export function applyChanges(list, changes, { unread, earlier }) {
+export function applyChanges(list, changes, { unread, earlier, isRefresh }) {
   if (!changes.length) return { list, applied: [], rejected: [] };
   const messages = [...earlier, ...unread].map(({ role, text }) => ({ role, text: comparable(text) }));
   // A reply can change the same task twice. Only messages after a pause can justify a restart.
   const resumeFrom = new Map(list.tasks.filter((task) => isPaused(task.status)).map((task) => [task.id, earlier.length]));
   // A fresh request can repeat finished work. Two additions in one reply are still duplicates.
   const priorCompletions = new Set(list.tasks.filter((task) => !isOpen(task)));
-  const conversation = { messages, firstNew: earlier.length, resumeFrom, priorCompletions };
+  const conversation = { messages, firstNew: earlier.length, resumeFrom, priorCompletions, isRefresh };
 
   let next = list;
   /** @type {unknown[]} */
@@ -78,10 +78,10 @@ export function applyChanges(list, changes, { unread, earlier }) {
 }
 
 /** @typedef {{ role: Role, text: string }[]} Messages The text is `comparable`. */
-/** @typedef {{ messages: Messages, firstNew: number, resumeFrom: Map<string, number>, priorCompletions: Set<Task> }} Conversation */
+/** @typedef {{ messages: Messages, firstNew: number, resumeFrom: Map<string, number>, priorCompletions: Set<Task>, isRefresh?: boolean }} Conversation */
 
 /** @param {TaskList} list @param {Record<string, unknown>} change @param {Conversation} conversation @returns {TaskList} */
-function applyChange(list, change, { messages, firstNew, resumeFrom, priorCompletions }) {
+function applyChange(list, change, { messages, firstNew, resumeFrom, priorCompletions, isRefresh }) {
   switch (change.op) {
     case "add": {
       const startsPaused = isPaused(change.status);
@@ -99,8 +99,9 @@ function applyChange(list, change, { messages, firstNew, resumeFrom, priorComple
       const task = findTask(list, change.id);
       const status = STATUS_BY_OP[change.op];
       const pauses = isPaused(status);
-      const from = change.op === "complete" ? 0 : resumeFrom.get(task.id);
-      const quote = findQuote(change.evidence, messages, RESULT_ROLES, from ?? (pauses ? firstNew : 0));
+      const needsNewQuote = pauses || (isRefresh && !isOpen(task));
+      const from = resumeFrom.get(task.id) ?? (needsNewQuote ? firstNew : 0);
+      const quote = findQuote(change.evidence, messages, RESULT_ROLES, change.op === "complete" ? 0 : from);
       if (pauses) resumeFrom.set(task.id, quote.index + 1);
       return setStatus(list, task, status);
     }
@@ -120,10 +121,11 @@ function applyChange(list, change, { messages, firstNew, resumeFrom, priorComple
 function addTask({ tasks, nextID }, { subject, status = "pending" }, source, priorCompletions) {
   if (typeof subject !== "string" || !subject.trim()) throw new Error("expected a subject, got none");
   if (!isStatus(status)) throw new Error(`expected status ${STATUSES.join(", ")}, got ${JSON.stringify(status)}`);
-  const name = comparable(subject);
+  const label = oneLine(subject);
+  const name = comparable(label);
   const known = tasks.find((task) => !priorCompletions?.has(task) && comparable(task.subject) === name);
   if (known) throw new Error(`already on the list as #${known.id}`);
-  const task = withStatus(tasks, { id: String(nextID), subject: oneLine(subject), source }, status);
+  const task = withStatus(tasks, { id: String(nextID), subject: label, source }, status);
   return { tasks: [...tasks, task], nextID: nextID + 1 };
 }
 

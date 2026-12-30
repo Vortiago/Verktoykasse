@@ -10,14 +10,17 @@ export const REMINDER_METADATA = reminderMetadata("tasklist-sidecar")
 type AssistantMessage = Extract<SessionMessageInfo, { type: "assistant" }>
 type ToolPart = Extract<AssistantMessage["content"][number], { type: "tool" }>
 
-/** Leaves out what says nothing about the work, such as a model switch or a compaction summary. */
-export function toMessages(infos: readonly SessionMessageInfo[]): Message[] {
+/** Only an explicit review can use a compaction summary as evidence of earlier results. */
+export function toMessages(infos: readonly SessionMessageInfo[], mode?: "refresh"): Message[] {
   return infos.flatMap((info): Message[] => {
     switch (info.type) {
       case "user":
         return [message(info.id, promptRole(info), info.text)]
       case "synthetic":
         return [message(info.id, "notice", info.text)]
+      case "compaction":
+        if (mode !== "refresh" || info.status !== "completed" || !info.summary.trim()) return []
+        return [{ ...message(info.id, "notice", info.summary), contextOnly: true }]
       case "assistant":
         return assistantMessages(info)
       default:

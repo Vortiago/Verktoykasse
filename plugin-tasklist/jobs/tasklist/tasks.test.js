@@ -44,6 +44,14 @@ test("the same subject is not added twice", () => {
   assert.match(apply([add({ subject: "fix the  login bug" })], list).rejected[0].reason, /already/);
 });
 
+test("the same long subject cannot be added again when a review sees its shortened name", () => {
+  const change = add({ subject: "Investigate the login failure ".repeat(8), status: "completed" });
+  const { list } = apply([change]);
+  const result = applyChanges(list, [change], { earlier: [REQUEST], unread: [], isRefresh: true });
+  assert.deepEqual(result.list, list);
+  assert.match(result.rejected[0].reason, /already/);
+});
+
 test("a fresh request can repeat finished work without reopening the earlier result", () => {
   const { list } = apply([add({ status: "completed" })]);
   const again = message("user", "Fix the login bug on the release branch");
@@ -83,6 +91,20 @@ test("start, complete and drop change the task they name", () => {
 test("start reopens a completed task", () => {
   const { list } = apply([add({ status: "completed" })]);
   assert.equal(apply([{ op: "start", id: "1", evidence: "fix the login bug" }], list).list.tasks[0].status, "in_progress");
+});
+
+test("Refresh cannot undo a completion in the same reply with an earlier request", () => {
+  const { list } = apply([add()]);
+  const done = message("assistant", "The login tests passed");
+  const changes = [
+    { op: "complete", id: "1", evidence: done.text },
+    { op: "start", id: "1", evidence: "fix the login bug" },
+    add({ subject: "Update the README", status: "completed", evidence: "update the README" }),
+    { op: "start", id: "2", evidence: "update the README" },
+  ];
+  const result = applyChanges(list, changes, { earlier: [REQUEST, done], unread: [], isRefresh: true });
+  assert.deepEqual(result.list.tasks.map(task => task.status), ["completed", "completed"]);
+  assert.equal(result.rejected.length, 2);
 });
 
 test("completion order follows accepted changes without moving tasks or counting a repeat", () => {

@@ -9,6 +9,7 @@ import { createFileStore } from "../sidecar-core/file-store.js"
 import { textGenerator } from "../sidecar-core/generate.ts"
 import { claimLocation } from "../sidecar-core/ownership.ts"
 import { createPace } from "../sidecar-core/pace.js"
+import { runRequest } from "../sidecar-core/request.ts"
 import { isOwnRootSession } from "../sidecar-core/session.ts"
 import { describeStatus, readSettings } from "../sidecar-core/settings.js"
 import { createSidecar, timeoutAfter, type Host, type Message } from "../sidecar-core/sidecar.js"
@@ -69,21 +70,6 @@ function readTimeout(minutes: unknown = DEFAULT_TIMEOUT_MINUTES) {
   return timeoutAfter(minutes, "Summary update")
 }
 
-// An operation can ignore cancellation. Release the Refresh button even if its promise never settles.
-async function runRequest<T>(signal: AbortSignal, problem: string, request: () => Promise<T>) {
-  signal.throwIfAborted()
-  const cancelled = Promise.withResolvers<never>()
-  const cancel = () => cancelled.reject(signal.reason)
-  signal.addEventListener("abort", cancel)
-  try {
-    return await Promise.race([request(), cancelled.promise])
-  } catch (cause) {
-    throw new Error(problem, { cause })
-  } finally {
-    signal.removeEventListener("abort", cancel)
-  }
-}
-
 export default Plugin.define({
   id: "summary-sidecar",
   async setup(ctx) {
@@ -111,7 +97,7 @@ export default Plugin.define({
         const next = pending.get(sessionID)
         pending.delete(sessionID)
         if (next) return next
-        return runRequest(stop, PROBLEMS.read, async () => toMessages(await ctx.session.context({ sessionID }, { signal: stop })))
+        return runRequest(stop, async () => toMessages(await ctx.session.context({ sessionID }, { signal: stop })), PROBLEMS.read)
       },
       save(sessionID, state) {
         const previous = savedSummary(sessionID)
@@ -127,7 +113,7 @@ export default Plugin.define({
       },
       generate(prompt, signal, sessionID) {
         pace.modelCalled(sessionID)
-        return runRequest(signal, PROBLEMS.model, () => generateText(prompt, signal))
+        return runRequest(signal, () => generateText(prompt, signal), PROBLEMS.model)
       },
       log(sessionID, entry) {
         if ("problem" in entry) setProblem(sessionID, entry.problem)

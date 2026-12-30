@@ -28,9 +28,11 @@ async function loadPlugin(sessionID: string, options: object = {}) {
   const hooks = new Map<string, Hook>()
   const stream = new TransformStream<object, object>()
   const writer = stream.writable.getWriter()
-  let methods: Record<string, (input: object) => Promise<object>> = {}
+  let methods: Record<string, (input: object, request: { signal: AbortSignal }) => Promise<object>> = {}
+  const caller = new AbortController()
   const looks: string[] = []
   const reminders: string[] = []
+  const updates: object[] = []
   const messages: object[] = [{ id: "m1", type: "user", text: "Fix the login bug", time: { created: 1 } }]
   const session = {
     id: sessionID, title: "Login work", agent: "build", outcome: "succeeded", location: { directory: "/work" },
@@ -51,7 +53,7 @@ async function loadPlugin(sessionID: string, options: object = {}) {
     rpc: {
       register: async (_contract: unknown, handlers: typeof methods) => {
         methods = handlers
-        return { events: { emit: async () => {} } }
+        return { events: { emit: async (type: string, data: object) => void updates.push({ type, data }) } }
       },
     },
     session: {
@@ -73,6 +75,7 @@ async function loadPlugin(sessionID: string, options: object = {}) {
   return {
     looks,
     reminders,
+    updates,
     messages,
     generate: context.experimental.generate,
     api: context.session,
@@ -102,7 +105,9 @@ async function loadPlugin(sessionID: string, options: object = {}) {
       }
     },
     idle: (background: object[] = []) => hooks.get("experimental.idle")?.({ sessionID, background }),
-    list: () => methods.list({ sessionID }) as Promise<WireList>,
+    list: () => methods.list({ sessionID }, caller) as Promise<WireList>,
+    refresh: (id = sessionID, request = caller) => methods.refresh({ sessionID: id }, request),
+    sendOpen: (id = sessionID, request = caller) => methods.sendOpen({ sessionID: id }, request) as Promise<{ count: number }>,
     runHook: async (name: string) => hooks.get(name)?.({ sessionID, system: [], messages: [] }),
     async emit(type: string, data: object = {}, event: object = {}) {
       const created = Date.now()
@@ -188,6 +193,325 @@ test("a list without a problem has no problem field, because the contract allows
   assert.ok(!("problem" in (await opencode.list())))
 })
 
+test("Refresh finds a missed result in read history without replaying the request or prompting the agent", async () => {
+  const app = await loadPlugin("refresh-history")
+  const evidence = "The login fix passed all checks."
+  const content = [evidence, ...Array(8).fill("x".repeat(4_000))].map(text => ({ type: "text", text }))
+  app.messages.push({ id: "a", type: "assistant", time: { completed: 2 }, content })
+  app.respondWith({ changes: [], waiting: "nobody" })
+  await app.emit("session.execution.succeeded")
+  assert.equal((await app.list()).tasks[0].status, "pending")
+  assert.ok(!app.looks.at(-1)!.includes(evidence))
+  const seen = store.load(app.session.id)!.seen
+
+  app.respondWith({
+    changes: [{ op: "complete", id: "1", evidence }], waiting: "nobody", review: [{ id: "1", state: "open", nudge: true }],
+  })
+  const before = app.looks.length
+  await app.refresh()
+  await new Promise(setImmediate)
+  assert.equal(app.looks.length, before + 1)
+  assert.ok(app.looks.at(-1)!.includes(evidence))
+  assert.doesNotMatch(app.looks.at(-1)!, /"nudge"/)
+  assert.equal((await app.list()).tasks[0].status, "completed")
+  assert.deepEqual(store.load(app.session.id)!.seen, seen)
+  assert.deepEqual(app.reminders, [])
+})
+
+test("Refresh sends one standalone prompt with the configured model and effort", async t => {
+  const app = await loadPlugin("refresh-settings", { model: "provider/model", effort: "high" })
+  const generate = t.mock.method(app.generate, "text")
+  await app.refresh()
+  await new Promise(setImmediate)
+  assert.equal(generate.mock.callCount(), 1)
+  assert.deepEqual(generate.mock.calls[0].arguments[0], {
+    prompt: app.looks[0], model: { providerID: "provider", id: "model", variant: "high" },
+  })
+  assert.deepEqual(app.reminders, [])
+})
+
+test("Refresh keeps the saved list visible and combines overlapping requests across terminals", async () => {
+  const app = await loadPlugin("refresh-overlap")
+  const saved = await app.list()
+  const wait = Promise.withResolvers<void>()
+  app.delayReply(wait.promise)
+  await Promise.all([app.refresh(), app.refresh()])
+  await new Promise(setImmediate)
+  assert.deepEqual(await app.list(), { ...saved, refreshing: true })
+  assert.deepEqual(app.updates[0], { type: "updated", data: { sessionID: app.session.id } })
+  wait.resolve()
+  await new Promise(setImmediate)
+  assert.equal(app.looks.length, 1)
+  assert.deepEqual(await app.list(), saved)
+  assert.ok(app.updates.length >= 2)
+  assert.deepEqual(app.reminders, [])
+})
+
+test("a manual review can use a completed compaction summary as evidence but never as a new request", async () => {
+  const app = await loadPlugin("refresh-summary")
+  const evidence = "The login tests passed."
+  app.messages.splice(0, 1, { id: "c", type: "compaction", status: "completed", summary: evidence })
+  app.respondWith({
+    changes: [{ op: "add", subject: "Write a new app", evidence }, { op: "complete", id: "1", evidence }],
+    waiting: "nobody",
+  })
+  await app.emit("session.execution.succeeded")
+  assert.equal(app.looks.length, 0)
+  await app.refresh()
+  await new Promise(setImmediate)
+  assert.match(app.looks[0], /<already-processed>\n\[notice\]\nThe login tests passed\.\n<\/already-processed>/)
+  assert.deepEqual(store.load(app.session.id)?.seen, [])
+  assert.deepEqual((await app.list()).tasks.map(task => task.status), ["completed"])
+})
+
+test("the sidebar shows when an automatic look is still running and Send remains available", async () => {
+  const app = await loadPlugin("automatic-progress")
+  const wait = Promise.withResolvers<void>()
+  app.delayReply(wait.promise)
+  await app.emit("session.inbox.delivered", { inboxID: "m1" })
+  assert.equal((await app.list()).updating, true)
+  assert.equal((await app.sendOpen()).count, 1)
+  wait.resolve()
+  await new Promise(setImmediate)
+  assert.ok(!(await app.list()).updating)
+  assert.ok(app.updates.length >= 2)
+})
+
+test("a sent status request is never a new task and the agent's reply can close the item", async () => {
+  const app = await loadPlugin("send-reply")
+  await app.sendOpen()
+  await app.emit("session.execution.started")
+  app.messages.push({ id: "r", type: "user", text: app.reminders[0], metadata: REMINDER_METADATA })
+  await app.emit("session.inbox.delivered", { inboxID: "r" })
+  assert.deepEqual(app.looks, [])
+  const evidence = "Login now works and the tests passed."
+  app.messages.push({ id: "a", type: "assistant", time: { completed: 2 }, content: [{ type: "text", text: evidence }] })
+  app.respondWith({ changes: [
+    { op: "add", subject: "Give an update", evidence: "requested a status update" },
+    { op: "complete", id: "1", evidence },
+  ], waiting: "nobody" })
+  await app.idle()
+  await app.emit("session.execution.succeeded")
+  assert.equal(app.looks.length, 1)
+  assert.match(app.looks[0], /\[reminder\]\nThe user requested a status update/)
+  assert.deepEqual((await app.list()).tasks.map(task => task.status), ["completed"])
+  assert.equal(app.reminders.length, 1)
+})
+
+test("a late session lookup cannot send a prompt or start a review after a revert", async () => {
+  const app = await loadPlugin("lookup-revert")
+  const wait = Promise.withResolvers<void>()
+  app.delayLookup(app.session.id, wait.promise)
+  const refresh = app.refresh()
+  const send = app.sendOpen()
+  await app.emit("session.revert.committed")
+  wait.resolve()
+  await Promise.all([refresh, send])
+  assert.deepEqual(app.looks, [])
+  assert.deepEqual(app.reminders, [])
+})
+
+test("cancelling a stalled lookup releases both actions before the lookup returns", async () => {
+  const app = await loadPlugin("cancel-lookup")
+  const wait = Promise.withResolvers<void>()
+  const caller = new AbortController()
+  const get = app.api.get
+  app.delayLookup(app.session.id, wait.promise)
+  const actions = Promise.all([app.refresh(undefined, caller), app.sendOpen(undefined, caller)])
+  caller.abort()
+  const finished = await Promise.race([actions, new Promise(resolve => setImmediate(resolve))])
+  assert.deepEqual(finished, [{}, { count: 0 }])
+  app.api.get = get
+  assert.deepEqual(await app.sendOpen(), { count: 1 })
+  await app.refresh()
+  wait.resolve()
+  await new Promise(setImmediate)
+  assert.equal(app.looks.length, 1)
+  assert.equal(app.reminders.length, 1)
+})
+
+test("a failed session lookup releases both actions for another attempt", async t => {
+  const app = await loadPlugin("lookup-error")
+  const failure = new Error("Session unavailable")
+  const lookup = t.mock.method(app.api, "get", async () => { throw failure })
+  await assert.rejects(app.refresh(), failure)
+  await assert.rejects(app.sendOpen(), failure)
+  lookup.mock.restore()
+  await app.refresh()
+  await new Promise(setImmediate)
+  assert.equal(app.looks.length, 1)
+  assert.deepEqual(await app.sendOpen(), { count: 1 })
+})
+
+test("two terminals share the same session lookup for a manual review", async t => {
+  const app = await loadPlugin("refresh-session")
+  await new Promise(setImmediate)
+  const wait = Promise.withResolvers<void>()
+  app.delayLookup(app.session.id, wait.promise)
+  const get = t.mock.method(app.api, "get")
+  const both = Promise.all([app.refresh(), app.refresh()])
+  wait.resolve()
+  await both
+  await new Promise(setImmediate)
+  assert.equal(get.mock.callCount(), 1)
+  assert.equal(app.looks.length, 1)
+})
+
+test("a timeout keeps tasks available for another Refresh and releases the button", async t => {
+  const app = await loadPlugin("refresh-timeout")
+  const saved = await app.list()
+  const deadline = new AbortController()
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal, { times: 1 })
+  const generate = t.mock.method(app.generate, "text", interruptedGeneration)
+  await app.refresh()
+  await new Promise(setImmediate)
+  deadline.abort()
+  await new Promise(setImmediate)
+  const failed = await app.list()
+  assert.match(failed.problem ?? "", /timed out after 9 minutes/i)
+  assert.ok(!failed.refreshing)
+  assert.deepEqual(failed.tasks, saved.tasks)
+  assert.deepEqual(store.load(app.session.id)?.seen, [])
+  generate.mock.restore()
+  await app.refresh()
+  await new Promise(setImmediate)
+  assert.deepEqual(await app.list(), saved)
+})
+
+for (const stalled of ["read", "model"]) {
+  test(`Refresh releases a stalled ${stalled} at the deadline and ignores its late reply`, async t => {
+    const app = await loadPlugin(`refresh-stalled-${stalled}`)
+    const deadline = new AbortController()
+    t.mock.method(AbortSignal, "timeout", () => deadline.signal, { times: 1 })
+    const wait = Promise.withResolvers<void>()
+    app.respondWith({ changes: [{ op: "complete", id: "1", evidence: "Fix the login bug" }], waiting: "nobody" })
+    if (stalled === "model") app.delayReply(wait.promise)
+    else t.mock.method(app.api, "context", async () => {
+      await wait.promise
+      return app.messages
+    }, { times: 1 })
+    await app.refresh()
+    await new Promise(setImmediate)
+    deadline.abort()
+    await new Promise(setImmediate)
+    const failed = await app.list()
+    assert.ok(!failed.refreshing)
+    assert.match(failed.problem ?? "", /timed out/)
+    app.respondWith({ changes: [], waiting: "nobody" })
+    await app.refresh()
+    await new Promise(setImmediate)
+    assert.ok(!(await app.list()).problem)
+    wait.resolve()
+    await new Promise(setImmediate)
+    assert.equal((await app.list()).tasks[0].status, "pending")
+  })
+}
+
+test("Send open tasks asks for status on every open state, even while working or waiting", async () => {
+  const app = await loadPlugin("send-open")
+  const tasks = ["completed", "pending", "in_progress", "blocked", "waiting"].map((status, index) =>
+    ({ id: String(index + 1), subject: `Work item ${index + 1}`, status, source: "user" }))
+  const state = { seen: ["m1"], data: { list: { tasks, nextID: 6 }, isWaitingOnUser: true } }
+  store.save(app.session.id, state)
+  app.session.time.busy = 4
+  const wait = Promise.withResolvers<void>()
+  app.delayReply(wait.promise)
+  await app.refresh()
+  await new Promise(setImmediate)
+  assert.deepEqual(await app.sendOpen(), { count: 4 })
+  assert.equal(app.reminders.length, 1)
+  const [text] = app.reminders
+  assert.match(text, /status update/i)
+  assert.match(text, /labels.*data/i)
+  assert.match(text, /do not start/i)
+  assert.doesNotMatch(text, /Work item 1|\[completed\]/)
+  for (const task of tasks.slice(1)) assert.ok(text.includes(`#${task.id} [${task.status}] ${task.subject}`))
+  assert.deepEqual(store.load(app.session.id), state)
+  assert.equal(app.looks.length, 1)
+  wait.resolve()
+  await new Promise(setImmediate)
+})
+
+test("Send open tasks uses the latest saved tasks and never sends an empty request", async () => {
+  const app = await loadPlugin("send-empty")
+  assert.equal((await app.list()).tasks.length, 1)
+  app.respondWith({ changes: [{ op: "complete", id: "1", evidence: "Fix the login bug" }], waiting: "nobody" })
+  await app.emit("session.execution.succeeded")
+  assert.deepEqual(await app.sendOpen(), { count: 0 })
+  assert.deepEqual(app.reminders, [])
+  assert.equal(app.looks.length, 1)
+})
+
+test("Send open tasks bypasses the automatic decision and prevents a second prompt from that decision", async () => {
+  const app = await loadPlugin("send-pending")
+  const wait = Promise.withResolvers<void>()
+  app.delayReply(wait.promise)
+  await app.idle()
+  await app.emit("session.execution.succeeded")
+  assert.deepEqual(await app.sendOpen(), { count: 1 })
+  assert.equal(app.reminders.length, 1)
+  wait.resolve()
+  await new Promise(setImmediate)
+  assert.equal(app.reminders.length, 1)
+  assert.equal(app.looks.length, 1)
+})
+
+test("two overlapping send requests submit once and a failure leaves the action available", async t => {
+  const app = await loadPlugin("send-retry")
+  const wait = Promise.withResolvers<void>()
+  const prompt = t.mock.method(app.api, "prompt", async () => wait.promise)
+  const first = app.sendOpen()
+  const second = app.sendOpen()
+  await new Promise(setImmediate)
+  assert.equal(prompt.mock.callCount(), 1)
+  wait.reject(new Error("disconnected"))
+  await Promise.all([assert.rejects(first), assert.rejects(second)])
+  prompt.mock.restore()
+  assert.deepEqual(await app.sendOpen(), { count: 1 })
+  assert.equal(app.reminders.length, 1)
+  assert.deepEqual(app.looks, [])
+})
+
+test("neither action can target a child, a different location, an archived session or a replaced plugin", async () => {
+  const app = await loadPlugin("scope")
+  async function ignored(id?: string) {
+    await app.refresh(id)
+    await app.sendOpen(id)
+    await new Promise(setImmediate)
+    assert.deepEqual(app.looks, [])
+    assert.deepEqual(app.reminders, [])
+  }
+  store.save("child", store.load(app.session.id)!)
+  await ignored("child")
+  app.session.location.directory = "/elsewhere"
+  await ignored()
+  app.session.location = { directory: "/work", ...{ workspaceID: "other" } }
+  await ignored()
+  app.session.location = { directory: "/work" }
+  Object.assign(app.session.time, { archived: 4 })
+  await ignored()
+  Reflect.deleteProperty(app.session.time, "archived")
+  await loadPlugin("replacement")
+  await ignored()
+})
+
+for (const event of ["session.revert.committed", "session.deleted", "session.moved", "session.archived"]) {
+  test(`${event} cancels a manual review before it can change the list`, async () => {
+    const app = await loadPlugin(`refresh-${event}`)
+    const saved = await app.list()
+    const wait = Promise.withResolvers<void>()
+    app.respondWith({ changes: [{ op: "complete", id: "1", evidence: "Fix the login bug" }], waiting: "nobody" })
+    app.delayReply(wait.promise)
+    await app.refresh()
+    await new Promise(setImmediate)
+    assert.equal(app.looks.length, 1)
+    await app.emit(event)
+    wait.resolve()
+    await new Promise(setImmediate)
+    assert.deepEqual(await app.list(), saved)
+  })
+}
+
 test("a slow model can use nine minutes without losing its place in the queue", async t => {
   const deadline = new AbortController()
   const timeout = t.mock.method(AbortSignal, "timeout", () => deadline.signal)
@@ -264,9 +588,9 @@ test("a revert discards a failed request without removing saved tasks", async t 
 })
 
 test("the sidebar gets the model and the effort", async () => {
-  const chosen = await loadPlugin("chosen", { model: "koishi/qwen4", effort: "high" })
-  assert.deepEqual({ ...(await chosen.list()), tasks: [] }, { tasks: [], model: "koishi/qwen4", effort: "high" })
-  const unset = await loadPlugin("unset", { model: "koishi/qwen4" })
+  const chosen = await loadPlugin("chosen", { model: "provider/model", effort: "high" })
+  assert.deepEqual({ ...(await chosen.list()), tasks: [] }, { tasks: [], model: "provider/model", effort: "high" })
+  const unset = await loadPlugin("unset", { model: "provider/model" })
   assert.ok(!("effort" in (await unset.list())))
 })
 

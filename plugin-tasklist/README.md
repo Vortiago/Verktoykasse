@@ -53,7 +53,7 @@ The sidebar shows the model and effort in use.
 
 ## What it does
 
-The sidecar looks when OpenCode delivers a user message and when a turn ends.
+The sidecar looks automatically when OpenCode delivers a user message and when a turn ends.
 Tool steps, automatic reminders and notices wait for the next look.
 Before compaction, the sidecar keeps unread results in memory for that look.
 Compaction alone does not call the sidecar model.
@@ -69,8 +69,8 @@ The model reviews every open task, so it can close one that an earlier look miss
   a change if it cannot find the quote.
 - **Only you and the main model can add or drop a task.** Text from a tool, such
   as a file or a web page, counts as proof of a result and nothing else.
-- **One look runs at a time in each session.** Triggers that arrive meanwhile
-  become one more look, so a slow model looks less often.
+- **One look runs at a time in each session.** Automatic triggers that arrive meanwhile
+  share one more look. A manual refresh can wait alongside it.
 - **A failed look leaves its messages unread.** The running sidecar keeps them
   in memory across compaction until it saves a successful update.
   It sends each message once per attempt, in batches if needed, oldest first.
@@ -94,7 +94,27 @@ To resume one with `start`, the model must quote a later new message that shows 
 It can also complete or drop the task directly.
 The sidecar learns about results from the conversation. It does not poll CI.
 
+### Check the list yourself
+
+The OpenCode sidebar and the Claude Code pane have two actions:
+
+- **Refresh** asks the sidecar to review the saved list, even if nobody has spoken since its last look.
+  It can find a missed request or mark work complete from an earlier result.
+  The review includes up to 48,000 characters of earlier conversation, compared with 12,000 for an automatic look.
+  Unread messages keep their own budget of 24,000 characters per batch.
+  Refresh cannot send a reminder or use an old request to reopen completed work.
+- **Send open tasks** asks the main agent for a brief status update on each pending, in-progress, blocked or waiting task.
+  It uses the latest saved list, even during a refresh. It skips completed tasks and sends nothing when the list has no open work.
+  The request waits for the main agent to finish its current turn. It asks for a report only.
+
+Refresh uses the conversation the app still has. After compaction, a summary can confirm a result.
+Only a request from you or a plan from the assistant can add a task.
+
 ### OpenCode sidebar
+
+During an automatic model call, the model row shows **updating**.
+The **Refresh** button shows **Refreshing…** while a manual review waits or runs.
+Both actions also appear under `Ctrl+P` as **Refresh task list** and **Send open tasks to main agent**.
 
 The sidebar shows all open tasks first, followed by the five most recent
 completions, newest first. For saved tasks without a recorded completion
@@ -112,6 +132,8 @@ layout. It opens with the session in a terminal of 144 columns or more.
 Each plugin also works alone.
 
 - The pane groups tasks as the OpenCode sidebar does.
+- **Updating…** replaces **Refresh** while the sidecar works.
+- **Send open tasks** appears when there is open work. It shows **Sending…** until Claude Code accepts or declines the request.
 - Click **▸ older completed tasks** to show or hide older tasks.
 - `/tasklist` opens the pane at any width.
 

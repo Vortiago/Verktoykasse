@@ -1,8 +1,9 @@
-// canonical source: sidecar-core/claude-code/follow-session.ts@3fb74e0 sha256:b9643abe61d25ac2fee683224025160b4ba500b2b426269ebfae9877e4f60b4a - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/claude-code/follow-session.ts@854d48e sha256:9b60587258ae1d2b8be5136a9bda74cfa9c494b89d91f6cbc62adfe2fab25e77 - @generated vendored copy, do not edit here
 // Connects a job to one Claude Code session. A plugin says what to read and where its view is kept.
 // The hooks, the model calls, the retries and the reminders stay in here.
 import type { EngineInterface, On } from "claude-code"
 import { createPace } from "../pace.js"
+import { runRequest } from "../request.ts"
 import { createSidecar, type Host, type Job, type Message } from "../sidecar.js"
 import { readRow, sinceCompaction, type Reading, type Row } from "./transcript.ts"
 
@@ -31,6 +32,9 @@ export interface Parts<Data> {
   effort: "low" | "medium" | "high"
   timeout: { ms: number, problem: string }
   retryDelaysMs?: readonly number[]
+  /** A request from the card can already be waiting for the main agent. */
+  hasPendingPrompt?(): boolean
+  onForget?(): void
   /**
    * For a sidecar that only shows something. A look starts at the end of a turn, at most once in this
    * time, less often while the person is away, and only if they saw the card since the last look.
@@ -147,6 +151,7 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
   let written: Promise<unknown> = Promise.resolve()
   let isRunning = false
   let looks = 0
+  let refreshing = false
   let spokeAt: number | undefined
   let isDrawn = false
   let waitsForCard = false
@@ -184,11 +189,16 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
     look(() => sidecar.turnStopped(SESSION))
   }
 
+  async function readConversation() {
+    await written
+    const rows = await readRows()
+    return { rows, savedView: await saved.load() }
+  }
+
   const host: Host = {
-    async readMessages() {
-      await written
-      const rows = await readRows()
-      view = await saved.load()
+    async readMessages(_session: string, signal?: AbortSignal) {
+      const { rows, savedView } = await (signal ? runRequest(signal, readConversation) : readConversation())
+      view = savedView
       const messages = sinceCompaction(rows).flatMap(row => [
         ...readRow(row, { self, isRunning, readTool }),
         ...delivered.filter(({ after }) => after === row.uuid).map(({ message }) => message),
@@ -211,7 +221,9 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
     },
     async generate(prompt, signal) {
       pace?.modelCalled(SESSION)
-      const reply = await $.model.complete({ model, effort, prompt, maxTokens: MAX_REPLY_TOKENS, timeoutMs: timeout.ms }, { signal })
+      const reply = await runRequest(signal, () => $.model.complete({
+        model, effort, prompt, maxTokens: MAX_REPLY_TOKENS, timeoutMs: timeout.ms,
+      }, { signal }))
       if (!reply.isAnswered) throw new Error(requestFailed + reply.reason)
       return reply.text
     },
@@ -223,7 +235,7 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
       write({ problem: isReadable ? problem : `The ${model} reply was not usable.` })
     },
     sleep: (ms, signal) => $.clock.sleep(ms, { signal }).catch(() => {}),
-    canRemind: async () => !follower.live?.waitsForOthers,
+    canRemind: async () => !follower.live?.waitsForOthers && !follower.parts.hasPendingPrompt?.(),
     async remind(_session, text) {
       await $.prompt.submit({ text })
       return true
@@ -241,7 +253,11 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
 
   follower.live = {
     waitsForOthers: false,
-    refresh: () => look(() => sidecar.refresh(SESSION)),
+    refresh() {
+      if (refreshing) return
+      refreshing = true
+      look(() => sidecar.refresh(SESSION).finally(() => { refreshing = false }))
+    },
     drawn() {
       isDrawn = true
       if (!waitsForCard) return
@@ -271,6 +287,7 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
     forget() {
       sidecar.forget(SESSION)
       pace?.forget(SESSION)
+      follower.parts.onForget?.()
       seen.clear()
       delivered = []
       messageIDs = []

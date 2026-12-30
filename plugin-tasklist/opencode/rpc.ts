@@ -12,6 +12,8 @@ export interface WireTask {
 
 export interface WireList extends SidecarStatus {
   tasks: WireTask[]
+  refreshing?: boolean
+  updating?: boolean
 }
 
 /** The contract between the server half and the sidebar. */
@@ -23,6 +25,8 @@ export const TasklistSidecar = Rpc.define({
       output: {
         type: "object",
         properties: {
+          refreshing: { type: "boolean" },
+          updating: { type: "boolean" },
           tasks: {
             type: "array",
             items: {
@@ -41,6 +45,16 @@ export const TasklistSidecar = Rpc.define({
           ...STATUS_PROPERTIES,
         },
         required: ["tasks", "model"],
+        additionalProperties: false,
+      },
+    },
+    refresh: { input: SESSION_INPUT, output: { type: "object", additionalProperties: false } },
+    sendOpen: {
+      input: SESSION_INPUT,
+      output: {
+        type: "object",
+        properties: { count: { type: "integer" } },
+        required: ["count"],
         additionalProperties: false,
       },
     },
