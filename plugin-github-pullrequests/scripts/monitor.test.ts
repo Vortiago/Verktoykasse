@@ -8,7 +8,7 @@ const url = link(12)
 const NOW = 1_000_000_000
 const MINUTE = 60_000
 const review: GitHubEvent = { id: "comment:1", kind: "review" }
-const failed: GitHubEvent = { id: "check:1", kind: "ci" }
+const failed: GitHubEvent = { id: "check:1", kind: "ci", name: "gate/lint" }
 
 function fixture(t: TestContext) {
   t.mock.timers.enable({ apis: ["Date"], now: NOW })
@@ -132,7 +132,7 @@ test("deduplicates notices across restarts and polls", async t => {
   f.github.events = [review, failed]
   await Promise.all([monitor.poll("session"), monitor.poll("session")])
   assert.equal(f.notices.length, 1)
-  assert.match(f.notices[0].text, /1 new review.*\n- 1 new failing CI check/)
+  assert.match(f.notices[0].text, /1 new review.*\n- 1 new failing CI check: gate\/lint\.$/)
 
   const reloaded = f.start()
   f.github.state = "merged"
@@ -144,6 +144,14 @@ test("deduplicates notices across restarts and polls", async t => {
   assert.equal(f.notices[1].sessionID, "session")
   assert.match(f.notices[1].text, /1 new review/)
   assert.doesNotMatch(f.notices[1].text, /CI/)
+})
+
+test("a notice names the first five failing checks", async t => {
+  const f = fixture(t)
+  const monitor = f.start()
+  f.github.events = Array.from({ length: 7 }, (_, index) => ({ id: `check:${index}`, kind: "ci", name: `test ${index}` }))
+  await monitor.found("session", [url], call())
+  assert.match(f.notices[0].text, /- 7 new failing CI checks: test 0, test 1, test 2, test 3, test 4 and 2 more\.$/)
 })
 
 test("retries a saved notice even if the check clears or GitHub is unavailable", async t => {

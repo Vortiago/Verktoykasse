@@ -39,8 +39,8 @@ test("one gh command reads the state, the reviews and the failed checks", async 
       // Inline comments arrive as a review without a body.
       { id: "review:PRR_4", kind: "review" },
       { id: "review:PRR_5", kind: "review" },
-      { id: `check:${head}:gate/lint:now`, kind: "ci" },
-      { id: `check:${head}:deploy:now`, kind: "ci" },
+      { id: `check:${head}:gate/lint:now`, kind: "ci", name: "gate/lint" },
+      { id: `check:${head}:deploy:now`, kind: "ci", name: "deploy" },
     ],
     incomplete: false,
   })
@@ -68,6 +68,13 @@ test("maps all PR states", async () => {
 test("a pull request without checks has none that failed", async () => {
   const { events } = await readPullRequest(url, undefined, answer({ statusCheckRollup: null, comments: [], reviews: [] }))
   assert.deepEqual(events, [])
+})
+
+test("a check name is one short line, also without a workflow", async () => {
+  const { events } = await readPullRequest(url, undefined, answer({ comments: [], reviews: [], statusCheckRollup: [
+    { ...check(`lint\n${"x".repeat(200)}`, "FAILURE"), workflowName: "" },
+  ] }))
+  assert.deepEqual(events.map(event => event.kind === "ci" && event.name), [`lint ${"x".repeat(75)}`])
 })
 
 test("rejects a bad reference before invoking gh, and an answer that is no pull request", async () => {

@@ -106,7 +106,7 @@ const linkEvent = { content: [{ type: "text", text: url }] }
 test("a child's creation shows on the parent and delivers one synthetic notice that can steer or resume it", async t => {
   const app = await start(t, async found => ({
     ...await readOpened(found),
-    events: [{ id: "comment:1", kind: "review" }, { id: "check:1", kind: "ci" }],
+    events: [{ id: "comment:1", kind: "review" }, { id: "check:1", kind: "ci", name: "gate/lint" }],
   }))
   app.contexts.set(app.childID, [
     { id: "user", type: "user", time: { created: 1 }, text: otherURL },
@@ -126,7 +126,7 @@ test("a child's creation shows on the parent and delivers one synthetic notice t
   assert.equal(update.resume, true)
   assert.equal(update.metadata?.sidecar, true)
   assert.match(update.text, /1 new review or discussion update/)
-  assert.match(update.text, /1 new failing CI check/)
+  assert.match(update.text, /1 new failing CI check: gate\/lint/)
 })
 
 test("a tool call counts from its start, and a command that fails afterwards still created its pull request", async t => {

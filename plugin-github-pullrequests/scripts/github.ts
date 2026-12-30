@@ -2,6 +2,7 @@ import { pullRequestRef } from "./links.ts"
 
 const FIELDS = "title,state,isDraft,createdAt,headRefOid,comments,reviews"
 const CHECKS = "statusCheckRollup"
+const MAX_CHECK_NAME = 80
 const FAILED = new Set(["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"])
 
 export type PullRequestState = "open" | "draft" | "merged" | "abandoned"
@@ -12,10 +13,7 @@ export interface PullRequest {
   state: PullRequestState
 }
 
-export interface GitHubEvent {
-  id: string
-  kind: "review" | "ci"
-}
+export type GitHubEvent = { id: string; kind: "review" } | { id: string; kind: "ci"; name: string }
 
 /** Runs `gh` with these arguments and returns its output. */
 export type GitHubCommand = (args: string[], signal?: AbortSignal) => Promise<string>
@@ -53,25 +51,29 @@ export async function readPullRequest(url: string, signal: AbortSignal | undefin
   }
   const pullRequest: PullRequest = {
     url: ref.url,
-    title: title.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, " ").trim(),
+    title: oneLine(title),
     state: state === "MERGED" ? "merged" : state === "CLOSED" ? "abandoned" : isDraft ? "draft" : "open",
   }
   return { pullRequest, createdAt, events: [...reviewEvents(details), ...failedChecks(details)], incomplete }
 }
+
+/** The text of others can enter a prompt. */
+const oneLine = (text: string) => text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, " ").trim()
 
 /** Inline comments have no list of their own here. Each one arrives with a review, which can have no body. */
 function reviewEvents({ comments, reviews }: Details): GitHubEvent[] {
   return [
     ...comments.map(({ url }) => `comment:${url.split("#issuecomment-")[1]}`),
     ...reviews.filter(({ submittedAt }) => submittedAt).map(({ id }) => `review:${id}`),
-  ].map(id => ({ id, kind: "review" }))
+  ].map(id => ({ id, kind: "review" as const }))
 }
 
 function failedChecks({ headRefOid, statusCheckRollup }: Details): GitHubEvent[] {
   return (statusCheckRollup ?? []).flatMap(check => {
-    const [name, result, at] = "context" in check
+    const [label, result, at] = "context" in check
       ? [check.context, check.state, check.startedAt]
-      : [`${check.workflowName}/${check.name}`, check.conclusion, check.completedAt]
-    return FAILED.has(result) ? [{ id: `check:${headRefOid}:${name}:${at}`, kind: "ci" as const }] : []
+      : [[check.workflowName, check.name].filter(Boolean).join("/"), check.conclusion, check.completedAt]
+    if (!FAILED.has(result)) return []
+    return [{ id: `check:${headRefOid}:${label}:${at}`, kind: "ci" as const, name: oneLine(label).slice(0, MAX_CHECK_NAME) }]
   })
 }

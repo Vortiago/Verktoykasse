@@ -33,6 +33,8 @@ export const NOTHING_FOLLOWED: Followed = { requests: {}, candidates: {} }
 /** How far the clock of this machine and the one of GitHub can differ. */
 const CLOCK_SLACK_MS = 60_000
 const CANDIDATE_MS = 10 * 60_000
+/** How many failing checks a notice names. */
+const MAX_NAMES = 5
 const READ_PROBLEM = "Some GitHub data could not be read. Check gh access."
 const NOTIFY_PROBLEM = "Could not notify this session. The update will be retried."
 
@@ -143,10 +145,14 @@ function collect(before: Entry, observed: Awaited<ReturnType<ReadPullRequest>>):
 }
 
 function notice(url: string, events: GitHubEvent[]) {
-  const reviews = events.filter(event => event.kind === "review").length
-  const failures = events.length - reviews
+  const failures = events.flatMap(event => event.kind === "ci" ? [event.name] : [])
+  const reviews = events.length - failures.length
   const lines = [`Automatic GitHub update for ${url}:`]
   if (reviews) lines.push(`- ${reviews} new review or discussion ${reviews === 1 ? "update" : "updates"}.`)
-  if (failures) lines.push(`- ${failures} new failing CI ${failures === 1 ? "check" : "checks"}.`)
+  if (failures.length) {
+    const more = failures.length - MAX_NAMES
+    const names = failures.slice(0, MAX_NAMES).join(", ") + (more > 0 ? ` and ${more} more` : "")
+    lines.push(`- ${failures.length} new failing CI ${failures.length === 1 ? "check" : "checks"}: ${names}.`)
+  }
   return lines.join("\n")
 }
