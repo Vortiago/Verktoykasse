@@ -11,7 +11,7 @@
       "title": "Model",
       "description": "The model that writes the summary",
       "options": ["haiku", "sonnet", "opus"],
-      "default": "haiku"
+      "default": "sonnet"
     }
   }
 }
