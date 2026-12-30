@@ -1,0 +1,69 @@
+// Rebuild live idle timers from OpenCode's own timestamps without saving a second session history.
+import type { Context } from "@opencode/plugin/promise/plugin"
+import type { createCompactor, Host } from "../core/compactor.js"
+import type { createWindows } from "./windows.ts"
+import { isBusy, isOwnRootSession } from "../sidecar-core/session.ts"
+import { isSameModel } from "../core/settings.js"
+import { cacheLifetime, contextSize, idleMinimum, turnEndLimit } from "../core/limits.js"
+
+type Session = Awaited<ReturnType<Context["session"]["list"]>>["data"][number]
+type Recovery = {
+  ctx: Context
+  host: Host
+  compactor: ReturnType<typeof createCompactor>
+  windows: ReturnType<typeof createWindows>
+  signal: AbortSignal
+  touched: Set<string>
+}
+
+export async function recoverTimers(recovery: Recovery) {
+  const { ctx, host, signal, touched } = recovery
+  const models = new Map<string, ReturnType<Host["readModel"]>>()
+  const readModel: Host["readModel"] = model => {
+    const key = `${model.providerID}/${model.id}`
+    const result = models.get(key) ?? host.readModel(model)
+    models.set(key, result)
+    return result
+  }
+  let cursor: string | undefined
+  do {
+    const page = await ctx.session.list({ directory: ctx.location.directory, parentID: null, archived: false, cursor })
+    for (const session of page.data) {
+      if (signal.aborted) return
+      if (touched.has(session.id)) continue
+      try {
+        await recoverSession(recovery, session, readModel)
+      } catch (error) {
+        if (!signal.aborted) host.log({ event: "error", during: "idle recovery", sessionID: session.id, error: String(error) })
+      }
+    }
+    cursor = page.cursor?.next ?? undefined
+  } while (cursor && !signal.aborted)
+}
+
+async function recoverSession(recovery: Recovery, session: Session, readModel: Host["readModel"]) {
+  const { ctx, host, compactor, windows, signal, touched } = recovery
+  const { id, time, model } = session
+  if (!model || !isOwnRootSession(session, ctx.location.directory)) return
+  if (!time.idle || isBusy(session) || session.outcome !== "succeeded") return
+  const settings = windows.settingsFor(model)
+  if (!settings.idle) return
+  const info = await readModel(model)
+  if (!info) return
+  const lifetime = cacheLifetime(model.providerID, info.ttl)
+  if (!lifetime || time.idle + lifetime <= Date.now() || signal.aborted || touched.has(id)) return
+
+  const messages = await ctx.session.context({ sessionID: id })
+  const last = messages.findLast(message => message.type === "assistant" || message.type === "compaction")
+  if (last?.type !== "assistant" || last.error || !last.tokens || last.time.created + lifetime <= Date.now()) return
+  if (!isSameModel(last.model, model)) return
+  if (!windows.matchesAccount(model.providerID, last.credentialID)) return
+  const size = contextSize(last.tokens)
+  if (size < idleMinimum(info.window, settings.idle) || size >= turnEndLimit(info.window, settings)) return
+  if (settings.waitForSubagents && await host.hasRunningSubagent(id)) return
+  const current = await host.readSession(id)
+  if (!current.followed || current.busy || current.idleSince !== time.idle) return
+  if (!isSameModel(current.model, model)) return
+  if (signal.aborted || touched.has(id)) return
+  compactor.restoreIdle(id, { model, size, sentAt: last.time.created, lifetime })
+}

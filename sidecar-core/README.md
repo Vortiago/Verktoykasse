@@ -48,10 +48,11 @@ file defines both types.
 
 ## Add a sidecar
 
-[summary-sidecar](../summary-sidecar/README.md) is the smallest complete example.
+[summary-sidecar](../plugin-summary/README.md) is the smallest complete example.
 
-1. Create the directory with a `package.json` and a `tsconfig.json` like those
-   of `summary-sidecar`.
+1. Create `plugin-<name>/` with a `package.json` and a `tsconfig.json` like those
+   of `summary-sidecar`. Each app has its own folder, `opencode/` or `claude-code/`.
+   What both apps use sits beside them.
 2. Add `tools/check.mjs`:
 
    ```js
@@ -61,8 +62,8 @@ file defines both types.
    ```
 
 3. Write the `Job` in `jobs/<name>/`.
-4. Write the server half. Import what you need from `sidecar-core/` inside the
-   plugin, as if the files were there already:
+4. Write the server half in `opencode/`. Import what you need from `sidecar-core/`
+   inside the plugin, as if the files were there already:
 
    ```ts
    const settings = readSettings(ctx.options, DEFAULTS)
@@ -77,7 +78,7 @@ file defines both types.
 
    Leave out `canRemind` and `remind` if the sidecar only shows something.
    Mark every prompt it sends with `reminderMetadata("my-sidecar")`.
-5. Write the terminal half with `useWatch`, `watchSession`, `click` and `openDialog`.
+5. Write the terminal half in `opencode/` with `useWatch`, `watchSession`, `click` and `openDialog`.
 6. Run `node sidecar-core/tools/vendor.mjs`, then the gate. CI finds the plugin by
    its import of the core.
 
@@ -85,9 +86,9 @@ file defines both types.
 
 1. Add `.claude-plugin/plugin.json` and `hooks/hooks.json` like those of
    `summary-sidecar`. Name the plugin `<command>-sidecar`.
-2. Declare the saved view in `adapters/claude-code/types.d.ts`. Claude Code
+2. Declare the saved view in `claude-code/types.d.ts`. Claude Code
    reads that file alone, so it cannot import types.
-3. Write `adapters/claude-code/register.tsx`:
+3. Write `claude-code/register.tsx`:
 
    ```ts
    const follower = createFollower({ self: "mylist-sidecar", job, model, effort: "low", timeout, readTool })
@@ -104,7 +105,7 @@ file defines both types.
 6. Run `claude plugin validate <plugin>`. CI has no Claude Code, so it does not run this check.
 
 Start Claude Code with `--plugin-dir <plugin>` to try it. Claude Code then writes
-its types into the plugin, and `tsc -p <plugin>/adapters/claude-code` checks them.
+its types into the plugin, and `tsc -p <plugin>/claude-code` checks them.
 
 ## Licence
 

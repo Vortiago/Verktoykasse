@@ -128,32 +128,32 @@ A directory is a skill when it holds a `SKILL.md`.
   not adopt from the book, and why, live in
   [ADR 0004](docs/adr/0004-clean-code-rules-adopt-a-subset.md).
 
-- **[opencode-plan-accept](opencode-plan-accept/README.md)**: an OpenCode 2
+- **[plan-accept](plugin-plan-accept/README.md)**: an OpenCode 2
   plugin for plan-first work. One command, `/accept`, compacts the session,
   switches to the build agent, and starts building. Install it with
   `opencode plugin add` from the path in its
-  [README](opencode-plan-accept/README.md).
+  [README](plugin-plan-accept/README.md).
 
-- **[opencode-auto-mode](opencode-auto-mode/README.md)**: an OpenCode 2 plugin
+- **[auto-mode](plugin-auto-mode/README.md)**: an OpenCode 2 plugin
   where a model you choose reviews risky tool calls. It allows the call, denies
   it with a reason, or asks you. `/auto-mode-setup` drafts standing notes for the
   reviewer. The plugin starts in a log mode that applies no verdict.
   Install it with `opencode plugin add` from the path in its
-  [README](opencode-auto-mode/README.md).
+  [README](plugin-auto-mode/README.md).
 
-- **[tasklist-sidecar](tasklist-sidecar/README.md)**: a small model that follows
+- **[tasklist-sidecar](plugin-tasklist/README.md)**: a small model that follows
   an OpenCode 2 or Claude Code session, keeps its task list beside it, and reminds the
   main model of what is open. The main model has no task tools. The model and
   its effort are plugin options. Install it with
   `opencode plugin add` from the path in its
-  [README](tasklist-sidecar/README.md).
+  [README](plugin-tasklist/README.md).
 
-- **[summary-sidecar](summary-sidecar/README.md)**: a headline, a
+- **[summary-sidecar](plugin-summary/README.md)**: a headline, a
   short pitch and any measured results describe the current work, in a Claude Code
   pane or behind one line in the OpenCode 2 sidebar. The summary updates after your message and at the end of
   the turn. Click **Refresh** for an update during a long turn.
 
-- **[opencode-github-pullrequests](opencode-github-pullrequests/README.md)**:
+- **[pullrequests-sidecar](plugin-github-pullrequests/README.md)**:
   follow the pull requests that an OpenCode or Claude Code session creates, open
   them from the sidebar, and get review and CI updates in the session.
 
@@ -162,12 +162,12 @@ A directory is a skill when it holds a `SKILL.md`.
   plugin carries a vendored copy of the files it uses
   ([ADR 0009](docs/adr/0009-opencode-plugins-vendor-a-sidecar-core.md)).
 
-- **[opencode-auto-compact](opencode-auto-compact/README.md)**: an OpenCode 2
+- **[auto-compact](plugin-auto-compact/README.md)**: an OpenCode 2
   plugin that compacts a session when a turn ends with a large context, or when
   the session is idle and its prompt cache is about to expire. It also replaces
   the compaction prompt. The limits can differ for each model. Install it with
   `opencode plugin add` from the path in its
-  [README](opencode-auto-compact/README.md).
+  [README](plugin-auto-compact/README.md).
 
 ## Install
 
