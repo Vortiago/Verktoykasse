@@ -18,41 +18,48 @@ const url = "https://github.com/octo/repo/pull/12"
 const otherURL = "https://github.com/octo/repo/pull/99"
 const location = { directory: "/work" }
 
-function tool(id: string, command: string, text: string, exit = 0) {
+function tool(id: string, command: string, text: string, exit = 0, completed = Date.now()) {
   return { type: "tool", id, name: "bash", state: {
     status: "completed", input: { command }, content: [{ type: "text", text }], metadata: { exit },
-  } }
+  }, time: { created: completed - 1, completed } }
 }
 
 type SessionAPI = Context["session"]
+type SessionTime = { created: number; updated: number; busy?: number; idle?: number }
 
 async function start(
   t: TestContext,
   read: typeof readPullRequest,
   options: Context["options"] = {},
   contexts = new Map<string, object[]>(),
-  time: { created: number; busy?: number } = { created: 1 },
+  time: SessionTime = { created: 1, updated: 1 },
+  fixture: { waitForGeneration?: Promise<void>; childWorkspaceID?: string; fork?: boolean } = {},
 ) {
   const notifications: Parameters<SessionAPI["synthetic"]>[0][] = []
   const updates: string[] = []
   const models: { model?: object; prompt: string }[] = []
+  const contextReads: string[] = []
   const stream = new TransformStream<object, object>()
   const writer = stream.writable.getWriter()
-  const root = { id: `main-${t.name}`, location, time }
-  const child = { ...root, id: `child-${t.name}`, parentID: root.id }
+  const root = { id: `main-${t.name}`, location, time, ...(fixture.fork ? { fork: {} } : {}) }
+  const child = { ...root, id: `child-${t.name}`, parentID: root.id,
+    location: { ...location, workspaceID: fixture.childWorkspaceID } }
   let list!: (input: { sessionID: string }) => Promise<WireList>
   let types: string[] = []
   const ctx = {
     options, location,
     model: { default: async () => ({ data: { id: "default-model", providerID: "test-provider" } }) },
     session: {
-      list: async () => ({ data: [root] }),
+      list: async ({ parentID }: { parentID?: string | null }) => ({ data: parentID === null ? [root] : [root, child] }),
       get: async ({ sessionID }: { sessionID: string }) => {
         if (sessionID === child.id) return child
         if (sessionID === root.id) return root
         throw new Error("Session not found")
       },
-      context: async ({ sessionID }: { sessionID: string }) => contexts.get(sessionID) ?? [],
+      context: async ({ sessionID }: { sessionID: string }) => {
+        contextReads.push(sessionID)
+        return contexts.get(sessionID) ?? []
+      },
       hook: async () => {},
       synthetic: async (input: Parameters<SessionAPI["synthetic"]>[0]) => { notifications.push(input) },
     },
@@ -66,6 +73,7 @@ async function start(
       generate: {
         text: async (input: { model?: object; prompt: string }) => {
           models.push(input)
+          await fixture.waitForGeneration
           return { text: JSON.stringify({ created: [
             { id: "response:created", url },
             { id: "shell-result", url },
@@ -90,7 +98,7 @@ async function start(
   const shutdown = () => stopped ??= (async () => { await stop?.(); await writer.close() })()
   t.after(shutdown)
   return {
-    notifications, updates, models, contexts, rootID: root.id, childID: child.id, stop: shutdown,
+    notifications, updates, models, contexts, contextReads, rootID: root.id, childID: child.id, stop: shutdown,
     list: (sessionID = root.id) => list({ sessionID }),
     async emit(type: string, sessionID: string, data = {}, eventLocation = location) {
       // Like the OpenCode event service, deliver only the events the plugin requested.
@@ -154,7 +162,7 @@ const shellResult = {
 }
 
 test("a standalone shell result is recognized on shell.ended while the main turn is still busy", async t => {
-  const app = await start(t, readOpened, {}, undefined, { created: 1, busy: 2 })
+  const app = await start(t, readOpened, {}, undefined, { created: 1, updated: Date.now(), busy: 2 })
   app.contexts.set(app.rootID, [
     { ...shellResult, id: "failed-shell", exit: 1 },
     { ...shellResult, id: "pending-shell", status: "running" },
@@ -171,7 +179,7 @@ test("a standalone shell result is recognized on shell.ended while the main turn
 })
 
 test("reload catches up on an active root's unread tool result without replaying a saved look", async t => {
-  const time = { created: 1, busy: 2 }
+  const time = { created: 1, updated: Date.now(), busy: 2 }
   const before = await start(t, readOpened, {}, undefined, time)
   await before.stop()
   // The tool result was committed to /context while the watcher was not subscribed.
@@ -188,6 +196,82 @@ test("reload catches up on an active root's unread tool result without replaying
   await setImmediate()
   assert.equal(again.models.length, 0)
   assert.deepEqual(await again.list(), { pullRequests: [opened] })
+})
+
+test("reload resumes an interrupted idle root look even outside the recent discovery window", async t => {
+  const old = Date.now() - 20 * 60_000
+  const clock = { created: 1, updated: old, idle: old }
+  const gate = Promise.withResolvers<void>()
+  t.after(() => gate.resolve())
+  const before = await start(t, readOpened, {}, undefined, clock, { waitForGeneration: gate.promise })
+  before.contexts.set(before.rootID, [{
+    id: "response", type: "assistant", time: { created: old - 1 },
+    content: [tool("created", command, `${url}\n`, 0, old)],
+  }])
+  await before.emit("session.execution.succeeded", before.rootID)
+  assert.equal(before.models.length, 1)
+  assert.deepEqual(await before.list(), { pullRequests: [] })
+  await before.stop()
+  gate.resolve()
+
+  const history = before.contexts.get(before.rootID)!
+  history.unshift({
+    id: "older", type: "assistant", time: { created: old - 100 },
+    content: [tool("unrelated", command, otherURL, 0, old - 50)],
+  })
+  const after = await start(t, readOpened, {}, before.contexts, clock)
+  await setImmediate()
+  assert.equal(after.models.length, 1)
+  assert.doesNotMatch(after.models[0].prompt, /older:unrelated/)
+  assert.deepEqual(await after.list(), { pullRequests: [opened] })
+  await after.stop()
+
+  const again = await start(t, readOpened, {}, before.contexts, clock)
+  await setImmediate()
+  assert.deepEqual(again.contextReads, [])
+})
+
+test("catch-up discovers a missed result in an idle child and skips unchanged contexts on later sweeps", async t => {
+  t.mock.timers.enable({ apis: ["setInterval"] })
+  const now = Date.now()
+  const clock = { created: 1, updated: now, idle: now }
+  const contexts = new Map<string, object[]>([[`child-${t.name}`, [{
+    id: "response", type: "assistant", time: { created: 2 },
+    content: [
+      tool("historical", command, otherURL, 0, now - 20 * 60_000),
+      tool("created", command, `${url}\n`, 0, now),
+    ],
+  }]]])
+  const app = await start(t, readOpened, {}, contexts, clock)
+  await setImmediate()
+  assert.equal(app.models.length, 1)
+  assert.doesNotMatch(app.models[0].prompt, /response:historical/)
+  assert.deepEqual(await app.list(), { pullRequests: [opened] })
+  assert.deepEqual(await app.list(app.childID), { pullRequests: [] })
+
+  const reads = app.contextReads.length
+  t.mock.timers.tick(60_000)
+  await setImmediate()
+  assert.equal(app.contextReads.length, reads)
+  assert.equal(app.models.length, 1)
+})
+
+test("catch-up ignores inherited fork messages and a child in another workspace at the same path", async t => {
+  const now = Date.now()
+  const contexts = new Map<string, object[]>([
+    [`main-${t.name}`, [{
+      id: "response", type: "assistant", time: { created: now - 50 },
+      content: [tool("created", command, url, 0, now - 40)],
+    }]],
+    [`child-${t.name}`, [{ ...shellResult, time: { created: now, completed: now } }]],
+  ])
+  const app = await start(t, readOpened, {}, contexts, { created: now, updated: now }, {
+    fork: true, childWorkspaceID: "other-workspace",
+  })
+  await setImmediate()
+  assert.deepEqual(app.contextReads, [app.rootID])
+  assert.equal(app.models.length, 0)
+  assert.deepEqual(await app.list(), { pullRequests: [] })
 })
 
 test("without model options the watcher lets OpenCode choose its default", async t => {

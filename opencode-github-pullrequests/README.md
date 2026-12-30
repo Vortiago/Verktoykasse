@@ -31,6 +31,10 @@ plugin options in `opencode.jsonc`:
 Replace `provider/model` with a model available in OpenCode. Omit `effort` to
 use the model's default, or set it to a supported variant.
 
+After a reload, the sidecar checks the last 15 minutes of results in recently
+updated sessions, including their subagents. It also retries unfinished looks
+if their results are still in OpenCode's context.
+
 The monitor uses `gh` to check tracked PRs about once a minute. It sends review
 activity and failing checks to the next model step, or resumes the main session
 if it is idle.

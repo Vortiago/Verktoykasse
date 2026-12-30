@@ -6,13 +6,14 @@ import { createFileStore } from "../../sidecar-core/file-store.js"
 import { textGenerator } from "../../sidecar-core/generate.ts"
 import { claimLocation } from "../../sidecar-core/ownership.ts"
 import { reminderMetadata } from "../../sidecar-core/reminder.ts"
-import { isBusy, isOwnRootSession } from "../../sidecar-core/session.ts"
+import { isOwnRootSession } from "../../sidecar-core/session.ts"
 import { readSettings } from "../../sidecar-core/settings.js"
 import { createSidecar } from "../../sidecar-core/sidecar.js"
 import { pullRequestJob, pullRequestURLs } from "../../jobs/pullrequests.ts"
 import { createMonitor, type TrackedPullRequests } from "../../scripts/monitor.ts"
 import type { readPullRequest } from "../../scripts/github.ts"
 import { creationEvidence } from "./messages.ts"
+import { recognitionRecovery } from "./recovery.ts"
 import { PullRequests, type WireList } from "./rpc.ts"
 
 const ID = "opencode-github-pullrequests"
@@ -57,6 +58,15 @@ export async function followPullRequests(ctx: Context, read?: typeof readPullReq
   const load = (sessionID: string): TrackedPullRequests => tracked.load(sessionID)?.data ?? {}
   const problems = new Map<string, string>()
   const roots = new Map<string, string>()
+  const looking = new Map<string, Promise<void>>()
+  const recoverySince = new Map<string, number>()
+  const recovery = recognitionRecovery(ctx, join(stateDirectory, "recovery"), signal, async (sessionID, since) => {
+    if (looking.has(sessionID)) return false
+    const rootID = await findRoot(sessionID)
+    if (!rootID || looking.has(sessionID) || signal.aborted) return false
+    look(sessionID, rootID, since)
+    return true
+  })
 
   async function session(sessionID: string, stop = signal) {
     if (stop.aborted) return
@@ -67,9 +77,14 @@ export async function followPullRequests(ctx: Context, read?: typeof readPullReq
     }
   }
 
+  function inLocation({ location }: { location: { directory: string; workspaceID?: string } }) {
+    // The in-process session lookup also carries the workspace for shared directories.
+    return location.directory === directory && location.workspaceID === workspaceID
+  }
+
   async function follows(sessionID: string, stop = signal) {
     const info = await session(sessionID, stop)
-    return !stop.aborted && info && isOwnRootSession(info, directory)
+    return !stop.aborted && info && inLocation(info) && isOwnRootSession(info, directory)
   }
 
   const rpc = await ctx.rpc.register(PullRequests, {
@@ -118,12 +133,20 @@ export async function followPullRequests(ctx: Context, read?: typeof readPullReq
       ...evidence,
       async readMessages(sessionID, stop = signal) {
         const info = await session(sessionID, stop)
-        if (!info) return []
+        if (!info || !inLocation(info) || info.time.archived !== undefined) return []
         const messages = await ctx.session.context({ sessionID }, { signal: stop })
+        stop.throwIfAborted()
         // A fork inherits conversation history. It did not create the parent's pull requests.
-        return creationEvidence(info.fork
+        const ownMessages = info.fork
           ? messages.filter(message => message.time.created >= info.time.created)
-          : messages)
+          : messages
+        const unread = creationEvidence(ownMessages, {
+          seen: new Set(evidence.load(sessionID)?.seen),
+          since: recoverySince.get(sessionID),
+          pending: new Set(recovery.pending(sessionID)),
+        })
+        recovery.remember(sessionID, unread.map(message => message.id))
+        return unread
       },
       save(sessionID, state) {
         const rootID = roots.get(sessionID)
@@ -132,9 +155,19 @@ export async function followPullRequests(ctx: Context, read?: typeof readPullReq
           void monitor.poll(rootID).catch(report)
         }
         evidence.save(sessionID, state)
+        const seen = new Set(state.seen)
+        try {
+          recovery.remember(sessionID, recovery.pending(sessionID).filter(id => !seen.has(id)))
+        } catch {
+          // The saved seen IDs still prevent replay if cleaning up the journal fails.
+          report()
+        }
       },
-      log(_sessionID, entry) {
-        if ("problem" in entry && !signal.aborted) console.error(`${ID}: pull request recognition did not complete`)
+      log(sessionID, entry) {
+        if ("problem" in entry && !signal.aborted) {
+          recovery.retry(sessionID)
+          console.error(`${ID}: pull request recognition did not complete`)
+        }
       },
       generate,
     },
@@ -142,20 +175,30 @@ export async function followPullRequests(ctx: Context, read?: typeof readPullReq
 
   await ctx.session.hook("compaction", ({ sessionID }) => sidecar.beforeCompaction(sessionID).catch(report))
   if (!takeOver()) return rpc.dispose()
+  recovery.resume()
 
   async function findRoot(sessionID: string) {
     let info = await session(sessionID)
-    while (info && info.time.archived === undefined && info.location.directory === directory) {
+    while (info && info.time.archived === undefined && inLocation(info)) {
       if (!info.parentID) return info.id
       info = await session(info.parentID)
     }
   }
 
-  function look(sessionID: string, rootID: string) {
+  function look(sessionID: string, rootID: string, since?: number) {
     if (signal.aborted) return
     roots.set(sessionID, rootID)
+    if (since === undefined) recoverySince.delete(sessionID)
+    else recoverySince.set(sessionID, since)
     // Recognition needs only completed tool results, not an idle turn or a reminder decision.
-    void sidecar.turnStopped(sessionID).catch(report)
+    const work = sidecar.turnStopped(sessionID)
+    if (looking.get(sessionID) === work) return
+    looking.set(sessionID, work)
+    void work.finally(() => {
+      if (looking.get(sessionID) !== work) return
+      looking.delete(sessionID)
+      recoverySince.delete(sessionID)
+    }).catch(report)
   }
 
   async function followEvents() {
@@ -167,13 +210,20 @@ export async function followPullRequests(ctx: Context, read?: typeof readPullReq
         case "session.deleted":
         case "session.archived":
         case "session.moved":
-          sidecar.forget(sessionID)
-          roots.delete(sessionID)
+          for (const [origin, root] of roots) {
+            if (origin !== sessionID && root !== sessionID) continue
+            sidecar.forget(origin)
+            roots.delete(origin)
+            looking.delete(origin)
+            recoverySince.delete(origin)
+            recovery.retry(origin)
+          }
           monitor.forget(sessionID)
           problems.delete(sessionID)
           if (event.type === "session.deleted") {
             evidence.removeState(sessionID)
             tracked.removeState(sessionID)
+            recovery.remember(sessionID, [])
           }
           updated(sessionID)
           continue
@@ -197,28 +247,24 @@ export async function followPullRequests(ctx: Context, read?: typeof readPullReq
     if (sweeping || signal.aborted) return
     sweeping = true
     try {
-      const sessions: string[] = []
       let cursor: string | undefined
       do {
         const page = await ctx.session.list({ directory, parentID: null, archived: false, cursor }, { signal })
         for (const info of page.data) {
-          if (!isOwnRootSession(info, directory)) continue
-          // Subscriptions don't replay results that landed before a reload.
-          if (isBusy(info)) look(info.id, info.id)
-          sessions.push(info.id)
+          if (signal.aborted) return
+          if (inLocation(info) && isOwnRootSession(info, directory)) await monitor.poll(info.id).catch(report)
         }
         cursor = page.cursor?.next ?? undefined
       } while (cursor && !signal.aborted)
-      for (const sessionID of sessions) {
-        if (signal.aborted) return
-        await monitor.poll(sessionID).catch(report)
-      }
     } finally {
       sweeping = false
     }
   }
 
-  const sweep = () => void pollSavedSessions().catch(report)
+  function sweep() {
+    void recovery.sweep().catch(report)
+    void pollSavedSessions().catch(report)
+  }
   const timer = setInterval(sweep, POLL_MS)
   timer.unref()
   signal.addEventListener("abort", () => clearInterval(timer))
