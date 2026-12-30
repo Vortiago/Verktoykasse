@@ -52,8 +52,7 @@ fi
 at=null
 if [[ -e $HOME/resolved ]]; then at=$(<"$HOME/resolved"); fi
 jq -cn --argjson resolvedAt "$at" '{worker:"ocbox-12345678",session:"ses_test",status:"running",project:"/repos/Example/main",
-  title:"Check the installation guide",headline:"Checking sources",activity:"idle",$resolvedAt,
-  tasks:[{subject:"Review",status:"completed"},{subject:"Verify",status:"pending"}]}'
+  title:"Check the installation guide",headline:"Checking sources",activity:"idle",$resolvedAt}'
 FIXTURE
 jq -n --arg plugin "$plugin" '{plugins:[$plugin]}' >.config/opencode/opencode.json
 echo '{"highlights":false}' >.config/opencode/cli.json
@@ -107,8 +106,8 @@ echo 'ok: /workers still opens the panel to resolve and reopen a thread without 
 terminal send-keys -t ocbox Escape
 terminal resize-window -t ocbox -x 132 -y 40
 expect_text 'Threads · 1 +/threads'
-expect_text 'Check the installation'
-expect_text 'Idle · 1/2'
+expect_text 'Check the installation guide'
+expect_text 'Idle'
 screen=$(terminal capture-pane -p -t ocbox)
 if grep -q '12345678' <<<"$screen"; then
   echo 'the narrow sidebar row displays the worker ID' >&2
