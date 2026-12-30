@@ -15,6 +15,7 @@ import { isBusy, isOwnRootSession } from "../sidecar-core/session.ts"
 import { createWindows } from "./windows.ts"
 import { Compaction } from "./rpc.ts"
 import { recoverTimers } from "./recovery.ts"
+import { keepHistory } from "./checkpoint.ts"
 
 const EVENT_TYPES = [
   "session.execution.started",
@@ -25,6 +26,7 @@ const EVENT_TYPES = [
   "session.compaction.started",
   "session.compaction.ended",
   "session.compaction.failed",
+  "session.revert.committed",
   "session.deleted",
 ] as const
 
@@ -94,19 +96,28 @@ export default Plugin.define({
       })
     }
     await usePrompt(ctx, log, readFileSync(new URL("../prompt.md", import.meta.url), "utf8").trim())
+    const history = await keepHistory(ctx, host)
 
     const touched = new Set<string>()
     let recovering = true
     try {
-      await windows.start(signal, compactor.accountChanged)
+      await windows.start(signal, providerID => {
+        history.clear()
+        compactor.accountChanged(providerID)
+      })
     } catch (error) {
       release()
       throw error
     }
     if (!takeOver()) return rpc.dispose()
     signal.addEventListener("abort", compactor.dispose)
-    void followSessions(ctx, compactor, log, signal, changed, id => {
-      if (recovering) touched.add(id)
+    void followSessions(ctx, compactor, log, signal, changed, event => {
+      const { sessionID } = event.data
+      if (recovering) touched.add(sessionID)
+      if (event.type === "session.deleted" || (event.type === "session.compaction.ended" && event.data.native)) {
+        void history.forget(sessionID)
+      }
+      if (event.type === "session.revert.committed") void history.revert(sessionID)
     })
     void recoverTimers({ ctx, host, compactor, windows, signal, touched }).catch(error => {
       if (!signal.aborted) log({ event: "error", during: "idle recovery", error: String(error) })
@@ -175,11 +186,11 @@ function subscribe(ctx: Context, signal: AbortSignal) {
 
 async function followSessions(
   ctx: Context, compactor: Compactor, log: Log, signal: AbortSignal,
-  changed: ((id: string) => void) | undefined, touched: (id: string) => void,
+  changed: ((id: string) => void) | undefined, onEvent: (event: SessionEvent) => void,
 ): Promise<void> {
   try {
     for await (const event of subscribe(ctx, signal)) {
-      touched(event.data.sessionID)
+      onEvent(event)
       // Not awaited: a new turn must be seen while the end of the last one is still checked.
       // One failed call must not end the loop, because every session of this location depends on it.
       void dispatch(compactor, event).catch((error) => {

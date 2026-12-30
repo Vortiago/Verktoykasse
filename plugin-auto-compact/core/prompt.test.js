@@ -88,13 +88,25 @@ test("Next Move asks for a separate action and completion check for each unfinis
   assert.match(next, /apply each correction to the affected action/i);
 });
 
-test("completed work leaves Next Move and a pause survives compaction", () => {
+test("a pause follows its own request until the user resumes it", () => {
+  assert.match(handoff, /paused work.*condition for resuming/i);
+  assert.match(handoff, /remove the pause when the user resumes/i);
+  assert.match(handoff, /do not invent requirements, pauses or approvals/i);
+});
+
+test("completed work leaves Next Move", () => {
   assert.match(handoff, /remove completed items from Next Move/i);
-  assert.match(handoff, /paused/i);
+  assert.match(handoff, /wait for the user/i);
 });
 
 test("a partial result cannot close a request or expand the user's approval", () => {
   assert.match(handoff, /evidence.*requested outcome/i);
   assert.match(handoff, /scope of each approval/i);
   assert.match(handoff, /no extra permission/i);
+});
+
+test("a change of topic keeps the reasoning and evidence behind earlier decisions", () => {
+  assert.match(handoff, /as much detail as the next agent needs/i);
+  assert.match(handoff, /still.relevant.*topic changes/i);
+  assert.match(handoff, /reasons.*exact limits.*failed approaches/i);
 });

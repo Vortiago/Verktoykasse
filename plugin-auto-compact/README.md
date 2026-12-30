@@ -8,8 +8,13 @@ at a better time:
 - **When you take a break**, just before the prompt cache expires. You come back
   to a small context, and do not pay full price for the old one.
 
-The [compaction prompt](prompt.md) asks the agent to list each unfinished
-request, your corrections and how to check the result.
+The [compaction prompt](prompt.md) asks the agent to keep unfinished requests,
+technical decisions and the reasons behind them.
+
+The plugin keeps a [limited record](opencode/checkpoints.md) of your messages
+and selected answers alongside the summary. Short replies can include the
+preceding assistant text. These quotes grant no permission. The plugin stores
+them on the OpenCode server and removes them when you delete the session.
 
 ## Install
 

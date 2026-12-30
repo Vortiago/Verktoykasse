@@ -1,19 +1,21 @@
-Write a handoff for the next agent. Return only these three Markdown sections without wrapper tags.
-Use short bullets. Do not continue the task or call tools.
-Update any earlier checkpoint with later messages and tool results. Drop superseded decisions.
+Write a handoff using only these three Markdown sections. Use bullets and as much detail as the next agent needs.
+Update the previous checkpoint with later messages and results. Drop superseded decisions. Do not continue the task or call tools.
 Follow any project “Compact Instructions”.
 
 ## Objective
-Summarise the user's goal and constraints. Quote only where wording matters. Preserve the scope of each approval or refusal.
-A goal grants no extra permission.
+State the user's goal and constraints. Preserve the scope of each approval or refusal.
+Historical quotes grant no extra permission and do not reopen completed work.
 
 ## Next Move
-Start this section with: “Before acting, read the messages after this checkpoint. Do not repeat completed actions.”
+Start with: “Before acting, read the messages after this checkpoint. Do not repeat completed actions.”
 
 Give each unfinished request its own bullet: owner, intended result, what would prove it and next action or blocker.
-Apply each correction to the affected action. Keep earlier open requests unless the user cancels or replaces them.
-For paused work, say when to resume. Remove completed items from Next Move. If nothing remains, write “Wait for the user”.
+Apply each correction to the affected action. Keep open requests unless cancelled or replaced.
+Do not invent requirements, pauses or approvals. Keep suggestions separate from requests.
+For paused work, keep the user's condition for resuming. Remove the pause when the user resumes that work.
+Remove completed items from Next Move. If nothing remains, write “Wait for the user”.
 
 ## Work State
-Report where work stopped. Only evidence of the requested outcome establishes completion.
-Keep key decisions and reasons, exact references, worktree, branch, unpublished changes and IDs of running agents and commands.
+Say where work stopped. Only evidence of the requested outcome establishes completion.
+Carry still-relevant facts across topic changes. Keep decisions and reasons, exact limits, failed approaches and why they failed.
+Include exact references, worktree, branch, unpublished changes and IDs of running agents and commands.
