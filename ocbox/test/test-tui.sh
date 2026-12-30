@@ -43,6 +43,7 @@ if [[ $1 == monitor ]]; then
   [[ $2 == "$(<"$HOME/coordinator")" ]]
 else
   [[ $OPENCODE_SESSION_ID == "$(<"$HOME/coordinator")" && $OCBOX_SESSION == ses_test && $2 == ocbox-12345678 ]]
+  echo "$1 $2 $OCBOX_SESSION" >"$HOME/last-action"
   case $1 in
     resolve) echo 123 >"$HOME/resolved" ;;
     reopen) rm "$HOME/resolved" ;;
@@ -51,8 +52,17 @@ else
 fi
 at=null
 if [[ -e $HOME/resolved ]]; then at=$(<"$HOME/resolved"); fi
-jq -cn --argjson resolvedAt "$at" '{worker:"ocbox-12345678",session:"ses_test",status:"running",project:"/repos/Example/main",
-  title:"Check the installation guide",headline:"Checking sources",activity:"idle",$resolvedAt}'
+activity=idle
+if [[ -e $HOME/row-activity ]]; then activity=$(<"$HOME/row-activity"); fi
+title="Check the installation guide"
+if [[ -e $HOME/row-title ]]; then title=$(<"$HOME/row-title"); fi
+jq -cn --argjson resolvedAt "$at" --arg title "$title" --arg activity "$activity" \
+  '{worker:"ocbox-12345678",session:"ses_test",status:"running",project:"/repos/Example/main",
+  $title,headline:"Checking sources",$activity,$resolvedAt}'
+if [[ $1 == monitor ]]; then
+  if [[ -e $HOME/extra-rows ]]; then cat "$HOME/extra-rows"; fi
+  echo "$activity" >"$HOME/last-monitor-activity"
+fi
 FIXTURE
 jq -n --arg plugin "$plugin" '{plugins:[$plugin]}' >.config/opencode/opencode.json
 echo '{"highlights":false}' >.config/opencode/cli.json
@@ -106,7 +116,7 @@ echo 'ok: /workers still opens the panel to resolve and reopen a thread without 
 terminal send-keys -t ocbox Escape
 terminal resize-window -t ocbox -x 132 -y 40
 expect_text 'Threads · 1 +/threads'
-expect_text 'Check the installation guide'
+expect_text 'Check the'
 expect_text 'Idle'
 screen=$(terminal capture-pane -p -t ocbox)
 if grep -q '12345678' <<<"$screen"; then
@@ -116,3 +126,45 @@ fi
 terminal send-keys -t ocbox BTab
 expect_text '(Build|Plan) ·'
 echo 'ok: Shift+Tab switches away from Coordinator in the same session'
+
+echo 'Install guide' >"$tmp/row-title"
+cat >"$tmp/extra-rows" <<'ROWS'
+{"worker":"ocbox-12345679","session":"ses_idle","title":"Idle neighbour","status":"running","activity":"idle"}
+{"worker":"ocbox-12345680","session":"ses_active","title":"Active thread","status":"running","activity":"busy","resolvedAt":123,"needsAnswer":1}
+{"worker":"ocbox-12345681","session":"ses_wait","title":"Permission wait","status":"running","activity":"permission","resolvedAt":123}
+{"worker":"ocbox-12345682","session":"ses_unknown","title":"Unknown thread","status":"running","activity":"unknown"}
+{"worker":"ocbox-12345683","session":"ses_hidden","title":"Hidden thread","status":"running","activity":"idle","resolvedAt":123}
+ROWS
+expect_text 'Threads · 5 +/threads'
+expect_text 'Needs your answer'
+screen=$(terminal capture-pane -p -t ocbox)
+[[ $screen == *"Permission wait"*"Active thread"*"Unknown thread"*"Install guide"*"Idle neighbour"* ]]
+if grep -E 'Hidden thread|(Active thread|Permission wait|Unknown thread).*\[Resolve\]' <<<"$screen"; then exit 1; fi
+read -r x y < <(node -e '
+  const screen = process.argv[1].split("\n")
+  const row = screen.findIndex(line => line.includes("Install guide") && line.includes("[Resolve]"))
+  if (row < 0) process.exit(1)
+  console.log([...screen[row].split("[Resolve]")[0]].length + 2, row + 1)
+' "$screen")
+terminal send-keys -t ocbox -l "$(printf '\033[<0;%d;%dM' "$x" "$y")"
+terminal send-keys -t ocbox -l "$(printf '\033[<0;%d;%dm' "$x" "$y")"
+expect_text 'Resolve Install guide\?'
+echo failed >"$tmp/row-activity"
+for _ in {1..100}; do
+  if [[ $(<"$tmp/last-monitor-activity") == failed ]]; then break; fi
+  sleep 0.1
+done
+[[ $(<"$tmp/last-monitor-activity") == failed ]]
+terminal send-keys -t ocbox Enter
+expect_text 'Threads · 4 +/threads'
+[[ $(<"$tmp/last-action") == 'resolve ocbox-12345678 ses_test' ]]
+if grep -q 'Install guide' <<<"$(terminal capture-pane -p -t ocbox)"; then exit 1; fi
+open_panel /threads
+terminal send-keys -t ocbox r
+expect_text 'Reopen · 12345678 · Install guide'
+terminal send-keys -t ocbox -l 'Install guide'
+terminal send-keys -t ocbox Enter
+terminal send-keys -t ocbox Escape
+expect_text 'Threads · 5 +/threads'
+[[ $(<"$tmp/last-action") == 'reopen ocbox-12345678 ses_test' ]]
+echo 'ok: sorted sidebar, direct resolve bound to the original row, and resolved assignments reopen from /threads'

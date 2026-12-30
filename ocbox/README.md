@@ -94,6 +94,7 @@ bash "$launcher" send "$worker" 'Which tools does it require?'
 For `null`, check again without resending. Use `reply WORKER REQUEST_ID once|reject` for pending permissions.
 Use `rename WORKER TITLE` to change the session title without starting another turn.
 Use `result WORKER --thread` for activity and resolution. Use `resolve WORKER` or `reopen WORKER` to change resolution.
+The sidebar puts permission waits, working and queued threads first, with idle last. Use **Resolve** on a finished row. Resolved assignments leave the sidebar; open `/threads` and press `r` to reopen one. An accepted follow-up also brings it back.
 **`destroy WORKER` discards the thread and its files.**
 
 ## Access

@@ -3,7 +3,7 @@ import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import type { PanelInput } from "@opencode/plugin/tui/context"
 import type { MouseEvent, TextareaRenderable } from "@opentui/core"
 import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js"
-import { isResolved, progress, resolutionAction, taskLabels, threadTitle, watchWorkers, type Worker } from "./sidebar.ts"
+import { isResolved, progress, resolutionAction, sidebarWorkers, taskLabels, threadTitle, watchWorkers, workerKey, type Worker } from "./sidebar.ts"
 import { setResolution, type Target } from "./threads.ts"
 import { coordinatorCards, draftID, refreshCoordinatorCards, threadChat, threadView, trackThreadView, userChoice } from "./questions/host.ts"
 import { questionAttention, questionCode, visibleQuestionLimit, type CardView } from "./questions/state.ts"
@@ -251,20 +251,38 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void }) 
   )
 }
 
-function Row(props: { worker: Worker, open: (worker: string) => void }) {
+function Row(props: { worker: Worker, open: (worker: string) => void, resolve: (target: Target) => void }) {
   const context = usePlugin()
   const [hovered, setHovered] = createSignal(false)
+  // Match the press and release on the same keyed row, even if a refresh moved it.
+  let pressed: "open" | "resolve" | undefined
+  function release(action: typeof pressed, run: () => void) {
+    const chosen = pressed
+    pressed = undefined
+    if (chosen === action) run()
+  }
   return (
     <box
       flexShrink={0}
-      onMouseUp={click(() => props.open(props.worker.worker))}
+      onMouseDown={click(() => { pressed = "open" })}
+      onMouseUp={click(() => release("open", () => props.open(props.worker.worker)))}
       onMouseOver={() => setHovered(true)}
-      onMouseOut={() => setHovered(false)}
+      onMouseOut={() => { pressed = undefined; setHovered(false) }}
       backgroundColor={hovered() ? context.theme.background.raised.high : undefined}
     >
-      <text selectable={false} fg={context.theme.text.base} wrapMode="none" truncate>
-        {threadTitle(props.worker)}
-      </text>
+      <box flexDirection="row" height={1} gap={1}>
+        <text flexGrow={1} flexShrink={1} minWidth={0} selectable={false} fg={context.theme.text.base} wrapMode="none" truncate>
+          {threadTitle(props.worker)}
+        </text>
+        <Show when={resolutionAction(props.worker) === "resolve"}>
+          <text width={9} flexShrink={0} wrapMode="none" selectable={false} fg={context.theme.text.muted}
+            onMouseDown={click(() => { pressed = "resolve" })}
+            onMouseUp={click(() => release("resolve", () => {
+              const { worker, session } = props.worker
+              props.resolve({ worker, session })
+            }))}>[Resolve]</text>
+        </Show>
+      </box>
       <Status worker={props.worker} />
     </box>
   )
@@ -272,11 +290,34 @@ function Row(props: { worker: Worker, open: (worker: string) => void }) {
 
 function Sidebar(props: { sessionID: string, open: (worker?: string) => void }) {
   const context = usePlugin()
-  const { workers } = useWorkers(() => props.sessionID)
+  const { workers, refresh } = useWorkers(() => props.sessionID)
+  const visible = createMemo(() => sidebarWorkers(workers() ?? []))
+  const byKey = createMemo(() => new Map(visible().map(worker => [workerKey(worker), worker])))
+  let confirming = false
+  async function resolve(target: Target) {
+    const owner = props.sessionID
+    const key = workerKey(target)
+    const worker = byKey().get(key)
+    if (confirming || !worker || resolutionAction(worker) !== "resolve") return
+    confirming = true
+    try {
+      const choice = await context.ui.dialog.select({ title: `Resolve ${threadTitle(worker)}?`,
+        options: [{ title: "Resolve assignment", value: "resolve" }] })
+      const route = context.ui.router.current()
+      if (!choice || route.type !== "session" || route.sessionID !== owner || props.sessionID !== owner) return
+      const latest = byKey().get(key)
+      if (!latest || resolutionAction(latest) !== "resolve") throw new Error("This thread is no longer ready to resolve")
+      // The launcher rechecks current activity under the thread lock.
+      await setResolution({ sessionID: owner }, target, "resolve")
+      refresh()
+    } catch (error) {
+      context.ui.toast.show({ variant: "error", message: error instanceof Error ? error.message : "Could not resolve assignment" })
+    } finally { confirming = false }
+  }
   function heading() {
     const list = workers()
     if (list === undefined) return "Threads unavailable"
-    return `Threads · ${list?.length ?? "…"}`
+    return `Threads · ${list ? visible().length : "…"}`
   }
   return (
     <box flexShrink={0}>
@@ -284,7 +325,11 @@ function Sidebar(props: { sessionID: string, open: (worker?: string) => void }) 
         <text selectable={false} fg={context.theme.text.base}>{heading()}</text>
         <text selectable={false} fg={context.theme.text.muted}>/threads</text>
       </box>
-      <Index each={workers()}>{worker => <Row worker={worker()} open={props.open} />}</Index>
+      <For each={[...byKey().keys()]}>{key => (
+        <Show when={byKey().get(key)}>
+          {(worker: Accessor<Worker>) => <Row worker={worker()} open={props.open} resolve={target => void resolve(target)} />}
+        </Show>
+      )}</For>
     </box>
   )
 }

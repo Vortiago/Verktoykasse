@@ -1,7 +1,7 @@
 // The local TUI reads only the launcher's view of the current coordinator.
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
-import { launcherPath, type ResolutionAction } from "./threads.ts"
+import { launcherPath, type ResolutionAction, type Target } from "./threads.ts"
 
 const run = promisify(execFile)
 // Each refresh starts Podman for every worker. Allow two refresh intervals for a slow read.
@@ -11,6 +11,9 @@ const readTimeoutMs = 2 * refreshMs
 const activity = {
   busy: "Working", idle: "Idle", failed: "Failed", interrupted: "Interrupted",
   permission: "Waiting for permission", queued: "Queued", unknown: "Unknown",
+}
+const activityPriority: Record<keyof typeof activity, number> = {
+  permission: 0, busy: 1, queued: 2, failed: 3, interrupted: 3, unknown: 3, idle: 4,
 }
 export const taskLabels = {
   pending: "Pending", in_progress: "In progress", waiting: "Waiting", blocked: "Blocked", completed: "Done",
@@ -109,7 +112,7 @@ export function threadTitle(worker: Worker) {
 }
 
 function isActive(worker: Worker) {
-  return worker.activity === "busy" || worker.activity === "permission" || worker.activity === "queued"
+  return activityPriority[worker.activity] <= activityPriority.queued || (worker.queued ?? 0) > 0
 }
 
 export function isResolved(worker: Worker) {
@@ -120,6 +123,15 @@ export function resolutionAction(worker: Worker): ResolutionAction | undefined {
   if (isActive(worker)) return
   if (worker.resolvedAt !== null) return "reopen"
   if (worker.status === "running" && worker.activity !== "unknown") return "resolve"
+}
+
+export function workerKey(target: Target) { return `${target.worker}/${target.session}` }
+
+export function sidebarWorkers(workers: readonly Worker[]) {
+  const priority = (worker: Worker) => (worker.queued ?? 0) > 0
+    ? Math.min(activityPriority[worker.activity], activityPriority.queued) : activityPriority[worker.activity]
+  return workers.filter(worker => !isResolved(worker))
+    .sort((a, b) => priority(a) - priority(b) || workerKey(a).localeCompare(workerKey(b)))
 }
 
 export function progress(worker: Worker) {

@@ -1,7 +1,7 @@
 // Exercise the visible rows and the lifetime of a sidebar without a terminal.
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { parseWorkers, progress, resolutionAction, threadTitle, watchWorkers, type Worker } from "../sidebar.ts"
+import { parseWorkers, progress, resolutionAction, sidebarWorkers, threadTitle, watchWorkers, workerKey, type Worker } from "../sidebar.ts"
 
 const worker = {
   worker: "ocbox-12345678", session: "ses_one", project: "/test/project", model: "fixture/echo",
@@ -68,6 +68,37 @@ test("working and permission waits remain visible during a follow-up", () => {
   ))
   assert.deepEqual(entries.map(progress), ["Working", "Waiting for permission"])
   assert.deepEqual(entries.map(resolutionAction), [undefined, undefined])
+})
+
+test("sidebar sorts activity, keeps stable ties, and counts only visible assignments", () => {
+  const entry = (id: string, activity: string, other = {}) =>
+    ({ ...worker, worker: `ocbox-${id.padStart(8, "0")}`, activity, title: id, ...other })
+  const all = parseWorkers(rows(
+    entry("1", "idle"), entry("2", "unknown"), entry("3", "failed"), entry("4", "interrupted"),
+    entry("5", "queued", { resolvedAt: 1234 }), entry("6", "busy", { resolvedAt: 1234 }),
+    entry("7", "permission", { resolvedAt: 1234 }), entry("8", "idle"),
+    entry("9", "idle", { resolvedAt: 1234 }), entry("10", "unknown", { queued: 2, resolvedAt: 1234 }),
+  ))
+  const ordered = ["7", "6", "5", "10", "2", "3", "4", "1", "8"]
+  assert.deepEqual(sidebarWorkers(all).map(threadTitle), ordered)
+  assert.deepEqual(sidebarWorkers([...all].reverse()).map(threadTitle), ordered)
+  assert.equal(all.length, 10)
+  assert.deepEqual(sidebarWorkers(all).map(resolutionAction),
+    [undefined, undefined, undefined, undefined, undefined, "resolve", "resolve", "resolve", "resolve"])
+  assert.equal(resolutionAction(all[8]), "reopen")
+  assert.equal(sidebarWorkers(all.map(item => item.title === "9" ? { ...item, resolvedAt: null } : item)).length, 10)
+})
+
+test("a clicked identity remains bound to its own session across refresh and reorder", () => {
+  const entries = parseWorkers(rows({ ...worker, activity: "idle", title: "Clicked" },
+    { ...worker, worker: "ocbox-12345679", session: "ses_two", activity: "idle", title: "Neighbour" }))
+  const clicked = workerKey(sidebarWorkers(entries)[1])
+  const refreshed = sidebarWorkers([{ ...entries[0], activity: "idle" }, { ...entries[1], activity: "failed" }])
+  assert.equal(workerKey(refreshed[0]), clicked)
+  assert.notEqual(workerKey(refreshed[1]), clicked)
+  assert.equal(refreshed.find(item => workerKey(item) === clicked)?.title, "Neighbour")
+  const rebound = sidebarWorkers([entries[0], { ...entries[1], session: "ses_new" }])
+  assert.equal(rebound.find(item => workerKey(item) === clicked), undefined)
 })
 
 test("blocked tasks stay visible after the worker replies", () => {
