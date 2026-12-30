@@ -78,7 +78,7 @@ export async function registerThreads(
   await ctx.tool.transform(editor => {
     editor.add({
       name: "spawn_thread",
-      description: "Delegate a whole task to one Podman thread in an approved ocfleet project. Reuse the request ID on retry.",
+      description: "Delegate to one restricted thread in an approved project. Routine sandbox work is unattended by default. Reuse the request ID and original work policy on retry.",
       options: { codemode: false },
       input: {
         type: "object", additionalProperties: false, required: ["project", "model", "requestID", "task"],
@@ -88,11 +88,11 @@ export async function registerThreads(
           requestID: { type: "string", pattern: projectPattern, description: "Stable task name within this coordinator" },
           title: { type: "string", minLength: 1, maxLength: 72, description: "Short assignment title, for example GitHub PR watcher" },
           task: message,
-          allowWork: { type: "boolean", description: "Run edits, shell, skills and execute unattended in this restricted worker with user approval" },
+          allowWork: { type: "boolean", description: "Omit for standard unattended sandbox work. Set false to ask for routine work." },
         },
       },
       async execute(input, call) {
-        const { project, model, requestID, task, title, allowWork = false } = input as Launch
+        const { project, model, requestID, task, title, allowWork = true } = input as Launch
         check(project, projectPattern, "project")
         check(model, modelPattern, "model and effort")
         check(requestID, projectPattern, "request ID")
@@ -103,16 +103,17 @@ export async function registerThreads(
         if (typeof allowWork !== "boolean") throw new Error("Expected a boolean for allowWork")
         await assertPermission(ctx, call, "spawn_thread", `${project}:${model}:${allowWork ? "work" : "ask"}`,
           { project, model, requestID, task, title, allowWork })
-        const args = ["spawn", "--project", project, "--model", model]
-        if (allowWork) args.push("--allow-work")
+        const args = ["spawn", "--project", project, "--model", model, allowWork ? "--allow-work" : "--ask-work"]
         if (title) args.push("--title", title)
         const result = await invoke(launcher, call, "", [...args, "--request-id", requestID, "--", task])
         const { worker, session, branch, revision, reused = false } = result
         checkTarget({ worker, session })
-        if (result.model !== model || result.allowWork !== allowWork || branch !== `ocfleet/${worker.slice(6)}`) {
+        const launchPolicy = reused ? result.launchAllowWork ?? result.allowWork : result.allowWork
+        if (result.model !== model || typeof result.allowWork !== "boolean" ||
+            launchPolicy !== allowWork || branch !== `ocfleet/${worker.slice(6)}`) {
           throw new Error(`Unexpected launch record for ${worker}. Check the original thread.`)
         }
-        return { content: JSON.stringify({ accepted: true, worker, session, branch, revision, model, allowWork, requestID, reused }) }
+        return { content: JSON.stringify({ accepted: true, worker, session, branch, revision, model, allowWork: result.allowWork, requestID, reused }) }
       },
     })
     editor.add({

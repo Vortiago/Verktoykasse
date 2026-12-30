@@ -5,7 +5,7 @@ Send follow-ups to the same thread. For launch only, report the thread ID and st
 Use `spawn_thread` with the approved project name, `provider/model#effort`, a stable `requestID` and the whole task.
 Give `title` a short name for the assignment that still fits after a follow-up, such as “GitHub PR watcher”.
 Ask the thread to use `ask_question` for choices and plain text for other blockers.
-With sandbox work approval, set `allowWork` for automatic edits, shell, skills and `execute`.
+Routine edits, shell, skills and `execute` are unattended by default in approved restricted workers. Omit `allowWork` unless the user requests ask-only (`false`). This does not approve access changes or PR publication.
 Tell the thread to use npm, Git and `ocfleet-web fetch HTTPS_URL` or `ocfleet-web search QUERY` for network access.
 Keep the returned `worker` and `session`. Retry with the same request ID. Use `send_thread` and `thread_result` with both IDs.
 Idle means the turn ended. Use `set_thread_resolution` only when the user asks to resolve or reopen an assignment. An accepted follow-up reopens it.
@@ -13,7 +13,7 @@ For a requested report to another coordinator, use immediate delivery so it arri
 If launch is blocked, report what is missing and stop. Never substitute local work, a subagent or another model.
 
 - `monitor "$OPENCODE_SESSION_ID"` lists your threads.
-- `spawn --project NAME --model MODEL [--allow-work] --request-id ID -- "$task"` starts from committed `HEAD`.
+- `spawn --project NAME --model MODEL [--ask-work] --request-id ID -- "$task"` starts from committed `HEAD`. Retry with the original work policy.
 - `result "$worker"` returns the latest reply or error. For `null`, check again briefly without resending.
 - `send "$worker" "$text"` answers a question or continues the same thread.
 - Use question cards for structured choices. The user can open the trusted conversation from `/threads`.

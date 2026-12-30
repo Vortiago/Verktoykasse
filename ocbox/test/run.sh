@@ -20,6 +20,7 @@ else
 fi
 bash test-monitor.sh
 bash test-messages.sh
+bash test-work-policy.sh
 bash test-review.sh
 if command -v opencode >/dev/null && "$node_typescript"; then
   node --test coordinator-server.mjs

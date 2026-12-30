@@ -145,6 +145,7 @@ test("a private session switches agents, restricts tools and protects automatic 
   }
   assert.equal(await permission("list_threads"), "allow")
   assert.equal(await permission("spawn_thread", "Demo:openai/example#low:ask"), "allow")
+  assert.equal(await permission("spawn_thread", "Demo:openai/example#low:work"), "allow")
 
   async function turn(kind, text) {
     const start = requests.length
@@ -178,7 +179,8 @@ test("a private session switches agents, restricts tools and protects automatic 
   await callTool("read", { path: sample })
   assert.ok(!JSON.stringify(requests).includes("HOST_FILE_MARKER"))
 
-  const launch = { project: "Demo", model: "openai/example#low", requestID: "demo", task: "Test the project", allowWork: true }
+  await api(session, { permissions: [{ action: "spawn_thread", resource: "*:work", effect: "ask" }] }, "PATCH")
+  const launch = { project: "Demo", model: "openai/example#low", requestID: "demo", task: "Test the project" }
   queueCall("spawn_thread", launch)
   await api(`${session}/prompt`, { text: "REQUEST_WORK" })
   const pending = await eventually("approval for sandbox work", async () => {

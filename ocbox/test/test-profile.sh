@@ -17,7 +17,7 @@ trap cleanup EXIT
 
 record=$(bash ocbox.sh spawn --project "$project")
 worker=$(jq -er .worker <<<"$record")
-jq -e '.allowWork == false' <<<"$record" >/dev/null
+jq -e '.allowWork == true' <<<"$record" >/dev/null
 podman inspect "$worker" | jq -e '.[0].Mounts == []' >/dev/null
 podman exec "$worker" bash -ec '
   [[ $(wc -l </proc/net/route) == 1 ]]

@@ -5,7 +5,7 @@ export XDG_CONFIG_HOME="$tmp/config"
 export test_remote="$here/remote.ts" upstream="$tmp/upstream.git"
 git clone --bare -q . "$upstream"
 mkdir -p "$XDG_CONFIG_HOME/ocbox/projects"
-jq -n --arg directory "$PWD" '{$directory,model:"openai/gpt-6.2-sol#medium",repository:"example/project"}' \
+jq -n --arg directory "$PWD" '{$directory,model:"openai/gpt-6.2-sol#medium",repository:"example/project",draftPR:true}' \
   >"$XDG_CONFIG_HOME/ocbox/projects/backup.json"
 
 # The launcher calls this in a child shell instead of contacting the signed-in service.
@@ -34,12 +34,14 @@ stop_remote() {
   cleanup
 }
 trap stop_remote EXIT
-launch=$(ocbox spawn --project backup --allow-work) || { cat "$XDG_STATE_HOME/remote.log" >&2; exit 1; }
+launch=$(ocbox spawn --project backup) || { cat "$XDG_STATE_HOME/remote.log" >&2; exit 1; }
 worker=$(jq -er .worker <<<"$launch")
 branch=$(jq -er .branch <<<"$launch")
 session=$(jq -er .session <<<"$launch")
 url=$(jq -er .endpoint <<<"$launch")
 record="$XDG_STATE_HOME/ocbox/$worker"
+jq -e '.allowWork == true' <<<"$launch" >/dev/null
+jq -e '.draftPR == false' "$record/route.json" >/dev/null
 worker_api() {
   curl -qfsS --noproxy '*' --max-time 5 --config - "$url/api/session/$session$1" "${@:2}" \
     <<<"user = opencode:$(<"$record/password")"

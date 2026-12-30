@@ -87,7 +87,6 @@ export async function registerCoordinator(ctx: Plugin.Context, launcher = launch
       agent.permissions = [
         { action: "*", resource: "*", effect: "deny" },
         ...Array.from(allowed, action => ({ action, resource: "*", effect: "allow" as const })),
-        { action: "spawn_thread", resource: "*:work", effect: "ask" },
       ]
     })
   })

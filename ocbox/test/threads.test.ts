@@ -33,7 +33,7 @@ async function tools(t: TestContext, handler: string) {
   return { execute, permissions }
 }
 
-test("spawn_thread passes one literal task, requests work permission and returns only public fields", async t => {
+test("spawn_thread defaults to unattended work, checks host permission and passes one literal task", async t => {
   const { execute, permissions } = await tools(t, `
     [[ $# == 10 && $1 == spawn && $2 == --project && $3 == Demo && $4 == --model ]]
     [[ $5 == openai/gpt-6.2-sol#medium && $6 == --allow-work && $7 == --request-id && $8 == watch && $9 == -- ]]
@@ -44,7 +44,7 @@ TEXT
     echo '{"worker":"ocbox-a1234567","session":"ses_worker","model":"openai/gpt-6.2-sol#medium","allowWork":true,
       "branch":"ocfleet/a1234567","revision":"abc","endpoint":"private","password":"private"}'
   `)
-  assert.deepEqual(await execute("spawn_thread", { ...launch, allowWork: true }), {
+  assert.deepEqual(await execute("spawn_thread", launch), {
     ...target, branch: "ocfleet/a1234567", revision: "abc", allowWork: true, model: launch.model,
     accepted: true, requestID: "watch", reused: false,
   })
@@ -55,12 +55,12 @@ TEXT
 
 test("a failed launch names the blocker without echoing task arguments or host errors", async t => {
   const { execute, permissions } = await tools(t, `
-    [[ $6 == --request-id ]]
+    [[ $6 == --ask-work ]]
     echo 'private diagnostic' >&2
     echo 'ocbox: unknown project: Demo' >&2
     exit 1
   `)
-  await assert.rejects(execute("spawn_thread", launch), { message: "ocbox: unknown project: Demo" })
+  await assert.rejects(execute("spawn_thread", { ...launch, allowWork: false }), { message: "ocbox: unknown project: Demo" })
   await assert.rejects(execute("spawn_thread", { ...launch, project: "../Demo" }), /valid project/)
   await assert.rejects(execute("spawn_thread", { ...launch, model: "openai/model" }), /model and effort/)
   await assert.rejects(execute("spawn_thread", { ...launch, requestID: "../duplicate" }), /request ID/)

@@ -9,7 +9,7 @@ profile=''
 usage() {
   cat <<'USAGE'
 Usage: bash ocbox.sh build [--project NAME]
-       bash ocbox.sh spawn [--project NAME] [--model PROVIDER/MODEL[#EFFORT]] [--allow-work] [--title TITLE] [--request-id ID] [--] [TASK]
+       bash ocbox.sh spawn [--project NAME] [--model PROVIDER/MODEL[#EFFORT]] [--allow-work|--ask-work] [--allow-draft-pr] [--title TITLE] [--request-id ID] [--] [TASK]
        bash ocbox.sh list [--threads]
        bash ocbox.sh monitor COORDINATOR_SESSION
        bash ocbox.sh reports
@@ -22,10 +22,12 @@ Usage: bash ocbox.sh build [--project NAME]
        bash ocbox.sh rename WORKER TITLE
        bash ocbox.sh requests WORKER | reply WORKER REQUEST_ID once|reject
        bash ocbox.sh sync-work WORKER
+       bash ocbox.sh allow-work WORKER
 
 Run build and spawn in a Git project with a reviewed .opencode/Containerfile.
-Use --project for host inference and a restricted network. With explicit
-approval, add --allow-work for unattended work inside that sandbox.
+Use --project for host inference, a restricted network, and unattended
+sandbox work. Use --ask-work to opt out. Draft PRs require separate approval
+via --allow-draft-pr and an approved profile.
 OCBOX_CONFIG selects a dedicated provider and ordinary networking instead.
 Every worker loads the task and summary sidecars. Both use the selected model.
 USAGE
@@ -96,11 +98,11 @@ activate_proxy() {
 }
 
 start_proxy() {
-  jq -ce --arg requested "$requested" --argjson work "$allow_work" '
+  jq -ce --arg requested "$requested" --argjson draft "$allow_draft" '
     .model as $default
     | if $requested != "" and $requested != $default then error("expected the approved model and effort") else . end
     | select(.model | test("^openai/[a-zA-Z0-9._-]+#[a-zA-Z0-9_-]+$"))
-    | {model,repository,reviewModel,searxng,draftPR:($work and .draftPR == true)}
+    | {model,repository,reviewModel,searxng,draftPR:($draft and .draftPR == true)}
   ' "$profile" >"$record/route.json" || fail 'expected an approved model and effort (openai/model#effort)'
   mkdir "$record/relay"
   jq -n --arg plugin "$here/proxy" '{
@@ -257,17 +259,15 @@ thread_title() {
     fail 'expected a single-line thread title of 1 to 72 characters'
 }
 
+question_permission() {
+  if [[ $1 == true ]]; then jq -c '. + [{action:"ask_question",resource:"*",effect:"allow"}]'; else cat; fi
+}
+
 create_session() {
-  local body selection permissions
+  local body selection permissions policy=ask_permissions
   selection=$(session_model)
-  if [[ $allow_work == true ]]; then
-    permissions=$(work_permissions)
-  else
-    permissions=$(ask_permissions)
-  fi
-  if [[ $(worker_questions) == true ]]; then
-    permissions=$(jq -c '. + [{action:"ask_question",resource:"*",effect:"allow"}]' <<<"$permissions")
-  fi
+  if [[ $allow_work == true ]]; then policy=work_permissions; fi
+  permissions=$("$policy" | question_permission "$(worker_questions)")
   body=$(jq -cn --arg title "${title:-$worker}" --argjson selection "$selection" --argjson permissions "$permissions" '
     {$title, location:{directory:"/workspace"}, $permissions} + $selection')
   session=$(api session --json "$body" |
@@ -287,27 +287,44 @@ rename_thread() {
 }
 
 sync_work() {
-  local expected current
-  if [[ ! -f $record/route.json ]] || ! jq -e '.allowWork == true' "$record/metadata.json" >/dev/null; then
-    fail 'only a restricted worker launched with --allow-work can update its work permissions'
+  local expected current questions was_work standard_ask compatible updated
+  # The launcher writes this host-only route only for an approved restricted profile.
+  if [[ ! -f $record/route.json || -L $record/route.json ]] ||
+    ! jq -e --arg model "$model" '.model == $model and (.model | test("^openai/[a-zA-Z0-9._-]+#[a-zA-Z0-9_-]+$"))' \
+      "$record/route.json" >/dev/null; then
+    fail 'expected a restricted worker from an approved profile'
   fi
-  expected=$(work_permissions)
-  current=$(api "session/$session" | jq -ec --arg id "$session" '.data | select(.id == $id) | .permissions')
-  if jq -e 'any(.[]; . == {action:"ask_question",resource:"*",effect:"allow"})' <<<"$current" >/dev/null; then
-    expected=$(jq -c '. + [{action:"ask_question",resource:"*",effect:"allow"}]' <<<"$expected")
-  fi
+  was_work=$(jq -c '.allowWork == true' "$record/metadata.json")
+  [[ $1 == allow-work || $was_work == true ]] || fail 'use the human-approved allow-work action for ask-only workers'
+  current=$(api "session/$session" | jq -ec --arg id "$session" '
+    .data | select(.id == $id and .location.directory == "/workspace") | .permissions | arrays') ||
+    fail 'could not verify the worker session permissions'
+  questions=$(jq -c 'any(.[]; . == {action:"ask_question",resource:"*",effect:"allow"})' <<<"$current")
+  expected=$(work_permissions | question_permission "$questions")
   if [[ $current != "$expected" ]]; then
-    # Only replace the two known launcher policies. Leave custom restrictions intact.
-    jq -e --argjson ask "$(ask_permissions)" '
-      ($ask + (["edit","shell","external_directory"] | map({action:.,resource:"*",effect:"allow"}))) as $previous
-      | . == $previous or . == ($previous + [{action:"skill",resource:"*",effect:"allow"}])
-    ' <<<"$current" >/dev/null ||
-      fail 'the thread has custom permissions, leaving them unchanged'
-    api "session/$session" --request PATCH --json "{\"permissions\":$expected}"
+    if [[ $was_work == true ]]; then
+      # Legacy launcher work policies before the allowlist.
+      compatible=$(ask_permissions | jq -c '
+        (. + (["edit","shell","external_directory"] | map({action:.,resource:"*",effect:"allow"}))) as $previous
+        | [$previous, ($previous + [{action:"skill",resource:"*",effect:"allow"}])] ')
+      jq -e --argjson known "$compatible" '. as $current | $known | index($current) != null' <<<"$current" >/dev/null ||
+        fail 'the thread has custom permissions, leaving them unchanged'
+    else
+      standard_ask=$(ask_permissions | question_permission "$questions")
+      [[ $current == "$standard_ask" ]] || fail 'the thread has custom permissions, leaving them unchanged'
+    fi
+    same_thread
+    api "session/$session" --request PATCH --json "{\"permissions\":$expected}" >/dev/null
   fi
-  api "session/$session" | jq -ec --argjson expected "$expected" '
-    .data | select(.permissions == $expected) | {session:.id,allowWork:true}' ||
+  updated=$(api "session/$session" | jq -ec --arg id "$session" --argjson expected "$expected" '
+    .data | select(.id == $id and .location.directory == "/workspace" and .permissions == $expected) | {session:.id,allowWork:true}') ||
     fail 'could not verify worker permissions'
+  same_thread
+  if [[ $was_work == false ]]; then
+    jq -c '.allowWork = true' "$record/metadata.json" >"$record/metadata.tmp"
+    mv "$record/metadata.tmp" "$record/metadata.json"
+  fi
+  echo "$updated"
 }
 
 send_task() {
@@ -328,7 +345,7 @@ remove_worker() {
 }
 
 reserve_task() {
-  local directory="$state/tasks/${OPENCODE_SESSION_ID:-}" prior
+  local directory="$state/tasks/${OPENCODE_SESSION_ID:-}" prior original_work
   [[ ${OPENCODE_SESSION_ID:-} =~ ^ses_[a-zA-Z0-9]+$ ]] || fail 'a request ID needs a coordinator session'
   [[ $request_id =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$ ]] || fail 'invalid request ID'
   [[ -n $profile && -n $requested && -n $1 ]] || fail 'a request ID needs a project, model and task'
@@ -338,14 +355,19 @@ reserve_task() {
   exec 9>"$directory/$request_id.lock"
   flock -w 90 9 || fail "launch is still pending for $request_id"
   [[ -f $receipt ]] || return 0
-  prior=$(jq -er --arg project "$project" --arg model "$requested" --arg task "$1" --argjson work "$allow_work" '
-    select(.project == $project and .model == $model and .task == $task and .allowWork == $work) | .worker
+  prior=$(jq -er --arg project "$project" --arg model "$requested" --arg task "$1" '
+    select(.project == $project and .model == $model and .task == $task) | .worker
   ' "$receipt") || fail "request ID already used for another task: $request_id"
+  original_work=$(jq -c '.allowWork // false' "$receipt")
+  [[ $original_work == "$allow_work" ]] ||
+    fail "request ID already used with a different work policy: $request_id; retry with the original policy (--ask-work or --allow-work)"
   select_owned_worker "$prior"
   jq -e --arg session "$session" '.session == $session and .promptID != null' "$receipt" >/dev/null ||
     fail "unconfirmed launch for $prior, check the original thread"
   [[ $(container_status "$container") == running ]] || fail "the original worker $prior is no longer running"
-  jq -c '. + {reused:true}' "$record/metadata.json"
+  jq -e --argjson draft "$allow_draft" '(.draftPR == true) == $draft' "$record/route.json" >/dev/null ||
+    fail "request ID already used with a different draft PR policy: $request_id"
+  jq -c --argjson launchAllowWork "$original_work" '. + {reused:true,$launchAllowWork}' "$record/metadata.json"
   exit 0
 }
 
@@ -366,15 +388,24 @@ admit_task() {
 
 spawn() {
   local revision record worker container endpoint session model='' changes requested='' branch proxy_port='' allow_work=false
-  local request_id='' receipt='' title=''
+  local request_id='' receipt='' title='' allow_draft=false
   if [[ ${1:-} == --model ]]; then
     [[ -n ${2:-} ]] || fail 'expected --model provider/model#effort'
     requested=$2
     shift 2
   fi
-  if [[ ${1:-} == --allow-work ]]; then
-    [[ -n $profile ]] || fail '--allow-work requires a restricted --project worker'
-    allow_work=true
+  if [[ -n $profile ]]; then allow_work=true; fi
+  case ${1:-} in
+    --allow-work)
+      [[ -n $profile ]] || fail '--allow-work requires a restricted --project worker'
+      shift ;;
+    --ask-work) allow_work=false; shift ;;
+  esac
+  if [[ ${1:-} == --allow-draft-pr ]]; then
+    if [[ $allow_work != true || -z $profile ]] || ! jq -e '.draftPR == true' "$profile" >/dev/null; then
+      fail '--allow-draft-pr requires unattended work and explicit approval in the project profile'
+    fi
+    allow_draft=true
     shift
   fi
   if [[ ${1:-} == --title ]]; then
@@ -726,6 +757,9 @@ case ${1:-} in
       fail 'expected an owned thread for current-branch' ;;
   rename) [[ $# == 3 ]] || fail 'expected rename WORKER TITLE' ;;
   result) [[ $# == 2 || ($# == 3 && $3 == --thread) ]] || fail 'expected result WORKER [--thread]' ;;
+  allow-work)
+    [[ $# == 2 && ${OPENCODE_SESSION_ID:-} =~ ^ses_[a-zA-Z0-9]+$ && ${OCBOX_SESSION:-} =~ ^ses_[a-zA-Z0-9]+$ ]] ||
+      fail 'allow-work requires the owning OPENCODE_SESSION_ID and original OCBOX_SESSION' ;;
   resolve|reopen|destroy|requests|sync-work) [[ $# == 2 ]] || fail "expected $1 WORKER" ;;
   reply) [[ $# == 4 ]] || fail 'expected reply WORKER REQUEST_ID once|reject' ;;
   *) usage >&2; exit 1 ;;
@@ -762,15 +796,20 @@ case $action in
     same_thread
     jq -cn --arg branch "$branch" '{$branch}' ;;
   destroy) select_owned_worker "$1"; remove_worker ;;
-  send|question-send|resolve|reopen)
+  send|question-send|resolve|reopen|allow-work|sync-work)
     select_owned_worker "$1"
     lock_thread
     same_thread
     if [[ $action == send ]]; then send_follow_up "$2" "${@:4}"; exit 0; fi
     if [[ $action == question-send ]]; then send_question_submission "$2"; exit 0; fi
+    if [[ $action == allow-work || $action == sync-work ]]; then
+      endpoint=$(worker_endpoint)
+      sync_work "$action"
+      exit 0
+    fi
     if [[ $action == resolve ]]; then resolve_thread; else reopen_thread; fi
     jq -c '{worker,session,resolvedAt}' "$record/metadata.json" ;;
-  result|requests|reply|rename|sync-work)
+  result|requests|reply|rename)
     select_owned_worker "$1"
     endpoint=$(worker_endpoint) || { [[ $action == result ]] || exit 1; endpoint=; }
     same_thread
@@ -780,7 +819,6 @@ case $action in
       requests) requests ;;
       reply) reply "$2" "$3" ;;
       rename) rename_thread "$2" ;;
-      sync-work) sync_work ;;
     esac
     ;;
 esac

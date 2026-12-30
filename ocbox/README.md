@@ -100,13 +100,13 @@ Use `result WORKER --thread` for activity and resolution. Use `resolve WORKER` o
 
 Profiled workers reach the host proxy only. The host keeps provider and GitHub credentials.
 The task list and summary use extra calls to the selected model.
-For unattended work in one sandbox, approve `allowWork` or add `--allow-work` before `--`.
+Approved restricted project workers run routine sandbox work unattended by default. Set `allowWork:false` or use `--ask-work` to opt out. `--allow-work` remains an explicit spelling of the default for profiled workers. Existing host permission rules still apply. A request-ID retry must use the original launch policy.
 OpenCode allows local file operations, shell commands, skills and `execute` in that thread.
 It refuses unsupported tools immediately. Use `ask_question` for choices and plain text for other blockers.
-To apply these rules to an older work thread, use `sync-work WORKER`. This preserves custom rules.
+After human approval, run `OPENCODE_SESSION_ID=ses_owner OCBOX_SESSION=ses_thread bash "$launcher" allow-work WORKER` on the host to upgrade an existing owned ask-only worker. Only the standard policy can be upgraded; custom rules are preserved. `sync-work WORKER` still refreshes legacy work policies.
 
 - With `repository`, Git can fetch branches. Each commit triggers a push to the assigned `ocfleet/…` branch. Check push failures before removing the worker.
-- With `draftPR: true`, host `gh` and work approval, `ocfleet-web draft TITLE < BODY_FILE` opens one draft for that branch.
+- With `draftPR: true`, host `gh` and separate human approval at launch (`--allow-draft-pr`), `ocfleet-web draft TITLE < BODY_FILE` opens one draft for that branch.
 - npm can download registry packages. `ocfleet-web fetch HTTPS_URL` requires a low-risk approval from `reviewModel`.
 - Set `searxng` to your SearXNG base URL to enable reviewed searches with `ocfleet-web search QUERY`.
 
