@@ -4,11 +4,11 @@ import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { execFile } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { modelPattern } from "./model-ref.ts"
 
 const run = promisify(execFile)
 export const launcherPath = fileURLToPath(new URL("./ocbox.sh", import.meta.url))
 const projectPattern = "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"
-const modelPattern = "^openai/[A-Za-z0-9._-]+#[A-Za-z0-9_-]+$"
 const workerPattern = "^ocbox-[A-Za-z0-9]{8}$"
 const sessionPattern = "^ses_[A-Za-z0-9]+$"
 const message = { type: "string", minLength: 1, maxLength: 24000 }
@@ -84,7 +84,7 @@ export async function registerThreads(
         type: "object", additionalProperties: false, required: ["project", "model", "requestID", "task"],
         properties: {
           project: { type: "string", pattern: projectPattern, description: "Trusted project name on the host" },
-          model: { type: "string", pattern: modelPattern, description: "Approved openai/model#effort" },
+          model: { type: "string", pattern: modelPattern, description: "Exact host-approved provider/model#effort" },
           requestID: { type: "string", pattern: projectPattern, description: "Stable task name within this coordinator" },
           title: { type: "string", minLength: 1, maxLength: 72, description: "Short assignment title, for example GitHub PR watcher" },
           task: message,

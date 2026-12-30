@@ -82,6 +82,20 @@ test("spawn_thread keeps a short title separate from the private task and reques
   assert.equal(permissions.length, 1)
 })
 
+test("spawn_thread passes the complete custom ref to the launcher and host permission check", async t => {
+  const model = "fixture-provider/team/echo#high"
+  const { execute, permissions } = await tools(t, `
+    [[ $5 == fixture-provider/team/echo#high && $6 == --allow-work ]]
+    echo '{"worker":"ocbox-a1234567","session":"ses_worker","model":"fixture-provider/team/echo#high","allowWork":true,
+      "branch":"ocfleet/a1234567","revision":"abc"}'
+  `)
+  assert.equal((await execute("spawn_thread", { ...launch, model })).model, model)
+  assert.deepEqual(permissions[0].resources, [`Demo:${model}:work`])
+  for (const ref of ["fixture-provider/team//echo#high", "fixture-provider/echo", "https://example.invalid/echo#high"]) {
+    await assert.rejects(execute("spawn_thread", { ...launch, model: ref }), /model and effort/)
+  }
+})
+
 test("follow-ups and results require both IDs and return pending requests", async t => {
   const { execute } = await tools(t, `
     [[ $OCBOX_SESSION == ses_worker && $2 == ocbox-a1234567 ]]

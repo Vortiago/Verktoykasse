@@ -5,6 +5,8 @@ umask 077
 here=$(dirname "$(readlink -f "$0")")
 state=${XDG_STATE_HOME:-$HOME/.local/state}/ocbox
 profile=''
+# Keep in step with model-ref.ts. The launcher also compares the complete ref with the host profile.
+readonly model_pattern='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*#[A-Za-z0-9_-]+$'
 
 usage() {
   cat <<'USAGE'
@@ -98,30 +100,33 @@ activate_proxy() {
 }
 
 start_proxy() {
-  jq -ce --arg requested "$requested" --argjson draft "$allow_draft" '
+  jq -ce --arg requested "$requested" --arg pattern "$model_pattern" --argjson draft "$allow_draft" '
     .model as $default
     | if $requested != "" and $requested != $default then error("expected the approved model and effort") else . end
-    | select(.model | test("^openai/[a-zA-Z0-9._-]+#[a-zA-Z0-9_-]+$"))
+    | select(.model | strings | test($pattern))
     | {model,repository,reviewModel,searxng,draftPR:($draft and .draftPR == true)}
-  ' "$profile" >"$record/route.json" || fail 'expected an approved model and effort (openai/model#effort)'
+  ' "$profile" >"$record/route.json" || fail 'expected an approved model and effort (provider/model#effort)'
   mkdir "$record/relay"
-  jq -n --arg plugin "$here/proxy" '{
-    plugins:[$plugin],providers:{openai:{settings:{encoding:"none",transport:"http"}}}
-  }' >"$record/relay/opencode.json"
+  jq --arg plugin "$here/proxy" '{plugins:[$plugin]} +
+    if .model | startswith("openai/") then {
+      providers:{openai:{settings:{encoding:"none",transport:"http"}}}
+    } else {} end' "$record/route.json" >"$record/relay/opencode.json"
   activate_proxy
   proxy_port=$(jq -er '.port | numbers | select(. > 0 and . <= 65535)' "$record/relay.json")
-  jq -es '.[0] + {git:(.[1].repository != null)}' \
-    "$record/relay.json" "$record/route.json" >"$record/seed/proxy.json"
+  local location ref
+  location=$(jq -rn --arg path "$record/relay" '$path | @uri')
+  ref=$(jq -er .model "$record/route.json")
+  # Custom providers may not have populated the inventory during plugin setup.
+  opencode api get "/api/model?location%5Bdirectory%5D=$location" |
+    jq -ce --arg ref "$ref" -f "$here/host-model.jq" >"$record/worker-model.json" ||
+    fail 'approved host model unavailable with tools and the requested effort'
+  jq -es '.[0] | {port,token} + {git:($route[0].repository != null)}' \
+    --slurpfile route "$record/route.json" "$record/relay.json" >"$record/seed/proxy.json"
 }
 
 worker_provider() {
   if [[ -n $profile ]]; then
-    jq -es '.[0].model as $model | .[1] | {
-      model:$model,
-      providers:{openai:{settings:{
-        apiKey:.token, baseURL:"http://127.0.0.1:\(.port)/v1", transport:"http", encoding:"none"
-      }}}
-    }' "$record/route.json" "$record/relay.json"
+    jq -es -f "$here/worker-model.jq" "$record/route.json" "$record/relay.json" "$record/worker-model.json"
     return
   fi
   if [[ -z ${OCBOX_CONFIG:-} ]]; then
@@ -290,7 +295,7 @@ sync_work() {
   local expected current questions was_work standard_ask compatible updated
   # The launcher writes this host-only route only for an approved restricted profile.
   if [[ ! -f $record/route.json || -L $record/route.json ]] ||
-    ! jq -e --arg model "$model" '.model == $model and (.model | test("^openai/[a-zA-Z0-9._-]+#[a-zA-Z0-9_-]+$"))' \
+    ! jq -e --arg model "$model" --arg pattern "$model_pattern" '.model == $model and (.model | strings | test($pattern))' \
       "$record/route.json" >/dev/null; then
     fail 'expected a restricted worker from an approved profile'
   fi

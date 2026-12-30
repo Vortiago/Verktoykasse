@@ -7,19 +7,18 @@ import { createServer } from "node:http"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { gitRemote } from "./git.ts"
-import { infer } from "./model.ts"
+import { infer, inferencePath } from "./model.ts"
+import { isProfileModel } from "../model-ref.ts"
 import { pullRequest } from "./pull-request.ts"
 import { fetchPage, packageURL, publicRead, search } from "./web.ts"
 
 async function start(ctx: Plugin.Context, record: string) {
   const { repository, model: ref, reviewModel, searxng, draftPR } = JSON.parse(await readFile(join(record, "route.json"), "utf8"))
+  if (!isProfileModel(ref)) throw new Error("Expected provider/model#effort")
   const model = Model.Ref.parse(ref)
-  if (model.providerID !== "openai" || !model.variant) throw new Error("Expected openai/model#effort")
-  const selection = { ...model, variant: model.variant }
-  const { data: inventory } = await ctx.model.list()
-  const entry = inventory.find(item => item.providerID === model.providerID && item.id === model.id && item.capabilities.tools)
-  if (!entry) throw new Error(`Host model unavailable for tools: ${model.providerID}/${model.id}`)
-  if (!entry.variants.some(variant => variant.id === selection.variant)) throw new Error(`Unsupported host effort: ${model.variant}`)
+  if (!model.variant) throw new Error("Expected a model effort")
+  const variant = model.variant
+  const path = inferencePath(model.providerID)
   if (repository && (typeof repository !== "string" || !/^[\w-]+\/[\w-][\w.-]*$/.test(repository))) throw new Error("Expected a GitHub owner/repository")
   const branch = `ocfleet/${basename(record).slice(6)}`
   const remote = repository && await gitRemote(join(record, "remote.git"), `https://github.com/${repository}.git`, branch)
@@ -45,12 +44,16 @@ async function start(ctx: Plugin.Context, record: string) {
       return
     }
     try {
-      if (request.method === "POST" && request.url === "/v1/responses") {
+      if (request.method === "POST" && request.url === `/v1${path}`) {
         // Leave room for the thread, its two sidecars and an overlapping maintenance request.
         if (generations >= 4) return response.writeHead(429).end("Too many model requests")
         generations++
         try {
-          await infer(ctx, selection, request, response)
+          const { data } = await ctx.model.list()
+          const entry = data.find(item => item.providerID === model.providerID && item.id === model.id &&
+            item.enabled && item.capabilities.tools && item.variants.some(item => item.id === variant))
+          if (!entry) return response.writeHead(503).end("Approved host model or effort unavailable")
+          await infer(ctx, { ...model, variant, wireID: entry.modelID }, request, response)
         } finally {
           generations--
         }

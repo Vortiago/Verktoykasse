@@ -25,6 +25,11 @@ export -f podman
 opencode() {
   local location
   location=$(jq -rn --arg path "$record/relay" '$path | @uri')
+  if [[ $1 == api && $2 == get && $3 == "/api/model?location%5Bdirectory%5D=$location" ]]; then
+    echo '{"data":[{"providerID":"openai","id":"fixture","enabled":true,"capabilities":{"tools":true,"input":["text"]},
+      "limit":{"context":16000,"output":2000},"variants":[{"id":"medium"}]}]}'
+    return
+  fi
   [[ $1 == api && $2 == get && $3 == "/api/plugin?location%5Bdirectory%5D=$location" ]] || return 1
   if [[ ! -s $XDG_STATE_HOME/remote.pid ]]; then
     node "$test_remote" "$record" "$upstream" "$branch" >"$XDG_STATE_HOME/remote.log" 2>&1 &

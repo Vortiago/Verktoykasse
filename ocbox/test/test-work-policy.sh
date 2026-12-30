@@ -31,12 +31,19 @@ podman() {
       ;;
     port) echo 127.0.0.1:4097 ;;
     inspect) echo running ;;
-    cp|start|image|rm) ;;
+    cp) cp "$2/opencode.json" "$record/worker-config.json" ;;
+    start|image|rm) ;;
     *) return 1 ;;
   esac
 }
 opencode() {
   [[ $1 == api && $2 == get ]]
+  if [[ $3 == /api/model\?* ]]; then
+    jq -c '.model | capture("^(?<providerID>[^/]+)/(?<id>[^#]+)#(?<effort>.+)$")
+      | {data:[{id,providerID,enabled:true,limit:{context:16000,output:2000},
+          capabilities:{tools:true,input:["text"]},variants:[{id:.effort}]}]}' "$record/route.json"
+    return
+  fi
   echo '{"port":49152,"token":"fixture"}' >"$record/relay.json"
   echo '{"data":[{"id":"ocfleet-worker-proxy","state":{"status":"active"}}]}'
 }
@@ -52,7 +59,9 @@ curl() {
   done
   case $route in
     info) echo '{"version":"fixture"}' ;;
-    model) echo '{"data":[{"id":"fixture","providerID":"openai","capabilities":{"tools":true},"variants":[{"id":"medium"}]}]}' ;;
+    model)
+      jq -c '.model | capture("^(?<providerID>[^/]+)/(?<id>[^#]+)#(?<effort>.+)$")
+        | {data:[{id,providerID,capabilities:{tools:true},variants:[{id:.effort}]}]}' "$record/worker-config.json" ;;
     session) jq -c '{data:(. + {id:"ses_worker"})}' <<<"$body" | tee "$record/native.json" ;;
     session/ses_worker)
       if [[ $method == PATCH ]]; then
@@ -118,6 +127,25 @@ draft=$(launch spawn --project Demo --allow-draft-pr)
 jq -e '.draftPR == true' "$XDG_STATE_HOME/ocbox/$(jq -r .worker <<<"$draft")/route.json" >/dev/null
 reject 'requires unattended work' launch spawn --project Demo --ask-work --allow-draft-pr
 reject 'unknown project' launch spawn --project Unknown
+custom_model=fixture-provider/team/echo#high
+jq -n --arg directory "$PWD" --arg model "$custom_model" '{$directory,$model}' \
+  >"$XDG_CONFIG_HOME/ocbox/projects/Custom.json"
+reject 'approved model and effort' launch spawn --project Custom --model fixture-provider/team/echo#low
+reject 'approved model and effort' launch spawn --project Custom --model openai/fixture#medium
+launch overview | jq -e --arg model "$custom_model" '.projects | any(.project == "Custom" and .model == $model)' >/dev/null
+custom=$(launch spawn --project Custom --model "$custom_model" --ask-work --request-id custom -- 'Check the custom model')
+worker=$(jq -r .worker <<<"$custom")
+dir="$XDG_STATE_HOME/ocbox/$worker"
+jq -e --arg model "$custom_model" '.model == $model and (.allowWork == false)' <<<"$custom" >/dev/null
+jq -e '.data.model == {providerID:"fixture-provider",id:"team/echo",variant:"high"}' "$dir/native.json" >/dev/null
+jq -e '.providers["fixture-provider"] | .package == "@opencode/ai/providers/openai-compatible" and
+  .settings == {apiKey:"fixture",baseURL:"http://127.0.0.1:49152/v1",transport:"http",encoding:"none"} and
+  .models["team/echo"].variants == [{id:"high"}]' "$dir/worker-config.json" >/dev/null
+jq -e '[.plugins[] | select(type=="object") | .options] | length == 2 and
+  all(.[]; . == {model:"fixture-provider/team/echo",effort:"high"})' "$dir/worker-config.json" >/dev/null
+OCBOX_SESSION=ses_worker launch allow-work "$worker" | jq -e '.allowWork' >/dev/null
+launch spawn --project Custom --model "$custom_model" --ask-work --request-id custom -- 'Check the custom model' |
+  jq -e --arg worker "$worker" '.reused and .worker == $worker and .allowWork' >/dev/null
 export OCBOX_CONFIG="$tmp/provider.json"
 echo '{"model":"openai/fixture#medium"}' >"$OCBOX_CONFIG"
 dedicated=$(launch spawn)

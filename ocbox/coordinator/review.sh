@@ -10,9 +10,9 @@ approved_projects() {
     name=${file##*/}
     name=${name%.json}
     [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$ ]] || continue
-    jq -c --arg project "$name" '
+    jq -c --arg project "$name" --arg pattern "$model_pattern" '
       select(.directory | strings | startswith("/"))
-      | select(.model | strings | test("^openai/[a-zA-Z0-9._-]+#[a-zA-Z0-9_-]+$"))
+      | select(.model | strings | test($pattern))
       | {$project,model}' "$file" || fail "could not read project $name"
   done
 }

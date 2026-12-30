@@ -4,6 +4,8 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { once } from "node:events"
 
 type Selection = { id: string, variant: string }
+export type InferenceModel = Model.Ref & Selection & { wireID: string }
+export const inferencePath = (provider: string) => provider === "openai" ? "/responses" : "/chat/completions"
 const maxInputBytes = 16 * 1024 * 1024
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -45,6 +47,79 @@ export function modelRequest(model: Selection, value: unknown) {
   }
 }
 
+function badChat(): never { throw new Error("Expected local Chat Completions messages and function tools") }
+
+function chatContent(content: unknown) {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return badChat()
+  return content.map(part => {
+    if (object(part) && part.type === "text" && typeof part.text === "string") return { type: "text", text: part.text }
+    if (object(part) && part.type === "image_url" && object(part.image_url) &&
+        typeof part.image_url.url === "string" && /^data:image\/[A-Za-z0-9.+-]+;base64,/.test(part.image_url.url)) {
+      return { type: "image_url", image_url: { url: part.image_url.url } }
+    }
+    return badChat()
+  })
+}
+
+function chatMessage(message: unknown) {
+  if (!object(message)) return badChat()
+  const { role, content } = message
+  if (role === "tool") {
+    if (typeof message.tool_call_id !== "string" || typeof content !== "string") return badChat()
+    return { role, content, tool_call_id: message.tool_call_id }
+  }
+  if (role === "assistant") {
+    const tool_calls = message.tool_calls
+    if (tool_calls !== undefined && !Array.isArray(tool_calls)) return badChat()
+    const calls = tool_calls?.map(call => {
+      if (!object(call) || call.type !== "function" || typeof call.id !== "string" || !object(call.function) ||
+          typeof call.function.name !== "string" || typeof call.function.arguments !== "string") return badChat()
+      return { id: call.id, type: "function", function: { name: call.function.name, arguments: call.function.arguments } }
+    })
+    const reasoning = Object.fromEntries(["reasoning_content", "reasoning", "reasoning_text", "reasoning_opaque"]
+      .flatMap(field => typeof message[field] === "string" ? [[field, message[field]]] : []))
+    return { role, content: content == null ? null : chatContent(content), tool_calls: calls, ...reasoning }
+  }
+  if (role === "system" || role === "developer" || role === "user") return { role, content: chatContent(content) }
+  return badChat()
+}
+
+export function chatConversation(model: Selection, value: unknown) {
+  if (!object(value) || value.model !== model.id || !Array.isArray(value.messages) ||
+      (value.reasoning_effort !== undefined && value.reasoning_effort !== model.variant)) return badChat()
+  const definitions = value.tools ?? []
+  if (!Array.isArray(definitions)) return badChat()
+  const tools = definitions.map(tool => {
+    if (!object(tool) || tool.type !== "function" || !object(tool.function)) return badChat()
+    const { name, description, parameters, strict } = tool.function
+    if (typeof name !== "string" || (parameters !== undefined && !object(parameters))) return badChat()
+    return { type: "function", function: { name, parameters,
+      description: typeof description === "string" ? description : undefined,
+      strict: typeof strict === "boolean" ? strict : undefined } }
+  })
+  const choice = value.tool_choice
+  let tool_choice
+  if (choice === "auto" || choice === "none" || choice === "required") tool_choice = choice
+  else if (choice !== undefined) {
+    if (!object(choice) || choice.type !== "function" || !object(choice.function)) return badChat()
+    const name = choice.function.name
+    if (!tools.some(tool => tool.function.name === name)) return badChat()
+    tool_choice = { type: "function", function: { name } }
+  }
+  return { messages: value.messages.map(chatMessage), tools: value.tools === undefined ? undefined : tools, tool_choice }
+}
+
+function hostChatBody(wireID: string, host: unknown, conversation: ReturnType<typeof chatConversation>) {
+  if (!object(host) || host.model !== wireID || !Array.isArray(host.messages) || host.stream !== true) {
+    throw new Error("Expected the host's approved streamed Chat Completions request")
+  }
+  // Keep the native adapter's variant parameters, including provider-specific effort.
+  const body: Record<string, unknown> = { ...host, ...conversation }
+  if ("store" in body) body.store = false
+  return body
+}
+
 async function readInput(request: IncomingMessage) {
   const chunks: Buffer[] = []
   let size = 0
@@ -58,10 +133,16 @@ async function readInput(request: IncomingMessage) {
 
 // OpenCode's transient generation returns text only. Its HTTP hooks preserve streamed tool calls
 // for the worker without running any tool on the host or forwarding provider headers.
-export async function infer(ctx: Plugin.Context, model: Model.Ref & Selection, request: IncomingMessage, response: ServerResponse) {
-  let body: string
+export async function infer(ctx: Plugin.Context, model: InferenceModel, request: IncomingMessage, response: ServerResponse) {
+  const { wireID, ...ref } = model
+  const path = inferencePath(model.providerID)
+  const chat = path === "/chat/completions"
+  let conversation: ReturnType<typeof chatConversation> | undefined
+  let responsesBody: string | undefined
   try {
-    body = JSON.stringify(modelRequest(model, await readInput(request)))
+    const value = await readInput(request)
+    if (chat) conversation = chatConversation(model, value)
+    else responsesBody = JSON.stringify(modelRequest(model, value))
   } catch {
     response.writeHead(400).end("Expected a supported worker request for the approved model and effort")
     return
@@ -72,17 +153,26 @@ export async function infer(ctx: Plugin.Context, model: Model.Ref & Selection, r
     if (!response.writableFinished) cancelled.abort()
   })
   const { id: sessionID } = await ctx.session.create({
-    title: "ocfleet inference", model, permissions: [{ action: "*", resource: "*", effect: "deny" }],
+    title: "ocfleet inference", model: ref, permissions: [{ action: "*", resource: "*", effect: "deny" }],
   })
   const scope = { providerID: model.providerID }
   const hooks: Array<{ dispose(): Promise<void> }> = []
   try {
-    hooks.push(await ctx.session.hook("http.request", event => {
+    hooks.push(await ctx.session.hook("http.request", async event => {
       if (event.sessionID !== sessionID) return
-      if (event.kind !== "generate" || event.model.id !== model.id || event.model.variant !== model.variant) {
+      if (event.kind !== "generate" || event.model.providerID !== model.providerID ||
+          event.model.id !== model.id || event.model.variant !== model.variant) {
         throw new Error("Unexpected model selection for worker inference")
       }
-      event.request = new Request(event.request, { body })
+      if (event.request.method !== "POST" || !new URL(event.request.url).pathname.endsWith(path)) {
+        throw new Error("The approved model uses an unsupported HTTP inference protocol")
+      }
+      const body = conversation
+        ? JSON.stringify(hostChatBody(wireID, await event.request.clone().json(), conversation))
+        : responsesBody
+      const headers = new Headers(event.request.headers)
+      headers.delete("content-length")
+      event.request = new Request(event.request, { headers, body })
     }, scope))
     hooks.push(await ctx.session.hook("http.response", async event => {
       if (event.sessionID !== sessionID || event.kind !== "generate") return

@@ -28,7 +28,7 @@ Save a trusted profile as `~/.config/ocbox/projects/Demo.json`:
 }
 ```
 
-Replace both model names and efforts with ones available on your host. Omit `reviewModel` to disable reviewed web requests.
+Use the exact `provider/model#effort` available on your host, with tool support. For a custom provider, configure and authenticate it in host OpenCode so it is available to relay locations and uses HTTP JSON Chat Completions with streaming. Set up the named variant on the host; its native settings determine the upstream effort. Workers receive a loopback adapter and a scoped relay token, without the host's provider settings or credentials. The built-in `openai` provider keeps its Responses path. Omit `reviewModel` to disable reviewed web requests.
 
 Build the image after each recipe change:
 
