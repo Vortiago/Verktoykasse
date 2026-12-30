@@ -354,7 +354,7 @@ test("an execution without a location still belongs to the session's workspace",
 test("the end of a turn excludes a later request that arrived before the event was read", async () => {
   const app = await load("delayed-end")
   await app.turnEnd()
-  app.messages.push(answer, { type: "idle" }, { ...user, id: "next", text: "New goal", time: { created: Date.now() } })
+  app.messages.push(answer, { type: "idle" }, { ...user, id: "next", text: "New goal", time: { created: Date.now() + CHECK_INTERVAL_MS } })
   await app.turnEnd()
   assert.equal(app.calls.length, 2)
   assert.match(app.calls[1].prompt, /Sol took/)
