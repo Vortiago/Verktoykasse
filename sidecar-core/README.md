@@ -27,6 +27,7 @@ from this directory.
 | `transcript.js`, `json-reply.js` | the text in a prompt, and the JSON in a reply |
 | `settings.js` | the `model` and `effort` options, and how the sidebar shows them |
 | `generate.ts` | one prompt to the sidecar's model |
+| `request.ts` | cancellation and deadlines for a call that can outlive its caller |
 | `file-store.js`, `json-files.ts` | the saved state and the log of each session |
 | `ownership.ts` | one running copy per location, also after a reload without cleanup |
 | `session.ts` | which sessions to follow, the pages of the session list, and the schema for a session ID |

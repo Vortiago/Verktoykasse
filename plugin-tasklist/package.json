@@ -1,6 +1,6 @@
 {
   "name": "tasklist-sidecar",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A small model that follows the conversation, keeps the task list, and reminds the main model of what is open.",
   "type": "module",
   "exports": {

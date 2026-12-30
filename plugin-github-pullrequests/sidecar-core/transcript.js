@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/transcript.js@526f8ef sha256:3bb85c62b64de8c502fde5956faffcc8355e785566b5a0a925504375d220b5b1 - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/transcript.js@854d48e sha256:1b75e9a36b3c8cb2657cf27cf51cda88190a414d99a0c532b7eb87416bb7efbe - @generated vendored copy, do not edit here
 // The text a sidecar reads: which messages are new, and how they look in a prompt.
 
 /** @typedef {import("./sidecar.js").Message} Message */
@@ -18,8 +18,8 @@ export function splitUnread(messages, seen) {
   const complete = firstIncomplete === -1 ? messages : messages.slice(0, firstIncomplete);
   return {
     isComplete: firstIncomplete === -1,
-    unread: complete.filter((message) => !seen.has(message.id)),
-    earlier: complete.filter((message) => seen.has(message.id)),
+    unread: complete.filter((message) => !message.contextOnly && !seen.has(message.id)),
+    earlier: complete.filter((message) => message.contextOnly || seen.has(message.id)),
   };
 }
 

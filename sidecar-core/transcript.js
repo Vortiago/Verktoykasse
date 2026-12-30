@@ -17,8 +17,8 @@ export function splitUnread(messages, seen) {
   const complete = firstIncomplete === -1 ? messages : messages.slice(0, firstIncomplete);
   return {
     isComplete: firstIncomplete === -1,
-    unread: complete.filter((message) => !seen.has(message.id)),
-    earlier: complete.filter((message) => seen.has(message.id)),
+    unread: complete.filter((message) => !message.contextOnly && !seen.has(message.id)),
+    earlier: complete.filter((message) => message.contextOnly || seen.has(message.id)),
   };
 }
 

@@ -65,7 +65,7 @@ function session({ isInteractive = true, saved = null as View<string[]> | null, 
     await settle()
   }
   return Object.assign(app, {
-    follower, emit, start,
+    follower, emit, start, clock: $.clock, session: $.session,
     /** The interval is over for every look that waits. */
     async wake() {
       for (const resolve of waits.splice(0)) resolve()
@@ -320,6 +320,69 @@ test("with an interval, a refresh looks at once", async () => {
   app.follower.refresh()
   await settle()
   assert.equal(app.models.length, 2)
+})
+
+test("two Refresh presses before a redraw share one review", async () => {
+  const app = session()
+  await app.start()
+  await app.prompt("1", "Fix the build")
+  app.follower.refresh()
+  app.follower.refresh()
+  await settle()
+  assert.equal(app.models.length, 2)
+  assert.equal(app.view?.busy, false)
+})
+
+for (const stalled of ["read", "model"]) {
+  test(`Refresh releases a stalled Claude Code ${stalled} and ignores its late result`, async t => {
+    const app = session()
+    await app.start()
+    await app.prompt("1", "Fix the build")
+    const saved = app.view!.data
+    const deadline = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    t.mock.method(app.clock, "sleep", () => deadline.promise, { times: 1 })
+    if (stalled === "read") {
+      t.mock.method(app.session, "messages", async () => {
+        await held.promise
+        return [{ uuid: "2", role: "user", text: "Late request" }]
+      }, { times: 1 })
+    } else {
+      t.mock.method(app, "reply", async () => {
+        await held.promise
+        return { isAnswered: true, text: '{"read":["Late answer"]}' }
+      }, { times: 1 })
+    }
+    app.follower.refresh()
+    await settle()
+    assert.equal(app.view?.busy, true)
+    deadline.resolve()
+    await settle()
+    assert.equal(app.view?.busy, false)
+    assert.equal(app.view?.problem, "Timed out.")
+    assert.deepEqual(app.view?.data, saved)
+    await app.prompt("2", "Check the fix")
+    held.resolve()
+    await settle()
+    assert.equal(app.view?.problem, undefined)
+    assert.deepEqual(app.view?.data, [...saved, "user: Check the fix"])
+  })
+}
+
+test("a manual status request suppresses a competing reminder and clears on rewind", async () => {
+  const app = session()
+  let sending = true
+  app.follower.parts.hasPendingPrompt = () => sending
+  app.follower.parts.onForget = () => { sending = false }
+  await app.start()
+  await app.prompt("1", "Check the build")
+  await app.finish("2", "The build is open")
+  assert.deepEqual(app.reminders, [])
+  await app.emit("session.load", {}, () => ({ id: "session" }))
+  assert.equal(sending, false)
+  await app.prompt("3", "Check the release")
+  await app.finish("4", "The release is open")
+  assert.deepEqual(app.reminders, ["Still open"])
 })
 
 test("open work gets a reminder once the model stops, but not while something else will wake it", async () => {

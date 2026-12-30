@@ -166,6 +166,48 @@ test("a final decision after delivery read everything cannot replay changes", ()
   assert.match(tasklistJob.buildPrompt(open, final), /leave "changes" empty/);
 });
 
+test("Refresh reviews a wider, bounded history and can finish a task without new messages", () => {
+  const evidence = "The login fix passed all checks.";
+  const result = { id: "done", role: /** @type {const} */ ("assistant"), text: evidence, isComplete: true };
+  const logs = Array.from({ length: 16 }, (_, i) => ({ ...result, id: String(i), text: "x".repeat(4_000) }));
+  const earlier = [{ ...result, id: "old", text: "Outside the review window" }, ...logs.slice(0, 8), result, ...logs.slice(8)];
+  const refresh = { earlier, unread: [], isRefresh: true, hasTurnEnded: false };
+  const prompt = tasklistJob.buildPrompt(open, refresh);
+  assert.ok(!tasklistJob.buildPrompt(open, { ...refresh, isRefresh: false }).includes(evidence));
+  assert.ok(prompt.includes(evidence));
+  assert.doesNotMatch(prompt, /Outside the review window|leave "changes" empty|"nudge"|assistant is still working/);
+  assert.match(prompt, /review.*earlier/i);
+  const reply = { changes: [{ op: "complete", id: "1", evidence }], waiting: "nobody", review: [nudge] };
+  const updated = tasklistJob.applyReply(open, reply, refresh);
+  assert.equal(updated.data.list.tasks[0].status, "completed");
+  assert.equal(updated.reminder, null);
+});
+
+test("Refresh uses only visible evidence, keeps completed work and distinguishes a fresh request", () => {
+  const finished = dataAfter({ changes: [{ ...add, status: "completed" }], waiting: "nobody" });
+  const hidden = { ...messages[0], text: "Polish the hidden settings" };
+  const later = Array.from({ length: 10 }, (_, i) => ({ ...messages[0], id: `r${i}`, text: "x".repeat(5_000) }));
+  const refresh = { earlier: [hidden, ...later, ...messages], unread: [], isRefresh: true, hasTurnEnded: false };
+  const changes = [
+    { ...add, subject: hidden.text, evidence: hidden.text },
+    { op: "start", id: "1", evidence: add.evidence },
+    add,
+  ];
+  assert.deepEqual(tasklistJob.applyReply(finished, { changes }, refresh).data.list, finished.list);
+  const again = { ...refresh, unread: [{ ...messages[0], id: "again" }] };
+  const updated = tasklistJob.applyReply(finished, { changes: [add] }, again);
+  assert.deepEqual(updated.data.list.tasks.map(task => task.status), ["completed", "pending"]);
+});
+
+test("Refresh finds a missed request but a tool, notice or reminder cannot create work", () => {
+  const earlier = /** @type {const} */ (["user", "tool", "notice", "reminder"]).map((role, i) =>
+    ({ id: String(i), role, text: `Check result number ${i}`, isComplete: true }));
+  const refresh = { earlier, unread: [], isRefresh: true, hasTurnEnded: false };
+  const changes = earlier.map(({ text }) => ({ op: "add", subject: text, evidence: text }));
+  const updated = tasklistJob.applyReply(tasklistJob.emptyData(), { changes }, refresh);
+  assert.deepEqual(updated.data.list.tasks.map(task => task.subject), [earlier[0].text]);
+});
+
 test("the end of a turn cannot lift a wait without new information", () => {
   for (const waiting of ["background", "user"]) {
     const data = dataAfter({ changes: [add], waiting });

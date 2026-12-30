@@ -7,10 +7,12 @@ import type { Context } from "@opencode/plugin/promise/plugin"
 import { createFileStore } from "../sidecar-core/file-store.js"
 import { textGenerator } from "../sidecar-core/generate.ts"
 import { claimLocation } from "../sidecar-core/ownership.ts"
+import { runRequest } from "../sidecar-core/request.ts"
 import { describeStatus, readSettings } from "../sidecar-core/settings.js"
 import { createSidecar, timeoutAfter, type Host } from "../sidecar-core/sidecar.js"
 import { tasklistJob } from "../jobs/tasklist/index.js"
 import { formatCompactionContext } from "../jobs/tasklist/prompt.js"
+import { taskActions } from "./actions.ts"
 import { toMessages } from "./messages.ts"
 import { TasklistSidecar } from "./rpc.ts"
 import { createSessionTree } from "./session-tree.ts"
@@ -37,6 +39,7 @@ const EVENT_TYPES = [
   ...TURN_EVENTS,
   "session.compaction.ended",
   "session.deleted",
+  "session.moved",
   "session.revert.committed",
 ] as const
 
@@ -50,27 +53,33 @@ export default Plugin.define({
     const store = createFileStore(STATE_DIRECTORY)
     const problems = new Map<string, string>()
     const tasksOf = (sessionID: string) => (store.load(sessionID)?.data ?? tasklistJob.emptyData()).list.tasks
-
-    // The sidebar reads the list through this method, so it works against a remote server.
-    const rpc = await ctx.rpc.register(TasklistSidecar, {
-      list: async (input) => {
-        const { sessionID } = input as { sessionID: string }
-        return { tasks: tasksOf(sessionID), ...describeStatus(settings, problems.get(sessionID)) }
-      },
-    })
+    const generate = textGenerator(ctx, settings)
+    const updating = new Map<string, AbortSignal>()
 
     const turns = await followTurns(ctx, signal)
     const host: Host = {
       ...store,
       ...turns.host,
-      readMessages: async (sessionID) => toMessages(await ctx.session.context({ sessionID })),
-      generate: textGenerator(ctx, settings),
+      readMessages: (sessionID, stop = signal, mode) =>
+        runRequest(stop, async () => toMessages(await ctx.session.context({ sessionID }, { signal: stop }), mode)),
+      async generate(prompt, stop, sessionID) {
+        if (!actions.refreshing(sessionID)) {
+          updating.set(sessionID, stop)
+          updated(sessionID)
+        }
+        try {
+          return await runRequest(stop, () => generate(prompt, stop))
+        } finally {
+          if (updating.get(sessionID) === stop) updating.delete(sessionID)
+          if (stop.aborted) updated(sessionID)
+        }
+      },
       log(sessionID, entry) {
         store.log(sessionID, { ...settings, ...entry })
         if (typeof entry.problem === "string") problems.set(sessionID, entry.problem)
         else if ("report" in entry) problems.delete(sessionID)
-        else return
-        void rpc.events.emit("updated", { sessionID })
+        else if (!("retry" in entry)) return
+        updated(sessionID)
       },
     }
 
@@ -81,6 +90,26 @@ export default Plugin.define({
       job: tasklistJob, host, signal,
       timeout: timeoutAfter(LOOK_TIMEOUT_MINUTES, "Update"),
     })
+    const actions = taskActions(ctx, { signal, tasksOf, refresh: sidecar.refresh, invalidate: turns.invalidate, updated })
+    const rpc = await ctx.rpc.register(TasklistSidecar, {
+      async list(input) {
+        const { sessionID } = input as { sessionID: string }
+        return {
+          tasks: tasksOf(sessionID),
+          ...describeStatus(settings, problems.get(sessionID)),
+          ...(actions.refreshing(sessionID) ? { refreshing: true } : updating.has(sessionID) ? { updating: true } : {}),
+        }
+      },
+      refresh: actions.refresh,
+      sendOpen: actions.sendOpen,
+    })
+
+    function updated(sessionID: string) {
+      if (!signal.aborted) void rpc.events.emit("updated", { sessionID }).catch(() => {
+        if (!signal.aborted) console.error("tasklist-sidecar: could not notify the sidebar")
+      })
+    }
+
     await ctx.session.hook("compaction", ({ sessionID }) =>
       sidecar.beforeCompaction(sessionID).catch(() => {
         // A failed transcript read must not prevent OpenCode from making room for the next step.
@@ -101,7 +130,7 @@ export default Plugin.define({
     const pruning = setInterval(prune, PRUNE_INTERVAL_MS)
     pruning.unref()
     signal.addEventListener("abort", () => clearInterval(pruning))
-    void followSessions(ctx, { sidecar, tree, compacted, turns }, signal)
+    void followSessions(ctx, { sidecar, tree, compacted, turns, actions }, signal)
     return release
   },
 })
@@ -131,13 +160,14 @@ async function injectAfterCompaction(
 
 interface Followers {
   sidecar: ReturnType<typeof createSidecar>
+  actions: ReturnType<typeof taskActions>
   tree: ReturnType<typeof createSessionTree>
   /** Sessions whose next model call gets the list. */
   compacted: Set<string>
   turns: Awaited<ReturnType<typeof followTurns>>
 }
 
-async function followSessions(ctx: Context, { sidecar, tree, compacted, turns }: Followers, signal: AbortSignal) {
+async function followSessions(ctx: Context, { sidecar, tree, compacted, turns, actions }: Followers, signal: AbortSignal) {
   if (signal.aborted) return
   try {
     for await (const event of ctx.event.subscribe({ types: [...EVENT_TYPES], signal })) {
@@ -148,12 +178,17 @@ async function followSessions(ctx: Context, { sidecar, tree, compacted, turns }:
       if (event.type === "session.compaction.ended") {
         turns.invalidate(sessionID, event.created)
         compacted.add(sessionID)
-      } else if (event.type === "session.deleted" || event.type === "session.revert.committed") {
+      } else if (event.type === "session.deleted" || event.type === "session.moved" || event.type === "session.revert.committed") {
         turns.forget(sessionID)
+        actions.forget(sessionID)
         sidecar.forget(sessionID)
         compacted.delete(sessionID)
       } else if (isStateEvent(event)) {
-        if (event.type === "session.archived") turns.invalidate(sessionID, event.created)
+        if (event.type === "session.archived") {
+          turns.invalidate(sessionID, event.created)
+          if (actions.refreshing(sessionID)) sidecar.forget(sessionID)
+          actions.forget(sessionID)
+        }
       } else if (!turns.accept(sidecar, event)) continue
       void tree.refresh(sessionID).catch(reportTreeError)
     }

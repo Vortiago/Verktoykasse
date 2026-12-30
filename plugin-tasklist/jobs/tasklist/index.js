@@ -1,5 +1,5 @@
 // The tasklist job: a sidecar that keeps the task list, so the main model needs no task tools.
-import { buildPrompt, MAX_UNREAD_CHARS } from "./prompt.js";
+import { buildPrompt, MAX_UNREAD_CHARS, reviewEvidence } from "./prompt.js";
 import { applyChanges, emptyList, formatTasks, isActionable, isOpen } from "./tasks.js";
 
 /** @typedef {{ list: import("./tasks.js").TaskList, isWaitingOnUser: boolean, isWaitingOnBackground: boolean }} TasklistData */
@@ -7,6 +7,7 @@ import { applyChanges, emptyList, formatTasks, isActionable, isOpen } from "./ta
 /** @type {import("../../sidecar-core/sidecar.js").Job<TasklistData>} */
 export const tasklistJob = {
   maxUnreadChars: MAX_UNREAD_CHARS,
+  reviewEarlier: true,
   emptyData: () => ({ list: emptyList(), isWaitingOnUser: false, isWaitingOnBackground: false }),
 
   buildPrompt: (data, look) => buildPrompt(data.list, look, previousWait(data)),
@@ -17,12 +18,12 @@ export const tasklistJob = {
 
   applyReply(data, { changes, waiting, review }, look) {
     if (!Array.isArray(changes)) throw new Error(`expected changes as a list, got ${JSON.stringify(changes)}`);
-    const { list, applied, rejected } = look.unread.length
-      ? applyChanges(data.list, changes, look)
+    const { list, applied, rejected } = look.unread.length || look.isRefresh
+      ? applyChanges(data.list, changes, reviewEvidence(look))
       : { list: data.list, applied: [], rejected: changes.map((change) => ({ change, reason: "no new messages" })) };
     const validWait = waiting === "user" || waiting === "background" || waiting === "nobody";
     const wait = !validWait || (!look.unread.length && waiting === "nobody") ? previousWait(data) : waiting;
-    const canNudge = look.hasTurnEnded && waiting === "nobody" && wait === "nobody" && !rejected.length;
+    const canNudge = !look.isRefresh && look.hasTurnEnded && waiting === "nobody" && wait === "nobody" && !rejected.length;
     const selected = canNudge ? selectTasks(data.list, list, review, look) : [];
     const nudge = selected.map((task) => task.id);
     return {

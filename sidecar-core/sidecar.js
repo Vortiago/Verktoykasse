@@ -5,14 +5,15 @@ import { splitUnread, takeBatch } from "./transcript.js";
 
 /** `tool` is what a tool returned. Anyone can have written that text, so it is never a request. */
 /** @typedef {"user" | "assistant" | "tool" | "reminder" | "notice"} Role */
-/** @typedef {{ id: string, role: Role, text: string, isComplete: boolean }} Message */
-/** @typedef {{ unread: Message[], earlier: Message[], hasTurnEnded: boolean }} Look */
+/** @typedef {{ id: string, role: Role, text: string, isComplete: boolean, contextOnly?: boolean }} Message */
+/** @typedef {{ unread: Message[], earlier: Message[], hasTurnEnded: boolean, isRefresh?: boolean }} Look */
 
 /**
  * What a sidecar does with a conversation. Every function is pure.
  * @template Data
  * @typedef {object} Job
  * @property {number} maxUnreadChars How much new conversation fits in one prompt. The rest waits for the next look.
+ * @property {boolean} [reviewEarlier] On Refresh, keep earlier evidence separate even when there are no new messages.
  * @property {() => Data} emptyData
  * @property {(data: Data, look: Look) => string} buildPrompt
  * @property {(data: Data, reply: Record<string, unknown>, look: Look) => { data: Data, report: unknown, reminder: string | null }} applyReply
@@ -26,7 +27,7 @@ import { splitUnread, takeBatch } from "./transcript.js";
 /**
  * What a tool provides.
  * @typedef {object} Host
- * @property {(sessionID: string, signal?: AbortSignal) => Promise<Message[]>} readMessages
+ * @property {(sessionID: string, signal?: AbortSignal, mode?: "refresh") => Promise<Message[]>} readMessages
  * @property {(prompt: string, signal: AbortSignal, sessionID: string) => Promise<string>} generate
  * @property {(sessionID: string) => SavedState | undefined} load
  * @property {(sessionID: string, state: SavedState) => void} save
@@ -43,13 +44,15 @@ import { splitUnread, takeBatch } from "./transcript.js";
  * @property {boolean} hasReminderWithoutWork No tool has run since the latest reminder.
  */
 
+/** @typedef {Set<string> | "all" | "refresh"} Request */
+
 /**
  * @typedef {object} Run
  * @property {AbortController} controller
  * @property {Turn} turn Replaced when a turn starts, so a look can tell its turn is over.
- * @property {Set<string> | "all" | undefined} request Delivered user message IDs to check, or all unread work at a turn boundary.
+ * @property {Set<string> | "all" | undefined} request Deliveries, or all unread work at a turn boundary.
+ * @property {boolean} wantsRefresh Only a turn ending can ask for a reminder, so a manual review cannot replace it.
  * @property {Map<string, Message>} backlog Unread messages held across failures and compaction until a successful save.
- * @property {boolean} reread
  * @property {Promise<void> | null} looking
  * @property {{ openItems: string, sent: number }} reminded
  */
@@ -78,8 +81,8 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
       controller: new AbortController(),
       turn: newTurn(),
       request: undefined,
+      wantsRefresh: false,
       backlog: new Map(),
-      reread: false,
       looking: null,
       reminded: { openItems: "", sent: 0 },
     };
@@ -87,13 +90,15 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
     return run;
   }
 
-  // One look at a time per session. Triggers that arrive meanwhile become one more look, so a slow
-  // model looks less often instead of falling behind.
-  /** @param {string} sessionID @param {Run} run @param {string} [messageID] */
-  function requestLook(sessionID, run, messageID) {
-    if (messageID === undefined) run.request = "all";
-    else if (!run.request) run.request = new Set([messageID]);
-    else if (run.request !== "all") run.request.add(messageID);
+  // Each session queues at most one automatic look and one manual review behind the running look.
+  /** @param {string} sessionID @param {Run} run @param {"all" | "refresh" | { messageID: string }} [request] */
+  function requestLook(sessionID, run, request = "all") {
+    if (request === "refresh") run.wantsRefresh = true;
+    else if (request === "all") run.request = "all";
+    else {
+      run.request ??= new Set();
+      if (run.request instanceof Set) run.request.add(request.messageID);
+    }
     run.looking ??= lookWhileWanted(sessionID, run);
     return run.looking;
   }
@@ -115,9 +120,11 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
 
   /** @param {string} sessionID @param {Run} run */
   async function lookWhileWanted(sessionID, run) {
-    while (run.request && isCurrentRun(sessionID, run)) {
-      const request = run.request;
-      run.request = undefined;
+    while (isCurrentRun(sessionID, run)) {
+      const request = run.wantsRefresh ? "refresh" : run.request;
+      if (!request) break;
+      if (request === "refresh") run.wantsRefresh = false;
+      else run.request = undefined;
       await lookWithRetries(sessionID, run, request);
     }
     // In the same step as the check above: a trigger in between would wait for a look that never comes.
@@ -125,7 +132,7 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
   }
 
   /** A new trigger gets a fresh deadline. Retries share the original deadline.
-   * @param {string} sessionID @param {Run} run @param {Run["request"]} request */
+   * @param {string} sessionID @param {Run} run @param {Request} request */
   async function lookWithRetries(sessionID, run, request) {
     const finished = new AbortController();
     const signals = [run.controller.signal];
@@ -145,7 +152,7 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
     return expired.signal;
   }
 
-  /** @param {string} sessionID @param {Run} run @param {Run["request"]} request @param {AbortSignal} stop */
+  /** @param {string} sessionID @param {Run} run @param {Request} request @param {AbortSignal} stop */
   async function attemptLooks(sessionID, run, request, stop) {
     const turn = run.turn;
     const startedAt = Date.now();
@@ -163,8 +170,9 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
         if (attempt === retryDelaysMs.length) return host.log(sessionID, { problem: errorText(error), ms });
         host.log(sessionID, { retry: errorText(error), ms });
         await sleep(retryDelaysMs[attempt], stop);
-        // A turn ending covers the retry. A delivery may be only an automatic notice.
-        if (!stop.aborted && (run.turn !== turn || run.request === "all")) return;
+        // An automatic look cannot replace a manual review of earlier messages.
+        const superseded = run.turn !== turn || run.request === "all" || run.wantsRefresh;
+        if (!stop.aborted && request !== "refresh" && superseded) return;
       }
     }
   }
@@ -182,32 +190,34 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
     return { state, seen, earlier, isComplete };
   }
 
-  /** @param {string} sessionID @param {Run} run @param {AbortSignal} stop @param {Run["request"]} request */
+  /** @param {string} sessionID @param {Run} run @param {AbortSignal} stop @param {Request} request */
   async function lookOnce(sessionID, run, stop, request) {
     const turn = run.turn;
     const isTurnFinished = turn.isFinished;
-    const messages = await host.readMessages(sessionID, stop);
-    if (!isCurrentTurn(sessionID, run, turn)) return;
+    const isRefresh = request === "refresh";
+    const messages = await host.readMessages(sessionID, stop, isRefresh ? "refresh" : undefined);
+    if (!isCurrentRun(sessionID, run) || (!isRefresh && run.turn !== turn)) return;
     const { state, seen, earlier, isComplete } = rememberUnread(sessionID, run, messages);
     if (request instanceof Set && ![...request].some(id => run.backlog.get(id)?.role === "user")) return;
-    const reread = run.reread;
-    run.reread = false;
     let batch = takeBatch(run.backlog.values(), job.maxUnreadChars);
     const isLastBatch = batch.length === run.backlog.size;
-    // A refresh with no new input revisits the latest batch without replaying older decisions.
-    if (reread && !batch.length && earlier.length) {
+    const reviewEarlier = isRefresh && job.reviewEarlier;
+    // Jobs that replace their output can regenerate from the last batch.
+    if (isRefresh && !reviewEarlier && !batch.length && earlier.length) {
       const count = job.maxUnreadChars === Infinity ? earlier.length : takeBatch(earlier.toReversed(), job.maxUnreadChars).length;
       batch = earlier.splice(-count);
     }
-    const hasTurnEnded = !reread && isTurnFinished && isLastBatch && isComplete;
-    if (!batch.length) {
+    const hasTurnEnded = !isRefresh && isTurnFinished && isLastBatch && isComplete;
+    if (reviewEarlier) {
+      if (onlyReminders(earlier) && onlyReminders(run.backlog.values())) return;
+    } else if (!batch.length) {
       // A delayed delivery can read the final message. Only this turn can ask for a fresh decision.
       if (!hasTurnEnded || !turn.hasRead || !earlier.length) return;
       if (!withinLimit(run, turn, job.openItems(state.data))) return;
       if (!(await mayRemind(sessionID, run, turn))) return;
     } else if (onlyReminders(isLastBatch ? batch : run.backlog.values())) return;
 
-    const look = { unread: batch, earlier, hasTurnEnded };
+    const look = { unread: batch, earlier, hasTurnEnded, isRefresh };
     const startedAt = Date.now();
     stop.throwIfAborted();
     const text = await host.generate(job.buildPrompt(state.data, look), stop, sessionID);
@@ -219,11 +229,10 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
     host.log(sessionID, { report, read: batch.length, hasTurnEnded, ms: Date.now() - startedAt });
 
     if (!isLastBatch) {
-      run.request = "all";
-      run.reread ||= reread;
+      if (isRefresh) run.wantsRefresh = true;
+      else run.request = "all";
     }
-    if (reread) return;
-    recordActivity(run, turn, batch);
+    if (!isRefresh || (reviewEarlier && batch.length)) recordActivity(run, turn, batch);
     if (!hasTurnEnded || run.turn !== turn) return;
     if (!withinLimit(run, turn, job.openItems(data)) || !reminder) return;
     if (!(await mayRemind(sessionID, run, turn))) return;
@@ -265,7 +274,8 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
       runFor(sessionID).turn = newTurn();
     },
     /** @param {string} sessionID @param {string} [messageID] */
-    promptDelivered: (sessionID, messageID) => requestLook(sessionID, activeRun(sessionID), messageID),
+    promptDelivered: (sessionID, messageID) =>
+      requestLook(sessionID, activeRun(sessionID), messageID === undefined ? "all" : { messageID }),
     /** Keep results from long turns without waiting for a running model call. @param {string} sessionID */
     async beforeCompaction(sessionID) {
       const run = runs.get(sessionID);
@@ -274,11 +284,7 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
       if (isCurrentRun(sessionID, run)) rememberUnread(sessionID, run, messages);
     },
     /** A manual refresh reuses the saved data and reads the conversation again. @param {string} sessionID */
-    refresh(sessionID) {
-      const run = runFor(sessionID);
-      run.reread = true;
-      return requestLook(sessionID, run);
-    },
+    refresh: (sessionID) => requestLook(sessionID, runFor(sessionID), "refresh"),
     // A step invalidates an earlier idle decision without asking the model for an update.
     /** @param {string} sessionID */
     stepEnded(sessionID) {

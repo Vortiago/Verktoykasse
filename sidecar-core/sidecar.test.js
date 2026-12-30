@@ -128,6 +128,90 @@ test("a refresh of a long finished turn rereads the latest batch once and keeps 
   assert.deepEqual(records.reminders, ["still open"]);
 });
 
+test("a job that reviews history can correct an earlier decision without replaying a request", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: { ...echoJob(), reviewEarlier: true }, host });
+  const history = [message("u", "user", "Fix the login"), message("a", "assistant", "The login works")];
+  records.messages = history;
+  await sidecar.turnStopped(SESSION);
+  await sidecar.refresh(SESSION);
+  assert.deepEqual(records.prompts[1], { count: 1, unread: [], earlier: history, hasTurnEnded: false, isRefresh: true });
+  assert.deepEqual(records.states.get(SESSION).seen, ["u", "a"]);
+  assert.deepEqual(records.reminders, []);
+  await sidecar.turnStopped(SESSION);
+  assert.equal(records.prompts.length, 2);
+});
+
+test("a refresh with a pending reminder can review earlier results without sending another reminder", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: { ...echoJob(), reviewEarlier: true }, host });
+  records.messages = [message("a", "assistant", "Tests passed")];
+  await sidecar.turnStopped(SESSION);
+  records.messages.push(message("r", "reminder", "Check the tests"));
+  await sidecar.refresh(SESSION);
+  assert.equal(records.prompts.length, 2);
+  assert.equal(records.prompts[1].isRefresh, true);
+  assert.deepEqual(records.reminders, []);
+});
+
+test("a failed refresh retries the same review without acquiring permission to remind", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: { ...echoJob(), reviewEarlier: true }, host, retryDelaysMs: [0] });
+  records.messages = [message("u", "user", "Fix the login")];
+  await sidecar.turnEnded(SESSION);
+  const generate = host.generate;
+  host.generate = async (...args) => {
+    host.generate = generate;
+    await generate(...args);
+    throw new Error("connection lost");
+  };
+  await sidecar.refresh(SESSION);
+  assert.equal(records.prompts.length, 3);
+  assert.deepEqual(records.prompts[1], records.prompts[2]);
+  assert.equal(records.prompts[2].isRefresh, true);
+  assert.deepEqual(records.reminders, ["still open"]);
+});
+
+test("a refresh queued during an automatic read runs separately and leaves later turns automatic", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: { ...echoJob(), reviewEarlier: true }, host });
+  records.messages = [message("u", "user", "Fix the login")];
+  const reading = sidecar.promptDelivered(SESSION, "u");
+  void sidecar.refresh(SESSION);
+  void sidecar.refresh(SESSION);
+  await reading;
+  records.messages.push(message("a", "assistant", "The login works"));
+  await sidecar.turnEnded(SESSION);
+  assert.deepEqual(records.prompts.map(p => [Boolean(p.isRefresh), p.hasTurnEnded, p.unread.length]), [
+    [false, false, 1], [true, false, 0], [false, true, 1],
+  ]);
+});
+
+test("a turn ending behind a queued refresh still gets its automatic decision", async () => {
+  const { host, records } = fakeHost();
+  const sidecar = createSidecar({ job: { ...echoJob(), reviewEarlier: true }, host });
+  const held = Promise.withResolvers();
+  const generate = host.generate;
+  host.generate = async (...args) => {
+    host.generate = generate;
+    const answer = await generate(...args);
+    await held.promise;
+    return answer;
+  };
+  records.messages = [message("u", "user", "Check the build")];
+  const first = sidecar.promptDelivered(SESSION, "u");
+  await new Promise(setImmediate);
+  void sidecar.refresh(SESSION);
+  records.messages.push(message("a", "assistant", "Checking the build"));
+  void sidecar.turnEnded(SESSION);
+  held.resolve(undefined);
+  await first;
+  assert.deepEqual(records.prompts.map(p => [p.isRefresh, p.hasTurnEnded, p.unread.length]), [
+    [false, false, 1], [true, false, 1], [false, true, 0],
+  ]);
+  assert.deepEqual(records.reminders, ["still open"]);
+});
+
 test("rereading the same request does not reset the reminder limit", async () => {
   const { host, records } = fakeHost();
   const sidecar = createSidecar({ job: echoJob(), host });
