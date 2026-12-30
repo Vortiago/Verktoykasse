@@ -16,21 +16,33 @@ async function activeReports(ctx: Plugin.Context, sessionID: ToolContext["sessio
   const history = await ctx.session.context({ sessionID })
   const reports = []
   let human = false
-  let prompt: { id: string, text: string, at: number } | undefined
+  const prompts: { id: string, text: string, at: number }[] = []
+  let boundary = ""
   let afterSwitch = true
   for (let i = history.length - 1; i >= 0; i--) {
     const message = history[i]
-    if (message.type === "idle") break
-    if (message.type === "agent-switched") afterSwitch = false
-    if (afterSwitch && message.type === "user" && !message.metadata?.source && !human) {
+    if (message.type === "idle") {
+      boundary ||= message.id
+      break
+    }
+    if (message.type === "agent-switched" && afterSwitch) {
+      boundary = message.id
+      afterSwitch = false
+    }
+    if (afterSwitch && message.type === "user" && !message.metadata?.source) {
       human = true
       if (message.metadata?.[chatCandidateKey] === message.id && message.time) {
-        prompt = { id: message.id, text: message.text, at: message.time.created }
+        prompts.push({ id: message.id, text: message.text, at: message.time.created })
       }
     }
     if (message.type === "synthetic" && message.metadata?.source === reportSource) reports.push(message)
   }
-  return { reports, human, prompt }
+  return { reports, human, prompts: prompts.reverse(), boundary }
+}
+
+function sameText(a: string, b: string) {
+  const normalize = (text: string) => text.trim().replace(/\r\n/g, "\n").replace(/[.!]$/, "")
+  return normalize(a) === normalize(b)
 }
 
 function replyTo(reports: Awaited<ReturnType<typeof activeReports>>["reports"], target: Partial<Target>) {
@@ -93,22 +105,29 @@ export async function registerCoordinator(ctx: Plugin.Context, launcher = launch
 
   // Switching to Build must not give an automatic update the tools of a new human turn.
   const automatic = new Set<string>()
-  const forwarded = new Map<string, Promise<Set<string>>>()
+  const forwarded = new Map<string, { boundary: string, prompts: Map<string, Promise<Set<string>>> }>()
   await ctx.session.hook("context", async event => {
     const { sessionID, tools } = event
-    const candidate = isCoordinator(event.agent) && event.messages.findLast(message => message.role === "user")?.metadata?.[chatCandidateKey]
+    const candidate = isCoordinator(event.agent) &&
+      event.messages.some(message => message.role === "user" && message.metadata?.[chatCandidateKey])
     const turn = candidate || event.messages.some(message => message.metadata?.source === reportSource)
       ? await activeReports(ctx, sessionID) : undefined
     if (isCoordinator(event.agent)) {
-      const prompt = turn?.prompt
-      if (candidate && candidate === prompt?.id) {
-        if (!forwarded.has(prompt.id)) {
+      if (candidate && turn?.prompts.length) {
+        let cache = forwarded.get(sessionID)
+        if (cache?.boundary !== turn.boundary) {
           if (forwarded.size >= 128) forwarded.delete(forwarded.keys().next().value!)
-          forwarded.set(prompt.id, coordinatorChat(sessionID, prompt.id, prompt.text, prompt.at).catch(() => new Set<string>()))
+          cache = { boundary: turn.boundary, prompts: new Map() }
+          forwarded.set(sessionID, cache)
         }
-        const targets = await forwarded.get(prompt.id)
-        if (targets?.size) event.system.push({ type: "text",
-          text: `The host already forwarded this human answer to ${[...targets].join(", ")}. Do not resend it.` })
+        for (const prompt of turn.prompts) {
+          if (!cache.prompts.has(prompt.id)) {
+            cache.prompts.set(prompt.id, coordinatorChat(sessionID, prompt.id, prompt.text, prompt.at).catch(() => new Set<string>()))
+          }
+          const targets = await cache.prompts.get(prompt.id)
+          if (targets?.size) event.system.push({ type: "text",
+            text: `The host already forwarded human message ${prompt.id} to ${[...targets].join(", ")}. Do not resend it. Distinct follow-ups are allowed.` })
+        }
       }
       const reportOnly = turn?.reports.length && !turn.human
       const canAnswer = turn?.reports.some(message => message.metadata?.reply === true)
@@ -139,12 +158,17 @@ export async function registerCoordinator(ctx: Plugin.Context, launcher = launch
     if (isCoordinator(event.agent)) {
       if (!allowed.has(event.tool)) throw new Error(`Coordinator cannot use ${event.tool}`)
       const turn = await activeReports(ctx, event.sessionID)
-      if (event.tool === "send_thread" && turn.prompt) {
-        const targets = await forwarded.get(turn.prompt.id)
-        const target = event.input as Partial<Target> | undefined
-        if (target?.worker && target.session && (targets ? targets.has(target.worker) :
-            await alreadyForwarded(event.sessionID, { worker: target.worker, session: target.session }, turn.prompt.id))) {
-          throw new Error("The host already forwarded this human answer")
+      if (event.tool === "send_thread") {
+        const input = event.input as { text?: unknown } | undefined
+        if (typeof input?.text === "string") {
+          const cache = forwarded.get(event.sessionID)
+          for (const prompt of turn.prompts) {
+            if (!sameText(input.text, prompt.text)) continue
+            const targets = cache?.boundary === turn.boundary ? await cache.prompts.get(prompt.id) : undefined
+            if (targets ? targets.size > 0 : await alreadyForwarded(event.sessionID, prompt.id)) {
+              throw new Error("The host already forwarded this human answer")
+            }
+          }
         }
       }
       if (!turn.human && event.tool === "answer_question") {

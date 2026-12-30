@@ -32,7 +32,7 @@ export async function registerDelivery(ctx: Plugin.Context, isCoordinator: (agen
       if (running.has(worker)) return { status: "running" }
       running.add(worker)
       try {
-        const thread = await binding(worker)
+        const thread = await binding(worker, owner)
         if (!thread || thread.owner !== owner || thread.session !== session) return { status: "stale" }
         const target = await ctx.session.get({ sessionID: owner })
         if (target.location.directory !== ctx.location.directory || target.time.archived || target.parentID) {

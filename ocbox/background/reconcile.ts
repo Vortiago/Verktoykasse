@@ -81,7 +81,7 @@ export function reportBody(thread: Binding, notice: Notice) {
     notice.kind === "gap" ? `history:${notice.after}` : `capacity:${notice.category}:${notice.after}`
   const id = `msg_${createHash("sha256").update(JSON.stringify([thread.worker, thread.session, thread.owner, event])).digest("hex")}`
   const branch = `ocfleet/${thread.worker.slice(6)}`
-  const sender = `Thread ${thread.worker} (${thread.session}, branch ${branch})`
+  const sender = `Thread ${thread.worker} (${thread.session}, assigned branch ${branch})`
   const summary = notice.kind === "question"
     ? `asked question ${event}${notice.card.needsUser ? " (needs the user’s answer)" : ""}: ${JSON.stringify(notice.card.text)}. Options: ${JSON.stringify(notice.card.options)}.`
     : notice.kind === "overflow" ? `reached its ${notice.category} report limit. Earlier observations were kept; some later events may be missing.` :

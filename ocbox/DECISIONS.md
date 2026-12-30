@@ -176,9 +176,9 @@ The first eligible choice wins. Record its author and admit its worker submissio
 Send the complete human instruction with the choice, without asking for the text again or replacing the original Coordinator prompt.
 Only an admitted Coordinator user prompt can answer through implicit chat. The pre-admission hook marks a candidate without sending anything.
 Use a subject or named card, and require explicit codes for bulk Coordinator replies. A trusted thread draft keeps the card group visible when typing began.
-Keep ambiguous instructions in the original conversation. A Coordinator tool cannot resend an input already forwarded by the host.
+Keep ambiguous instructions in the original conversation. Process admitted Coordinator replies in turn order, including while the model is busy. A Coordinator tool cannot resend a forwarded reply; distinct follow-ups can still go through.
 
-A Coordinator answer cites a complete relevant user instruction or the host-verified branch. Free-form plans, missing history and later conflicts do not authorise a choice.
+A Coordinator answer cites a complete decision for the exact subject or named card. A shared subject needs a card code. Missing or superseded decisions and access requests stay open. A verified checkout branch answers only a question about the current checkout.
 Store the evidence in the host record; do not send it to the worker. A question whose origin is uncertain needs the user.
 A new question after a Coordinator answer also needs the user; previously open independent cards keep their own state.
 An explicit resolution retires open cards. Reopening does not revive them. Pending worker submissions cannot cross a later resolution.

@@ -79,7 +79,7 @@ export async function coordinatorCards(owner: string, workers?: string[]) {
     } catch { /* A changed binding must not hide other threads. */ }
   }
   return items.sort((a, b) => (a.card.discoveredAt ?? a.card.openedAt) - (b.card.discoveredAt ?? b.card.openedAt) ||
-    a.card.id.localeCompare(b.card.id))
+    a.card.openedAt - b.card.openedAt || a.card.id.localeCompare(b.card.id))
 }
 
 export async function refreshCoordinatorCards(owner: string, signal: AbortSignal, offset = 0) {
@@ -145,7 +145,6 @@ export async function coordinatorChat(owner: string, messageID: string, text: st
   return forwarded
 }
 
-export async function alreadyForwarded(owner: string, target: Target, messageID: string) {
-  const thread = await ownedThread(owner, target)
-  return (await cardsFor(thread)).some(card => card.answer?.origin === messageID)
+export async function alreadyForwarded(owner: string, messageID: string) {
+  return (await coordinatorCards(owner)).some(({ card }) => card.answer?.origin === messageID)
 }

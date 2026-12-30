@@ -218,13 +218,24 @@ case "$1" in
   port) cat "$XDG_STATE_HOME/$2.port" ;;
   info) echo 'true false' ;;
   inspect) echo running ;;
-  exec) printf '{"id":"%s","idleSince":1,"outcome":"succeeded"}\\000{}\\000{}\\000' "$7" ;;
+  exec)
+    if [[ $5 == git && $6 == symbolic-ref ]]; then
+      echo 'ocfleet/current-fixture'
+    else
+      printf '{"id":"%s","idleSince":1,"outcome":"succeeded"}\\000{}\\000{}\\000' "$7"
+    fi ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o700 })
   // The worker image has BusyBox flock (no -w). Poll the inherited lock descriptor.
   const flock = execFileSync("which", ["flock"], { encoding: "utf8" }).trim()
   await writeFile(join(bin, "flock"), `#!/bin/bash
+if [[ $1 == -n && $2 == 8 && -e $XDG_STATE_HOME/observe-race ]]; then
+  if "${flock}" "$@"; then exit 0; fi
+  read -r -a parent <"/proc/$PPID/stat"
+  echo "\${parent[3]}" >>"$XDG_STATE_HOME/race-contenders"
+  exit 1
+fi
 if [[ $1 == -w ]]; then
   deadline=$((SECONDS + $2))
   shift 2
@@ -734,8 +745,8 @@ exec "${cli}" "$@"
   await idle(host, owner)
   await host.api(`session/${owner}/agent`, { agent: "plan" })
   const format = { text: "What format should the export use?", options: ["JSON", "CSV"] }
-  await raise(first, firstModel, a, format,
-    { text: "What format should the archival export use?", options: format.options })
+  const archive = { text: "What format should the archive use?", options: format.options }
+  await raise(first, firstModel, a, format, archive)
   await raise(second, secondModel, b, format)
   for (let i = 0; i < 10; i++) {
     const worker = `ocbox-${String(i).padStart(8, "0")}`
@@ -755,10 +766,12 @@ exec "${cli}" "$@"
   const [bFormat] = discovered.cards.filter(item => item.target.worker === b.worker).map(item => item.card)
   assert.equal(discovered.cards.find(item => item.card.id === bFormat.id).title, "Fixture assignment")
   await a.connect()
-  const [aFormat, archiveFormat] = (await trustedUI("refreshCoordinatorCards", owner)).cards
+  const aCards = (await trustedUI("refreshCoordinatorCards", owner)).cards
     .filter(item => item.target.worker === a.worker).map(item => item.card)
+  const aFormat = aCards.find(card => card.text === format.text)
+  const archiveFormat = aCards.find(card => card.text === archive.text)
   assert.equal(hostModel.requests.length, beforeDiscovery)
-  assert.ok(aFormat && bFormat && aFormat.id !== bFormat.id)
+  assert.ok(aFormat && archiveFormat && bFormat && aFormat.id !== bFormat.id)
   assert.equal(displayed().needsAnswer, 1)
   await assert.rejects(trustedUI("userChoice", watcher, b, bFormat.id, "JSON"), /does not belong/)
   await second.api(`session/${b.session}/prompt`, { text: "JSON", metadata: { author: "user" } })
@@ -767,10 +780,16 @@ exec "${cli}" "$@"
   assert.equal(await sync(a), "deferred")
 
   const yesNo = ["Yes", "No"]
+  const exportEvidence = `Use JSON for the export #${aFormat.id.slice(-8)}.`
+  const archiveEvidence = "Use JSON for the archive."
+  for (const text of [exportEvidence, archiveEvidence]) {
+    await host.api(`session/${owner}/prompt`, { text })
+    await idle(host, owner)
+  }
   firstModel.queueCall("ask_question", { text: "Do you want headings too?", options: yesNo })
-  for (const question of [aFormat, archiveFormat]) {
+  for (const [question, evidence] of [[aFormat, "Use JSON for the export."], [aFormat, exportEvidence], [archiveFormat, archiveEvidence]]) {
     hostModel.queueCall("answer_question", {
-      worker: a.worker, session: a.session, card: question.id, option: "JSON", evidence: "Use JSON for the export.",
+      worker: a.worker, session: a.session, card: question.id, option: "JSON", evidence,
     })
   }
   await host.api(`session/${owner}/agent`, { agent: "coordinator" })
@@ -779,36 +798,105 @@ exec "${cli}" "$@"
   assert.ok(questionReport.text.indexOf("STALE_REPORT_MARKER") >= 0 &&
     questionReport.text.indexOf("STALE_REPORT_MARKER") < questionReport.text.indexOf(aFormat.id))
   await idle(host, owner)
+  const reportedChoices = (await trustedUI("threadView", owner, a)).cards
+  const answerTools = (await messages(host, owner, "assistant"))
+    .flatMap(message => (message.content ?? []).filter(part => part.type === "tool" && part.name === "answer_question"))
+    .map(part => ({ evidence: part.state.input?.evidence, state: part.state.status, error: part.state.error?.message }))
+  assert.equal(reportedChoices.filter(card => card.answer?.author === "coordinator").length, 2, JSON.stringify(answerTools))
   await eventually("Coordinator answer and automatic follow-up", async () =>
     (await trustedUI("threadView", owner, a)).cards.length === 3)
-  const [aAnswer, archivedAnswer, automaticFollowUp] = (await trustedUI("threadView", owner, a)).cards
+  const sentCards = (await trustedUI("threadView", owner, a)).cards
+  const aAnswer = sentCards.find(card => card.id === aFormat.id)
+  const archivedAnswer = sentCards.find(card => card.id === archiveFormat.id)
+  const automaticFollowUp = sentCards.find(card => card.text === "Do you want headings too?")
   assert.equal(aAnswer.answer.author, "coordinator")
   assert.equal(archivedAnswer.answer.author, "coordinator")
   assert.equal((await trustedUI("threadView", owner, a)).conversation
     .find(message => message.id === aAnswer.answer.promptID).role, "Coordinator")
   const audit = JSON.parse(await readFile(join(a.path, "questions.json"))).evidence[aAnswer.id]
-  assert.equal(audit.text, "Use JSON for the export.")
+  assert.equal(audit.text, exportEvidence)
+  assert.equal(JSON.parse(await readFile(join(a.path, "questions.json"))).evidence[archivedAnswer.id].text, archiveEvidence)
+  assert.ok(!(await messages(first, a.session, "user")).some(message => message.text.includes(exportEvidence)))
   assert.match(audit.messageID, /^msg_/)
   assert.equal(automaticFollowUp.needsUser, true)
   await idle(first, a.session)
-  const losingDraft = "Use CSV for the archival export and add a regression test."
+  const losingDraft = "Use CSV for the archive and add a regression test."
   await assert.rejects(trustedUI("threadChat", owner, a, "automatic-winner", losingDraft, [aFormat.id, archiveFormat.id]),
     /JSON · Coordinator/)
   assert.ok(!(await messages(first, a.session, "user")).some(message => message.text === losingDraft))
-
-  // The other thread's same question is still pending. The trusted composer sends the full text once.
-  const mixedText = "Use JSON for the export and add a test."
-  const mixedKey = "fixture-draft"
-  await trustedUI("threadChat", owner, b, mixedKey, mixedText, [bFormat.id])
-  await idle(second, b.session)
-  assert.equal((await trustedUI("threadView", owner, b)).cards[0].answer.author, "user")
-  assert.equal((await messages(second, b.session, "user")).filter(message => message.text === mixedText).length, 1)
 
   command("resolve", a.worker)
   await assert.rejects(trustedUI("userChoice", owner, a, automaticFollowUp.id, "Yes"), /resolved/)
   command("reopen", a.worker)
   await assert.rejects(trustedUI("userChoice", owner, a, automaticFollowUp.id, "Yes"), /no longer open/)
   assert.equal((await trustedUI("threadView", owner, a)).cards[2].state, "retired")
+
+  await trustedUI("threadChat", owner, a, "continue-branch-check", "Continue the checkout review.", [])
+  await idle(first, a.session)
+  const branch = "ocfleet/current-fixture"
+  const branchOptions = [branch, "main"]
+  const [checkout, merge, access, accent] = (await ask(first, firstModel, a,
+    { text: "Which Git branch are we currently on?", options: branchOptions },
+    { text: "Which branch should we merge into?", options: branchOptions },
+    { text: "Which permissions should the exporter use?", options: ["read", "write"] },
+    { text: "Which color should the accent use?", options: ["Blue", "Green"] },
+  )).filter(card => card.state === "open")
+  await host.api(`session/${owner}/agent`, { agent: "plan" })
+  for (const text of ["Use Blue for the accent.", "Use write for the exporter.", "Use CSV for the export, maybe."]) {
+    await host.api(`session/${owner}/prompt`, { text })
+    await idle(host, owner)
+  }
+  await host.api(`session/${owner}/agent`, { agent: "coordinator" })
+  function automaticChoice(thread, question, option, evidence) {
+    hostModel.queueCall("answer_question", { worker: thread.worker, session: thread.session, card: question.id, option, evidence })
+  }
+  automaticChoice(b, bFormat, "JSON", `Use JSON for the export #${bFormat.id.slice(-8)}.`) // No admitted source.
+  automaticChoice(b, bFormat, "CSV", "Use CSV for the export, maybe.")
+  automaticChoice(a, merge, branch, `Thread branch: ${branch}`)
+  automaticChoice(a, access, "write", "Use write for the exporter.")
+  automaticChoice(a, checkout, "main", "Thread branch: main")
+  automaticChoice(a, checkout, branch, `Thread branch: ${branch}`)
+  await host.api(`session/${owner}/prompt`, { text: "Review the pending choices." })
+  await idle(host, owner)
+  await idle(first, a.session)
+  const verified = (await trustedUI("threadView", owner, a)).cards
+  assert.equal(verified.find(card => card.id === checkout.id).answer.option, branch)
+  assert.ok(verified.filter(card => [merge.id, access.id, accent.id].includes(card.id)).every(card => card.state === "open"))
+  assert.equal((await trustedUI("threadView", owner, b)).cards[0].state, "open")
+
+  // Hold the shared lock until the real Coordinator tool and the trusted click both contend for it.
+  const lock = spawn("bash", ["-c", 'exec 8>"$1"; "$2" 8; echo ready; cat >/dev/null', "_", join(a.path, "thread.lock"), flock])
+  await once(lock.stdout, "data", { signal: AbortSignal.timeout(2000) })
+  let click
+  try {
+    await writeFile(join(folder, "observe-race"), "")
+    automaticChoice(a, accent, "Blue", "Use Blue for the accent.")
+    await host.api(`session/${owner}/prompt`, { text: "Review the remaining cards." })
+    click = trustedUI("userChoice", owner, a, accent.id, "Green").then(() => true, () => false)
+    await eventually("the tool and click waiting for the same lock", async () => {
+      const pids = await readFile(join(folder, "race-contenders"), "utf8").catch(() => "")
+      return new Set(pids.trim().split(/\s+/)).size === 2
+    })
+  } finally {
+    lock.stdin.end()
+    await once(lock, "close")
+    await rm(join(folder, "observe-race"), { force: true })
+  }
+  const clickWon = await click
+  await idle(host, owner)
+  await idle(first, a.session)
+  const winner = (await trustedUI("threadView", owner, a)).cards.find(card => card.id === accent.id).answer
+  assert.equal(winner.author, clickWon ? "user" : "coordinator")
+  assert.equal(winner.option, clickWon ? "Green" : "Blue")
+  const accentPrompts = (await messages(first, a.session, "user")).filter(message => message.text.includes(accent.text))
+  assert.deepEqual(accentPrompts.map(message => message.id), [winner.promptID])
+
+  // The other thread's same question is still pending. The trusted composer sends the full text once.
+  const mixedText = "Use JSON for the export and add a test."
+  await trustedUI("threadChat", owner, b, "fixture-draft", mixedText, [bFormat.id])
+  await idle(second, b.session)
+  assert.equal((await trustedUI("threadView", owner, b)).cards[0].answer.author, "user")
+  assert.equal((await messages(second, b.session, "user")).filter(message => message.text === mixedText).length, 1)
 
   const repeated = await ask(second, secondModel, b,
     { text: "Add a summary?", options: yesNo }, { text: "Add an example?", options: yesNo })
@@ -889,6 +977,36 @@ exec "${cli}" "$@"
   await trustedUI("threadChat", owner, b, "ordinary-reopen", "Continue with the checks.", [])
   await idle(second, b.session)
   assert.equal(JSON.parse(await readFile(join(b.path, "metadata.json"))).resolvedAt, null)
+
+  const [steeredExport, steeredCache] = (await ask(second, secondModel, b, format,
+    { text: "What format should the cache use?", options: format.options })).filter(card => card.state === "open")
+  const steeredTexts = ["Use JSON for the export and add a test.", "Use CSV for the cache."]
+  const localNote = "That is all for now."
+  const followUp = "After these choices, run the smoke check."
+  const beforePrompts = new Set((await messages(second, b.session, "user")).map(message => message.id))
+  const beforeSteering = hostModel.requests.length
+  const releaseSteering = hostModel.hold()
+  try {
+    await host.api(`session/${owner}/prompt`, { text: "Review the checks I send during this turn." })
+    await eventually("Coordinator is busy", () => hostModel.requests.length > beforeSteering)
+    for (const text of [...steeredTexts, localNote]) {
+      await host.api(`session/${owner}/prompt`, { text, delivery: "steer" })
+    }
+    await host.api(`session/${owner}/synthetic`, reportBody(b, {
+      kind: "turn", turn: { id: "msg_steeringFixture" }, outcome: "succeeded", text: "An unrelated status update.", reply: false,
+    }))
+    hostModel.queueCall("coordinator_plan", {})
+    for (const text of [...steeredTexts, followUp]) {
+      hostModel.queueCall("send_thread", { worker: b.worker, session: b.session, text })
+    }
+  } finally { releaseSteering() }
+  await idle(host, owner)
+  await idle(second, b.session)
+  const steered = (await trustedUI("threadView", owner, b)).cards
+  assert.equal(steered.find(card => card.id === steeredExport.id).answer?.option, "JSON")
+  assert.equal(steered.find(card => card.id === steeredCache.id).answer?.option, "CSV")
+  const steeringPrompts = (await messages(second, b.session, "user")).filter(message => !beforePrompts.has(message.id))
+  assert.deepEqual(steeringPrompts.reverse().map(message => message.text), [...steeredTexts, followUp])
   await host.api(`debug/location?${locationQuery}`, undefined, "DELETE")
   assert.deepEqual((await trustedUI("coordinatorCards", owner)).find(item => item.card.id === last.id).card.answer, accepted)
 })

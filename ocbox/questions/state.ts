@@ -2,11 +2,10 @@
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { once } from "node:events"
-import { constants } from "node:fs"
-import { lstat, open, readdir } from "node:fs/promises"
+import { lstat, readdir } from "node:fs/promises"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { optional, sameBinding, save, sessionID, state, workerID, type Binding } from "../background/records.ts"
+import { binding, optional, recordFile, recordOwner, sameBinding, save, sessionID, state, threadRecord, workerID, type Assignment, type Binding } from "../background/records.ts"
 import type { Message } from "../background/worker.ts"
 import { checkQuestion } from "./worker/shape.ts"
 
@@ -29,7 +28,6 @@ type Ledger = {
   title?: string,
   received?: string[],
 }
-type Assignment = { resolvedAt?: number, lastResolvedAt?: number, lastTrustedInputAt?: number }
 export type CardView = Card & { state: "open" | "answered" | "retired" }
 export type Evidence = { kind: "instruction", messageID: string, text: string } | { kind: "branch", text: string }
 
@@ -57,38 +55,6 @@ async function locked<T>(path: string, operation: () => Promise<T>) {
   throw new Error("Another thread update is pending")
 }
 
-async function recordFile(directory: string, name: string) {
-  const file = await optional(open(join(directory, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK))
-  if (!file) return
-  try {
-    if (!(await file.stat()).isFile()) throw new Error("Expected a regular host record")
-    return await file.readFile("utf8")
-  } finally { await file.close() }
-}
-
-async function recordOwner(worker: string) {
-  const directory = join(state, worker)
-  if (!workerID.test(worker) || !(await optional(lstat(directory)))?.isDirectory()) return
-  const owner = (await recordFile(directory, "coordinator"))?.replace(/\n+$/, "")
-  if (owner && sessionID.test(owner)) return owner
-}
-
-// Use the same host files and validation as the launcher. The coordinator file
-// is only a prefilter; a card read or write still checks every binding field.
-async function threadRecord(worker: string, expectedOwner: string) {
-  const owner = await recordOwner(worker)
-  if (!owner || owner !== expectedOwner) return
-  const directory = join(state, worker)
-  const [meta, containerFile] = await Promise.all([recordFile(directory, "metadata.json"), recordFile(directory, "container")])
-  if (!meta || !containerFile) return
-  const assignment = JSON.parse(meta)
-  const container = containerFile.replace(/\n+$/, "")
-  if (assignment?.worker !== worker || typeof assignment.session !== "string" || !sessionID.test(assignment.session) ||
-      !/^[a-f0-9]{64}$/.test(container)) return
-  const thread: Binding = { worker, owner, session: assignment.session, container }
-  return { thread, assignment: assignment as Assignment }
-}
-
 async function snapshot(thread: Binding) {
   const record = await threadRecord(thread.worker, thread.owner)
   if (!record || !sameBinding(record.thread, thread)) throw new Error("The thread binding changed")
@@ -112,14 +78,14 @@ async function update<T>(thread: Binding, action: (ledger: Ledger, assignment: A
     const { ledger, assignment } = await snapshot(thread)
     const before = JSON.stringify(ledger)
     const result = action(ledger, assignment)
-    if (!sameBinding((await threadRecord(thread.worker, thread.owner))?.thread, thread)) throw new Error("The thread binding changed")
+    if (!sameBinding(await binding(thread.worker, thread.owner), thread)) throw new Error("The thread binding changed")
     if (before !== JSON.stringify(ledger)) await save(join(directory, "questions.json"), ledger)
     return result
   })
 }
 
 export async function ownedThread(owner: string, target: { worker: string, session: string }) {
-  const thread = (await threadRecord(target.worker, owner))?.thread
+  const thread = await binding(target.worker, owner)
   if (!thread || thread.session !== target.session) throw new Error("That thread does not belong to this session")
   return thread
 }
@@ -139,8 +105,8 @@ export async function ownedThreads(owner: string, workers: string[], savedOnly =
     if (!workerID.test(worker)) continue
     try {
       if (savedOnly && !(await optional(lstat(join(state, worker, "questions.json"))))?.isFile()) continue
-      const record = await threadRecord(worker, owner)
-      if (record) threads.push(record.thread)
+      const thread = await binding(worker, owner)
+      if (thread) threads.push(thread)
     } catch { /* A vanished or malformed record cannot hide other threads. */ }
   }
   return threads
@@ -197,21 +163,43 @@ export async function observeQuestions(thread: Binding, messages: Message[], ear
 export function questionCode(card: CardView) { return `#${card.id.slice(-8)}` }
 export function isBulkAnswer(text: string) { return /^yes\s+to\s+all\b/i.test(text.trimStart()) }
 
+const directive = /^(?:use|choose|keep|pick|go with)\s+/i
+const uncertainty = /[?\r\n]|\b(?:if|unless|until|when|once|assuming|provided|depending on|as long as|maybe|perhaps|probably|possibly|tentatively|may|might|could|would|consider|pending|not|never|or|but|instead of|i think|i guess)\b/i
+const followUp = /\s+and\s+(?:also\s+)?(?:add|include|update|run|write|check|verify|document)\s+[^,.;!?]+$/i
+const accessDecision = /\b(?:access|permissions?|privileges?|credentials?|secrets?|sudo|admin(?:istrator)?|allow(?:list|ing)?|whitelist|grant(?:ing)?|authori[sz]\w*)\b/i
+
+function codesIn(text: string): string[] { return text.toLowerCase().match(/#[a-f0-9]{8}\b/g) ?? [] }
+
 export function coordinatorCandidate(text: string) {
-  return /#[a-f0-9]{8}\b/i.test(text) ||
-    /^(?:use|choose|keep|pick|go with)\b/i.test(text.trimStart()) && questionSubject(text).length > 0
+  return codesIn(text).length > 0 || directive.test(text.trimStart()) && /\bfor\b/i.test(text)
 }
 
-function tokens(text: string): string[] { return text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [] }
+function words(text: string) { return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(" ") }
 
-export function questionSubject(text: string) {
-  const phrase = text.match(/\bfor\s+(.+?)(?:\s+and\b|[.!?;,\n]|$)/i)?.[1] ?? ""
-  return tokens(phrase).filter(word => !["the", "a", "an"].includes(word))
+function subjectKey(text: string) {
+  const phrase = text.trim().toLowerCase().replace(/^(?:the|a|an)\s+/, "")
+  return /^[\p{L}\p{N}][\p{L}\p{N}\s'-]*$/u.test(phrase) ? words(phrase) : ""
 }
 
-function about(card: CardView, subject: string[]) {
-  const words = tokens(card.text)
-  return subject.length > 0 && subject.every(word => words.includes(word))
+function questionSubject(text: string) {
+  const question = text.trim().replace(/\?$/, "")
+  const shape = /^(?:what|which) [\p{L}\p{N} -]+ should (.+) (?:use|be(?: in)?)$/iu.exec(question) ??
+    /^(?:what|which) [\p{L}\p{N} -]+ (?:should (?:we|you) use|to use) for (.+)$/iu.exec(question)
+  return subjectKey(shape?.[1] ?? "")
+}
+
+function mentions(text: string, phrase: string) {
+  return !!phrase && ` ${words(text)} `.includes(` ${phrase} `)
+}
+
+export function asksCurrentBranch(text: string) {
+  const question = text.trim().replace(/[?]$/, "").toLowerCase()
+  return /^(?:what|which) is (?:(?:the|this thread's|your) )?current (?:git )?branch$/.test(question) ||
+    /^(?:what|which) (?:git )?branch (?:is (?:this thread|the worker|the worktree)|are (?:we|you)) (?:currently )?on$/.test(question)
+}
+
+export function permitsAutomaticAnswer(card: CardView, option: string) {
+  return !accessDecision.test(`${card.text} ${option}`)
 }
 
 export function optionsInText(text: string, cards: CardView[], scope: "coordinator" | "thread" = "thread") {
@@ -229,7 +217,8 @@ export function optionsInText(text: string, cards: CardView[], scope: "coordinat
     const yes = open.map(card => ({ id: card.id, option: card.options.find(option => option.toLowerCase() === "yes") }))
     return yes.every(item => item.option !== undefined) ? yes.map(item => ({ id: item.id, option: item.option! })) : []
   }
-  const codes = line.match(/#[a-f0-9]{8}\b/g) ?? []
+  if (uncertainty.test(line)) return []
+  const codes = codesIn(line)
   if (codes.length > 1) return []
   const code = codes[0]
   if (code) {
@@ -237,37 +226,41 @@ export function optionsInText(text: string, cards: CardView[], scope: "coordinat
     if (open.length !== 1) return []
     line = line.replace(code, "").trim().replace(/[.!]$/, "")
   }
-  const subject = questionSubject(line)
-  if (subject.length) open = open.filter(card => about(card, subject))
-  else if (scope === "coordinator" && !codes.length) return []
-  // Accept clear choices, not guesses about conversational text or negative/alternative choices.
-  const requested = line.replace(/^(?:use|choose|keep|pick|go with)\s+/, "")
+  const requested = line.replace(directive, "")
+  const decision = requested.replace(followUp, "").trim()
+  const mixed = decision !== requested
   const matches = open.flatMap(card => card.options.flatMap(option => {
     const label = option.toLowerCase()
-    if (label === "yes" || label === "no") return requested === label ? [{ id: card.id, option }] : []
-    return requested === label || requested.startsWith(`${label} for `) || requested.startsWith(`${label} and `)
-      ? [{ id: card.id, option }] : []
+    if (decision === label && (code || (scope === "thread" && !mixed))) return [{ id: card.id, option }]
+    const prefix = `${label} for `
+    const subject = decision.startsWith(prefix) && subjectKey(decision.slice(prefix.length))
+    return subject && subject === questionSubject(card.text) ? [{ id: card.id, option }] : []
   }))
-  if (matches.length !== 1 || /\b(?:not|or|instead of)\b/.test(line)) return []
+  if (matches.length !== 1) return []
   const match = matches[0]
   const alternatives = open.find(card => card.id === match.id)!.options.filter(option => option !== match.option)
-  if (alternatives.some(option => {
-    const token = option.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-    return new RegExp(`(^|[^\\p{L}\\p{N}])${token}(?=$|[^\\p{L}\\p{N}])`, "u").test(requested)
-  })) return []
+  if (alternatives.some(option => mentions(requested, words(option)))) return []
   return matches
 }
 
-export function instructionEvidence(card: CardView, option: string, quote: string, history: { id: string, text: string }[]): Evidence | undefined {
+export function instructionEvidence(card: CardView, option: string, quote: string, history: { id: string, text: string }[],
+  peers: CardView[] = []): Evidence | undefined {
+  if (!permitsAutomaticAnswer(card, option) || accessDecision.test(quote)) return
   const index = history.findLastIndex(message => message.text.trim() === quote)
   if (index < 0 || !optionsInText(quote, [card], "coordinator").some(match => match.option === option)) return
+  const subject = questionSubject(card.text)
+  const code = codesIn(quote)[0]
+  if (!code && !directive.test(quote)) return
+  if (peers.some(peer => code ? questionCode(peer) === code :
+    (subject && questionSubject(peer.text) === subject) || words(peer.text) === words(card.text))) return
   for (const message of history.slice(index + 1)) {
-    const subject = questionSubject(message.text)
-    const words = tokens(message.text)
-    const mentionsChoice = card.options.some(label => tokens(label).some(word => words.includes(word)))
-    const codes = message.text.match(/#[a-f0-9]{8}\b/gi) ?? []
-    const relevant = codes.length ? codes.some(code => code.toLowerCase() === questionCode(card)) :
-      subject.length ? about(card, subject) : mentionsChoice
+    const text = message.text.trim()
+    const named = codesIn(text)
+    const laterSubject = directive.test(text) ? subjectKey(text.match(/\s+for\s+(.+?)[.!]?$/i)?.[1] ?? "") : ""
+    const otherSubject = laterSubject && !/^(?:it|its|this|that|those|these|them|both|same|everything)\b/.test(laterSubject)
+    const relevant = named.length ? named.includes(questionCode(card)) : mentions(text, subject) ||
+      /^(?:never mind|scratch that|hold off|cancel that|i(?:'ve| have)? changed my mind)\b/i.test(text) ||
+      (!otherSubject && card.options.some(label => mentions(text, words(label))))
     if (relevant && !optionsInText(message.text, [card], "coordinator").some(match => match.option === option)) return
   }
   return { kind: "instruction", messageID: history[index].id, text: quote }
@@ -324,7 +317,7 @@ export async function submit(thread: Binding, input: {
         throw new Error(`${card.answer.option} · ${author} accepted; ${questionCode(view(card, assignment))} is no longer open`)
       }
       if (!card || view(card, assignment).state !== "open" || !card.options.includes(choice.option) ||
-          (input.author === "coordinator" && card.needsUser)) return []
+          (input.author === "coordinator" && (card.needsUser || !permitsAutomaticAnswer(view(card, assignment), choice.option)))) return []
       return [{ card, option: choice.option }]
     })
     if (selected.length !== choices.length) throw new Error("A question is no longer open or needs the user’s answer")

@@ -523,7 +523,7 @@ monitor() {
   if [[ $1 != --threads ]]; then folders+=(summary-sidecar); fi
   for dir in "$state"/ocbox-*; do
     if [[ $1 != --threads ]]; then
-      [[ ! -L $dir && $(coordinator_id "$dir") == "$1" ]] || continue
+      [[ ! -L $dir && -f $dir/coordinator && ! -L $dir/coordinator && $(<"$dir/coordinator") == "$1" ]] || continue
     fi
     read_worker "${dir##*/}" 2>/dev/null || continue
     [[ $1 == --threads || $owner == "$1" ]] || continue
@@ -728,6 +728,9 @@ case ${1:-} in
     [[ $# == 3 || ($# == 7 && $4 == answer && $5 =~ ^msg_[a-f0-9]{64}$ &&
       $6 =~ ^msg_[a-zA-Z0-9]+$ && $7 =~ ^[1-9][0-9]{12}$) ]] || fail 'expected send WORKER TASK' ;;
   question-send) [[ $# == 3 && $3 =~ ^msg_[a-f0-9]{64}$ ]] || fail 'expected question-send WORKER SUBMISSION' ;;
+  current-branch)
+    [[ $# == 2 && ${OPENCODE_SESSION_ID:-} =~ ^ses_[a-zA-Z0-9]+$ && ${OCBOX_SESSION:-} =~ ^ses_[a-zA-Z0-9]+$ ]] ||
+      fail 'expected an owned thread for current-branch' ;;
   rename) [[ $# == 3 ]] || fail 'expected rename WORKER TITLE' ;;
   result) [[ $# == 2 || ($# == 3 && $3 == --thread) ]] || fail 'expected result WORKER [--thread]' ;;
   resolve|reopen|destroy|requests|sync-work) [[ $# == 2 ]] || fail "expected $1 WORKER" ;;
@@ -759,6 +762,12 @@ case $action in
     select_owned_worker "$1"
     review_thread "$record" "$container" "$2" "$3" ;;
   messages) messages "$@" ;;
+  current-branch)
+    select_owned_worker "$1"
+    branch=$(timeout 5 podman exec --workdir /workspace "$container" git symbolic-ref --quiet --short HEAD) ||
+      fail 'could not verify the current branch'
+    same_thread
+    jq -cn --arg branch "$branch" '{$branch}' ;;
   destroy) select_owned_worker "$1"; remove_worker ;;
   send|question-send|resolve|reopen)
     select_owned_worker "$1"
