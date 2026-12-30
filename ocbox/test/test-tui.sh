@@ -70,20 +70,21 @@ isolated opencode api --standalone get "/api/session/$session/message" | jq -e \
 [[ ! -e .config/opencode/skills/ocfleet ]]
 echo 'ok: the plugin supplies the ocfleet skill and the local launcher without a separate install'
 terminal new-session -d -s ocbox -x 160 -y 40 opencode --standalone --session "$session"
-expect_text 'Workers · 0 +/workers'
+expect_text 'Threads · 0 +/threads'
 open_panel() {
-  terminal send-keys -t ocbox -l /workers
-  expect_text '/workers +Show container sessions'
+  terminal send-keys -t ocbox -l "$1"
+  expect_text '/(threads|workers) +Show threads'
   terminal send-keys -t ocbox Enter
+  expect_text 'Threads +Close · esc'
 }
-open_panel
-expect_text 'No workers for this session\.'
+open_panel /threads
+expect_text 'No threads for this session\.'
 terminal send-keys -t ocbox Escape
-expect_text 'Workers · 0 +/workers'
-echo 'ok: the empty sidebar shows the worker count and opens the session panel'
+expect_text 'Threads · 0 +/threads'
+echo 'ok: the sidebar shows the thread count and /threads opens the panel'
 
 echo "$session" >"$tmp/coordinator"
-open_panel
+open_panel /workers
 expect_text 'Resolve or reopen · r'
 terminal send-keys -t ocbox r
 expect_text 'Resolve · 12345678 · Answer only'
@@ -95,4 +96,4 @@ expect_text 'Reopen · 12345678 · Answer only'
 terminal send-keys -t ocbox Enter
 expect_text 'Idle'
 [[ ! -e $tmp/resolved ]]
-echo 'ok: the terminal resolves and reopens a thread without a checklist'
+echo 'ok: /workers still opens the panel to resolve and reopen a thread without a checklist'

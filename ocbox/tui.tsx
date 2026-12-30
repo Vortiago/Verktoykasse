@@ -1,4 +1,4 @@
-// The sidebar lists the coordinator's workers. The session panel shows their saved tasks and summaries.
+// The sidebar lists the coordinator's threads. The panel shows their saved tasks and summaries.
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import type { PanelInput } from "@opencode/plugin/tui/context"
 import type { MouseEvent } from "@opentui/core"
@@ -67,14 +67,14 @@ function Sidebar(props: { sessionID: string, open: (worker?: string) => void }) 
   const { workers } = useWorkers(() => props.sessionID)
   function heading() {
     const list = workers()
-    if (list === undefined) return "Workers unavailable"
-    return `Workers · ${list?.length ?? "…"}`
+    if (list === undefined) return "Threads unavailable"
+    return `Threads · ${list?.length ?? "…"}`
   }
   return (
     <box flexShrink={0}>
       <box flexDirection="row" justifyContent="space-between" onMouseUp={click(() => props.open())}>
         <text selectable={false} fg={context.theme.text.base}>{heading()}</text>
-        <text selectable={false} fg={context.theme.text.muted}>/workers</text>
+        <text selectable={false} fg={context.theme.text.muted}>/threads</text>
       </box>
       <Index each={workers()}>{worker => <Row worker={worker()} open={props.open} />}</Index>
     </box>
@@ -151,7 +151,7 @@ function Panel(props: { panel: PanelInput, first?: string }) {
   return (
     <box flexGrow={1} paddingX={1} gap={1}>
       <box flexDirection="row" justifyContent="space-between">
-        <text fg={context.theme.text.base}><strong>Container sessions</strong></text>
+        <text fg={context.theme.text.base}><strong>Threads</strong></text>
         <text selectable={false} fg={context.theme.text.muted} onMouseUp={click(props.panel.close)}>Close · esc</text>
       </box>
       <Show when={options().length}>
@@ -161,7 +161,7 @@ function Panel(props: { panel: PanelInput, first?: string }) {
       </Show>
       <Show when={!ordered().length}>
         <text fg={context.theme.text.muted}>
-          {workers() === null ? "Reading workers…" : workers() ? "No workers for this session." : "Workers unavailable."}
+          {workers() === null ? "Reading threads…" : workers() ? "No threads for this session." : "Threads unavailable."}
         </text>
       </Show>
       <scrollbox flexGrow={1} scrollX={false} focused={props.panel.focused}>
@@ -184,8 +184,8 @@ export default Plugin.define({
     context.keymap.layer(() => ({
       mode: "global",
       commands: [{
-        id: panelName, title: "Show container sessions", group: "ocbox", palette: true,
-        slash: { name: "workers" }, enabled: () => context.ui.router.current().type === "session",
+        id: panelName, title: "Show threads", group: "ocfleet", palette: true,
+        slash: { name: "threads", aliases: ["workers"] }, enabled: () => context.ui.router.current().type === "session",
         run: () => open(),
       }],
     }))

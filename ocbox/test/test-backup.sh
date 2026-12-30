@@ -11,9 +11,22 @@ jq -n --arg directory "$PWD" '{$directory,model:"openai/gpt-6.2-sol#medium",repo
 # The launcher calls this in a child shell instead of contacting the signed-in service.
 # shellcheck disable=SC2329
 opencode() {
-  # shellcheck disable=SC2154
-  node "$test_remote" "$record" "$upstream" "$branch" >"$XDG_STATE_HOME/remote.log" 2>&1 &
-  echo "$!" >"$XDG_STATE_HOME/remote.pid"
+  local location
+  location=$(jq -rn --arg path "$record/relay" '$path | @uri')
+  [[ $1 == api && $2 == get && $3 == "/api/plugin?location%5Bdirectory%5D=$location" ]] || return 1
+  if [[ ! -s $XDG_STATE_HOME/remote.pid ]]; then
+    node "$test_remote" "$record" "$upstream" "$branch" >"$XDG_STATE_HOME/remote.log" 2>&1 &
+    echo "$!" >"$XDG_STATE_HOME/remote.pid"
+  fi
+  if [[ -f $record/unavailable ]]; then
+    echo '{"data":[{"id":"ocfleet-worker-proxy","state":{"status":"failed"}}]}'
+  elif [[ ! -s $record/relay.json || -f $record/cold ]]; then
+    rm -f "$record/cold"
+    echo '{"data":[]}'
+  else
+    echo '{"data":[{"id":"ocfleet-worker-proxy","state":{"status":"active"}}]}'
+    echo ready >>"$record/activations"
+  fi
 }
 export -f opencode
 stop_remote() {
@@ -66,3 +79,30 @@ done
 podman exec "$worker" git pull --quiet --ff-only
 [[ $(git --git-dir="$upstream" rev-parse main) == "$(git rev-parse HEAD)" && $(cat shared) == original ]]
 echo 'ok: each commit from the shallow worker reaches only its assigned upstream branch'
+
+# Eviction leaves the old port on disk. A failed activation must not submit the prompt.
+touch "$record/unavailable"
+if ocbox send "$worker" 'Do not submit' >"$tmp/out" 2>"$tmp/error"; then
+  echo 'expected the unavailable proxy to block the follow-up' >&2
+  exit 1
+fi
+grep -q 'proxy' "$tmp/error"
+worker_api /message | jq -e '.data | all(.type != "user")' >/dev/null
+echo 'ok: a failed proxy leaves the thread untouched'
+
+worker_api '' --request PATCH --json '{"permissions":[{"action":"skill","resource":"*","effect":"ask"}]}' >/dev/null
+worker_api /permission --json '{"action":"skill","resources":["opencode"]}' | jq -e '.data.effect == "ask"' >/dev/null
+permission=$(ocbox requests "$worker" | jq -er '.[0].id')
+if ocbox reply "$worker" "$permission" once >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
+grep -q 'proxy' "$tmp/error"
+ocbox requests "$worker" | jq -e --arg id "$permission" '.[0].id == $id' >/dev/null
+ocbox reply "$worker" "$permission" reject >/dev/null
+ocbox requests "$worker" | jq -e '. == []' >/dev/null
+rm "$record/unavailable"
+echo 'ok: approval needs a working proxy but rejection remains available'
+
+touch "$record/cold"
+: >"$record/activations"
+ocbox send "$worker" 'Continue' | jq -e --arg session "$session" '.sessionID == $session' >/dev/null
+[[ $(<"$record/activations") == ready ]]
+echo 'ok: the launcher waits for the thread proxy after an idle period'

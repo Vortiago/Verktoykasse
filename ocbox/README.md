@@ -42,7 +42,7 @@ bash "$launcher" build --project Demo
 > @ocfleet Start a Demo thread with GPT-6.2 Sol at medium effort. Summarise README.md and show me the reply.
 
 The coordinator uses `spawn_thread`, `thread_result` and `send_thread`. Reuse the same request ID for a retry.
-Open **Workers** or type `/workers` to see thread titles, progress and permission waits.
+Open **Threads** or type `/threads` to see thread titles, progress and permission waits. `/workers` remains an alias.
 Threads without an assigned title use the summary headline, current task or project name.
 **Idle** means the turn ended. Press `r` to choose an assignment to **Resolve** or **Reopen**.
 A follow-up reopens the assignment when the thread accepts it. Threads cannot wake an idle coordinator.

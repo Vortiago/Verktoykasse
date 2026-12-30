@@ -71,8 +71,25 @@ build() (
   echo "$image"
 )
 
+activate_proxy() {
+  local location deadline status
+  # OpenCode evicts idle locations. The saved port survives even when the listener has closed.
+  location=$(jq -rn --arg path "$record/relay" '$path | @uri')
+  deadline=$((SECONDS + 20))
+  while (( SECONDS < deadline )); do
+    status=$(opencode api get "/api/plugin?location%5Bdirectory%5D=$location" |
+      jq -er 'first(.data[] | select(.id == "ocfleet-worker-proxy") | .state.status) // "loading"') ||
+      fail 'could not reach the host OpenCode service for the thread proxy'
+    case $status in
+      active) [[ -s $record/relay.json ]] && return 0 ;;
+      failed) fail 'host OpenCode could not activate the thread proxy. Check relay.error in the thread directory' ;;
+    esac
+    sleep 0.2
+  done
+  fail 'timed out waiting for the thread proxy'
+}
+
 start_proxy() {
-  local location deadline
   jq -ce --arg requested "$requested" --argjson work "$allow_work" '
     .model as $default
     | if $requested != "" and $requested != $default then error("expected the approved model and effort") else . end
@@ -83,14 +100,7 @@ start_proxy() {
   jq -n --arg plugin "$here/proxy" '{
     plugins:[$plugin],providers:{openai:{settings:{encoding:"none",transport:"http"}}}
   }' >"$record/relay/opencode.json"
-  location=$(jq -rn --arg path "$record/relay" '$path | @uri')
-  opencode api get "/api/plugin?location%5Bdirectory%5D=$location" >/dev/null || fail 'could not reach the host OpenCode service'
-  deadline=$((SECONDS + 20))
-  until [[ -s $record/relay.json ]]; do
-    [[ ! -s $record/relay.error ]] || fail "$(<"$record/relay.error")"
-    (( SECONDS < deadline )) || fail 'host OpenCode did not start the worker proxy'
-    sleep 0.1
-  done
+  activate_proxy
   proxy_port=$(jq -er '.port | numbers | select(. > 0 and . <= 65535)' "$record/relay.json")
   jq -es '.[0] + {git:(.[1].repository != null)}' \
     "$record/relay.json" "$record/route.json" >"$record/seed/proxy.json"
@@ -433,6 +443,7 @@ waiting_for_permission() {
 
 reply() {
   [[ $1 =~ ^per_[a-zA-Z0-9]+$ && ( $2 == once || $2 == reject ) ]] || fail 'expected REQUEST_ID and once or reject'
+  if [[ $2 == once && -f $record/route.json ]]; then activate_proxy; fi
   api "session/$session/permission/$1/reply" --json "$(jq -cn --arg decision "$2" '{$decision}')"
 }
 
@@ -572,6 +583,7 @@ reopen_thread() {
 send_follow_up() {
   local prompt
   endpoint=$(worker_endpoint)
+  if [[ -f $record/route.json ]]; then activate_proxy; fi
   prompt=$(send_task "$1") || fail 'could not confirm follow-up admission'
   reopen_thread
   echo "$prompt"

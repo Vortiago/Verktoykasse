@@ -28,12 +28,18 @@ A checkout called `main` can contain many assignments. A follow-up can change th
 Give the OpenCode session a short assignment title at launch. A retry keeps the existing name, including any manual rename.
 Use the summary headline when there is no title, then the current task or project name.
 Only the coordinator's `monitor` returns titles and summaries. Keep the public listing free of conversation text.
+The terminal calls the sessions **Threads**. A worker is the container that runs a thread. Keep `/workers` as an alias for `/threads`.
 
 ## 29 December 2026: model and repository access
 
 Atle chose the signed-in host OpenCode for model calls. Keep provider credentials on the host.
 Pass the requested model and effort to the thread independently of the coordinator and the model used by the software it builds.
 The worker runs its own tools. It receives no general access to the host OpenCode service, login database or Podman socket.
+
+OpenCode can evict the proxy location after an idle hour. The container and the port in `relay.json` survive, but the listener closes.
+On 30 December, the host logged `location services evicted` before the watcher thread lost both Git and model access.
+Request the location's plugin list before a follow-up or approval. Wait for the proxy to report `active` before submitting anything.
+This restores the existing relay without replaying prompts. A rejection remains possible if the proxy cannot start.
 
 Atle wants normal Git commands in every thread. The host proxy binds the thread to the attached GitHub repository and its own branch.
 Allow fetch and pull from the repository's branches. Allow ordinary pushes only to the thread branch.
