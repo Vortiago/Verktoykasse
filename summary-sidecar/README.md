@@ -33,9 +33,8 @@ The plugin runs independently of `tasklist-sidecar`.
 
 ## Settings
 
-The default model is `koishi/current` at `low` effort. If you use another
-provider, choose a model from `opencode models`. Set the options on the
-plugin entry in `opencode.jsonc`:
+Choose a model from `opencode models`. In `opencode.jsonc`, replace
+`provider/model` with its ID and set an effort that the model supports:
 
 ```jsonc
 {
@@ -43,7 +42,7 @@ plugin entry in `opencode.jsonc`:
   "plugins": [
     {
       "package": "github:Vortiago/Verktoykasse#main::path:summary-sidecar",
-      "options": { "model": "koishi/current", "effort": "low", "timeoutMinutes": 15 }
+      "options": { "model": "provider/model", "effort": "low", "timeoutMinutes": 15 }
     }
   ]
 }
