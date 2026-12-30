@@ -16,6 +16,6 @@ client uses `xdg-open`.
 
 The sidecar uses `koishi/current` at `low` effort to recognize successful
 creations from tool results containing a GitHub PR URL. The monitor uses `gh`
-to check tracked PRs about once a minute. It queues a notice in the main
-session for new review or discussion activity and failing checks on the PR's
-head commit. The session's PRs and sent notices survive server restarts.
+to check tracked PRs about once a minute. It sends review activity and failing
+checks to the next model step, or resumes the main session if it is idle.
+The session's PRs and sent notices survive server restarts.

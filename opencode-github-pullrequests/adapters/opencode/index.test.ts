@@ -92,7 +92,7 @@ async function start(t: TestContext, read: typeof readPullRequest) {
   }
 }
 
-test("a child's creation shows on the parent and delivers one queued notice to that parent", async t => {
+test("a child's creation shows on the parent and delivers one synthetic notice that can steer or resume it", async t => {
   const read = t.mock.fn<typeof readPullRequest>(async found => {
     assert.equal(found, url)
     return {
@@ -128,7 +128,8 @@ test("a child's creation shows on the parent and delivers one queued notice to t
   assert.equal(app.notifications.length, 1)
   const update = app.notifications[0]
   assert.equal(update.sessionID, "main")
-  assert.equal(update.delivery, "queue")
+  assert.equal(update.description, "GitHub pull request update")
+  assert.equal(update.delivery, "steer")
   assert.equal(update.resume, true)
   assert.equal(update.metadata?.sidecar, true)
   assert.match(update.text, /1 new review or discussion update/)

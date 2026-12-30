@@ -7,26 +7,38 @@ import { pullRequestRef } from "../../jobs/pullrequests.ts"
 import { openPullRequest } from "./browser.ts"
 import { PullRequests, type WireList } from "./rpc.ts"
 
+const STATE_COLOURS = {
+  open: "success",
+  draft: "warning",
+  merged: "info",
+  abandoned: "error",
+} as const
+
 function PullRequestRow(props: { request: WireList["pullRequests"][number] }) {
   const context = usePlugin()
   const ref = pullRequestRef(props.request.url)
   if (!ref) return null
-  const [hovered, setHovered] = createSignal(false)
+  const text = () => context.theme.text
+  const state = () => props.request.state
+  const squareColour = () => {
+    const current = state()
+    return current ? text().feedback[STATE_COLOURS[current]].base : text().faint
+  }
 
   return (
     <text
-      fg={hovered() ? context.theme.text.base : context.theme.text.muted}
+      fg={text().muted}
       selectable={false}
       wrapMode="none"
-      onMouseOver={() => setHovered(true)}
-      onMouseOut={() => setHovered(false)}
       onMouse={click(() => {
         void openPullRequest(ref.url).catch(() => context.ui.toast.show({
           title: "Could not open pull request", message: ref.url, variant: "error",
         }))
       })}
     >
-      {props.request.state ?? "checking"} #{ref.number} {props.request.title || ref.repository}
+      <span style={{ fg: squareColour() }}>▪</span>
+      {/* A bare #145 can be interpreted as a hex colour by terminal clients. */}
+      {` PR ${ref.number} · ${state() ?? "checking"} · ${props.request.title || ref.repository}`}
     </text>
   )
 }
@@ -53,7 +65,7 @@ function Sidebar(props: { sessionID: string }) {
   return (
     <Show when={list()?.pullRequests.length}>
       <box flexDirection="column" flexShrink={0}>
-        <text fg={context.theme.text.muted}>Pull requests</text>
+        <text fg={context.theme.text.base}>Pull requests</text>
         <For each={list()?.pullRequests}>{request => <PullRequestRow request={request} />}</For>
         <Show when={list()?.problem}>
           <text fg={context.theme.text.muted}>{list()?.problem}</text>

@@ -87,7 +87,7 @@ export async function followPullRequests(ctx: Context, read?: typeof readPullReq
       if (!(await follows(sessionID, stop))) return false
       await ctx.session.synthetic({
         sessionID, text, description: "GitHub pull request update",
-        metadata: reminderMetadata(ID), delivery: "queue", resume: true,
+        metadata: reminderMetadata(ID), delivery: "steer", resume: true,
       }, { signal: stop })
       return true
     },
