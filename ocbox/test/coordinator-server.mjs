@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { reportBody } from "../background/reconcile.ts"
 import { parseWorkers, resolutionAction } from "../sidebar.ts"
+import { coordinatorAdmissions, exchangeRows } from "../questions/exchange.ts"
 
 async function provider(t) {
   const requests = []
@@ -553,6 +554,11 @@ exec "${cli}" "$@"
   assert.deepEqual(followUps.map(message => message.text).reverse(), humanTexts)
   assert.equal(new Set(followUps.map(message => message.id)).size, 2)
   assert.ok(followUps.every(message => message.metadata?.source === undefined))
+  const admissions = coordinatorAdmissions(timeline, b).filter(item => item.kind === "Follow-up" && item.text.startsWith("HUMAN_FOLLOWUP:"))
+  const exchange = exchangeRows(admissions, await messages(second, b.session), [])
+  assert.deepEqual(exchange.filter(item => item.label === "Coordinator → Thread · Follow-up").map(item => item.text), humanTexts)
+  assert.ok(exchange.some(item => item.label === "Thread → Coordinator · Reply"))
+  assert.equal(coordinatorAdmissions(timeline, a).some(item => item.text.startsWith("HUMAN_FOLLOWUP:")), false)
 
   // An idle sidecar can lag behind OpenCode's durable admission of a follow-up.
   assert.equal(resolutionAction(displayed()), "resolve")

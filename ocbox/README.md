@@ -53,6 +53,7 @@ It has no host shell, general file tools or subagents. In Build, use `@ocfleet` 
 Open **Threads** or type `/threads` for the activity-sorted list, including resolved assignments. `/workers` is an alias.
 Click a row or use ↑/↓ and Enter for its details. The sidebar opens details directly and hides resolved assignments.
 Use `f` to find a thread by title, ID or state, and `o` from details for its conversation and question cards.
+Use **Coordinator exchange** (`e`) for verified recent assignments, follow-ups, answers and replies. Older or unlinked messages can be missing.
 Use **Back** (Alt+↑) to step up, or **Close · esc** to leave the panel. Unsent thread drafts survive navigation.
 Threads without an assigned title use the summary headline, current task or project name.
 **Queued** means OpenCode accepted a prompt that has yet to start. The queued count stays visible while working or waiting for permission.

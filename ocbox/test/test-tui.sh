@@ -6,6 +6,7 @@ tmp=$(mktemp -d)
 cd "$tmp"
 tmp=$(pwd -P)
 plugin="$tmp/ocbox"
+worker_pid=''
 
 isolated() {
   env -i HOME="$tmp" PATH="$PATH" TERM=xterm-256color "$@"
@@ -17,6 +18,7 @@ terminal() {
 
 cleanup() {
   terminal kill-session -t ocbox 2>/dev/null || true
+  if [[ -n $worker_pid ]]; then kill "$worker_pid" 2>/dev/null || true; fi
   rm -r -- "$tmp"
 }
 trap cleanup EXIT
@@ -33,7 +35,13 @@ expect_text() {
   exit 1
 }
 
-mkdir -p .config/opencode "$plugin"
+mkdir -p .config/opencode "$plugin" "$tmp/bin"
+cat >"$tmp/bin/podman" <<'FIXTURE'
+#!/bin/sh
+test "$1" = port && cat "$HOME/worker-port"
+FIXTURE
+chmod +x "$tmp/bin/podman"
+export PATH="$tmp/bin:$PATH"
 cp -r "$source_dir"/{package.json,index.ts,model-ref.ts,worker-models.ts,threads.ts,sidebar.ts,tui.tsx,skills,coordinator,background,questions} "$plugin/"
 # The terminal runs in a private home with no Podman state. Only the launcher is a fixture.
 cat >"$plugin/ocbox.sh" <<'FIXTURE'
@@ -368,3 +376,89 @@ for width in 132 72; do
 done
 [[ $(<"$tmp/last-action") == 'reopen ocbox-12345678 ses_test' ]]
 echo 'ok: Escape dismisses the top modal first; Back preserves the draft; Close and Escape return focus to the composer'
+
+# Exercise exchange against a trusted launch receipt and ordinary worker history, with reports off.
+state="$tmp/.local/state/ocbox"
+record="$state/ocbox-12345678"
+mkdir -p "$record" "$state/tasks/$session"
+container=$(printf '0%.0s' {1..64})
+printf '%s\n' "$session" >"$record/coordinator"
+printf '%s\n' "$container" >"$record/container"
+echo fixture >"$record/password"
+echo '{"worker":"ocbox-12345678","session":"ses_test"}' >"$record/metadata.json"
+echo '{"worker":"ocbox-12345678","session":"ses_test","promptID":"msg_assignment","task":"Assigned offline checklist"}' \
+  >"$state/tasks/$session/initial.json"
+jq -n --arg owner "$session" --arg container "$container" --arg id "msg_$container" '
+  {thread:{$owner,$container,worker:"ocbox-12345678",session:"ses_test"},cards:[],
+   deliveries:{($id):{at:1,body:{$id}}}}' >"$record/questions.json"
+node - "$tmp" <<'WORKER' &
+const { createServer } = require("node:http")
+const { writeFileSync } = require("node:fs")
+const folder = process.argv[2]
+const server = createServer((req, res) => {
+  if (req.method !== "GET") {
+    writeFileSync(`${folder}/unexpected-worker-write`, req.method)
+    return res.writeHead(405).end()
+  }
+  if (req.headers.authorization !== `Basic ${Buffer.from("opencode:fixture").toString("base64")}`) return res.writeHead(403).end()
+  const prefix = "/api/session/ses_test"
+  const url = req.url.split("?")[0]
+  const rows = [
+    { id: "msg_direct", type: "user", text: "Direct human fixture" },
+    { id: "msg_idle", type: "idle", outcome: "succeeded" },
+    { id: "msg_reply", type: "assistant", content: [
+      { type: "reasoning", text: "PRIVATE FIXTURE REASONING" },
+      { type: "text", text: "Worker completed the offline checklist" },
+    ] },
+    { id: "msg_assignment", type: "user", text: "Assigned offline checklist" },
+  ].map((message, i) => ({ ...message, time: { created: 100 - i } }))
+  const data = url === prefix ? { id: "ses_test", title: "Install guide", location: { directory: "/workspace" }, time: { created: 1 } } :
+    url === `${prefix}/message` ? rows : url === `${prefix}/permission` ? [] : undefined
+  res.setHeader("Content-Type", "application/json")
+  if (data === undefined) return res.writeHead(404).end()
+  res.end(JSON.stringify({ data }))
+})
+server.listen(0, "127.0.0.1", () => writeFileSync(`${folder}/worker-port`, `127.0.0.1:${server.address().port}\n`))
+WORKER
+worker_pid=$!
+
+for width in 72 132; do
+  terminal resize-window -t ocbox -x "$width" -y 24
+  open_panel /threads
+  open_conversation
+  expect_text 'Direct human fixture'
+  expect_text 'Saved draft text'
+  click_text '[Back]'
+  expect_text 'Details · Install guide'
+  if [[ $width == 72 ]]; then
+    terminal send-keys -t ocbox e
+  else
+    click_text 'Coordinator exchange · e'
+  fi
+  expect_text 'Exchange · Install guide.*Close · esc'
+  expect_text 'Assigned to Thread · Sender unverified'
+  expect_text 'Thread · Assignment reply'
+  expect_text 'Worker completed the offline checklist'
+  screen=$(terminal capture-pane -p -t ocbox)
+  [[ $screen == *"Assigned offline checklist"*"Worker completed the offline checklist"* ]]
+  [[ $screen != *"Direct human fixture"* && $screen != *"PRIVATE FIXTURE REASONING"* && $screen != *"Saved draft text"* ]]
+  if [[ $width == 72 ]]; then
+    terminal send-keys -t ocbox Escape
+  else
+    click_text 'Close · esc'
+  fi
+  expect_gone 'Close · esc'
+done
+open_panel /workers
+open_conversation
+expect_text 'Direct human fixture'
+click_text '[Back]'
+terminal send-keys -t ocbox e
+expect_text 'Worker completed the offline checklist'
+echo ses_other >"$record/coordinator"
+expect_text 'Exchange unavailable for this session'
+expect_gone 'Worker completed the offline checklist'
+[[ ! -e $tmp/unexpected-worker-write && $(<"$tmp/last-action") == 'reopen ocbox-12345678 ses_test' ]]
+terminal send-keys -t ocbox Escape
+expect_gone 'Close · esc'
+echo 'ok: exchange is read-only, shows verified directions, excludes direct input and reasoning, and clears when ownership changes'

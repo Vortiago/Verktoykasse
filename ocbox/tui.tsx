@@ -5,7 +5,7 @@ import type { MouseEvent, ScrollBoxRenderable, TextareaRenderable } from "@opent
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, type Accessor, type JSX } from "solid-js"
 import { isResolved, matchingWorkers, orderedWorkers, progress, readWorkers, resolutionAction, sidebarWorkers, taskLabels, threadTitle, watchWorkers, workerKey, type Worker } from "./sidebar.ts"
 import { setResolution, type ResolutionAction, type Target } from "./threads.ts"
-import { coordinatorCards, draftID, refreshCoordinatorCards, threadChat, threadView, trackThreadView, userChoice } from "./questions/host.ts"
+import { coordinatorCards, draftID, refreshCoordinatorCards, threadChat, threadExchange, threadView, trackThreadView, userChoice } from "./questions/host.ts"
 import { questionAttention, questionCode, visibleQuestionLimit, type CardView } from "./questions/state.ts"
 
 const panelName = "ocbox.workers"
@@ -292,6 +292,54 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void, cl
   )
 }
 
+function ExchangeView(props: { owner: string, thread: Worker, back: () => void, close: () => void, focused: boolean }) {
+  const context = usePlugin()
+  const [history, setHistory] = createSignal<Awaited<ReturnType<typeof threadExchange>> | null>()
+  const controller = new AbortController()
+  let reading = false
+  async function read() {
+    if (reading || controller.signal.aborted) return
+    reading = true
+    try {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)])
+      const view = await threadExchange(props.owner, props.thread, signal, async () => {
+        const { data } = await context.client.message.list(
+          { sessionID: props.owner, order: "desc", type: "assistant", limit: 32 }, { signal })
+        return data
+      })
+      if (!controller.signal.aborted) setHistory(view)
+    } catch {
+      if (!controller.signal.aborted) setHistory(null)
+    } finally { reading = false }
+  }
+  const timer = setInterval(() => void read(), 5_000)
+  onCleanup(() => { controller.abort(); clearInterval(timer) })
+  void read()
+  return (
+    <box flexGrow={1} minHeight={0} paddingX={1} gap={1}>
+      <PanelHeader title={`Exchange · ${threadTitle(props.thread)}`} back={props.back} close={props.close} />
+      <text flexShrink={0} fg={context.theme.text.muted}>Recent verified exchange; older or unlinked messages may be missing.</text>
+      <Show when={history()?.connected === false}>
+        <text flexShrink={0} fg={context.theme.text.muted}>Worker unavailable · showing host records</text>
+      </Show>
+      <Show when={!history()?.rows.length}>
+        <text fg={context.theme.text.muted}>
+          {history() === undefined ? "Reading exchange…" : history() === null ? "Exchange unavailable for this session." :
+            "No verified exchange in recent history."}
+        </text>
+      </Show>
+      <scrollbox flexGrow={1} minHeight={0} scrollX={false} focused={props.focused}>
+        <For each={history()?.rows}>{entry => (
+          <box flexShrink={0} marginBottom={1}>
+            <text fg={context.theme.text.muted}>{entry.label}</text>
+            <text>{entry.text}</text>
+          </box>
+        )}</For>
+      </scrollbox>
+    </box>
+  )
+}
+
 function Row(props: { worker: Worker, open: (target: Target) => void, resolve?: (target: Target) => void,
   id?: string, selected?: boolean }) {
   const context = usePlugin()
@@ -420,7 +468,7 @@ function Details(props: { worker: Worker }) {
 function Panel(props: { panel: PanelInput, first?: Target, drafts: Drafts }) {
   const context = usePlugin()
   const { workers, refresh } = useWorkers(() => props.panel.sessionID)
-  const [view, setView] = createSignal<"list" | "details" | "conversation">(props.first ? "details" : "list")
+  const [view, setView] = createSignal<"list" | "details" | "conversation" | "exchange">(props.first ? "details" : "list")
   const [focusKey, setFocusKey] = createSignal(props.first && workerKey(props.first))
   const [filter, setFilter] = createSignal("")
   const ordered = createMemo(() => orderedWorkers(workers() ?? []))
@@ -448,7 +496,7 @@ function Panel(props: { panel: PanelInput, first?: Target, drafts: Drafts }) {
     setView("details")
   }
   function back() {
-    setView(view() === "conversation" ? "details" : "list")
+    setView(view() === "details" ? "list" : "details")
   }
   const options = createMemo(() => ordered().flatMap(worker => {
     const action = resolutionAction(worker)
@@ -511,6 +559,7 @@ function Panel(props: { panel: PanelInput, first?: Target, drafts: Drafts }) {
     { bind: "f", enabled: listKeys, run: find },
     { bind: "r", enabled: () => listKeys() || detailKeys(), run: chooseAssignment },
     { bind: "o", enabled: detailKeys, run: () => { if (current()) setView("conversation") } },
+    { bind: "e", enabled: detailKeys, run: () => { if (current()) setView("exchange") } },
   ] }))
   return (
     <Switch>
@@ -548,6 +597,10 @@ function Panel(props: { panel: PanelInput, first?: Target, drafts: Drafts }) {
         <ThreadView owner={props.panel.sessionID} thread={current()!} drafts={props.drafts}
           back={back} close={props.panel.close} />
       </Match>
+      <Match when={current() && view() === "exchange"}>
+        <ExchangeView owner={props.panel.sessionID} thread={current()!}
+          back={back} close={props.panel.close} focused={props.panel.focused} />
+      </Match>
       <Match when={view() !== "list"}>
         <box flexGrow={1} minHeight={0} paddingX={1} gap={1}>
           <PanelHeader title={current() ? `Details · ${threadTitle(current()!)}` : "Details"} back={back} close={props.panel.close} />
@@ -555,6 +608,7 @@ function Panel(props: { panel: PanelInput, first?: Target, drafts: Drafts }) {
             {(worker: Accessor<Worker>) => <>
               <box flexDirection="row" flexWrap="wrap" flexShrink={0} gap={1}>
                 <text selectable={false} onMouseUp={click(() => setView("conversation"))}>Conversation · o</text>
+                <text selectable={false} onMouseUp={click(() => setView("exchange"))}>Coordinator exchange · e</text>
                 <Show when={resolutionAction(worker())}>
                   {(action: Accessor<ResolutionAction>) => <text selectable={false}
                     onMouseUp={click(() => changeAssignment(worker(), action()))}>

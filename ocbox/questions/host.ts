@@ -1,8 +1,10 @@
 // Trusted host interactions share the worker binding and native prompt admission.
 import { randomUUID } from "node:crypto"
+import type { SessionMessageInfo } from "@opencode/client"
 import { readWorker } from "../background/worker.ts"
 import type { Binding } from "../background/records.ts"
 import { invoke, launcherPath, type Target } from "../threads.ts"
+import { coordinatorAdmissions, exchangeRows, linkAssignment } from "./exchange.ts"
 import { automaticAnswerSource, cardsFor, forgetSubmission, isBulkAnswer, observeQuestions, optionsInText, ownedThread, ownedThreads, ownedWorkerIDs, pendingSubmissions, questionSource, submit, titledCardsFor, visibleQuestionLimit } from "./state.ts"
 
 export const chatCandidateKey = "ocfleet.question-candidate"
@@ -67,6 +69,16 @@ export async function threadView(owner: string, target: Target, signal: AbortSig
           .slice(0, 1600).replace(/[\p{Cc}\p{Cf}]/gu, char => "\n\t".includes(char) ? char : ""),
       })).filter(message => message.text),
   }
+}
+
+export async function threadExchange(owner: string, target: Target, signal: AbortSignal, hostHistory: () => Promise<SessionMessageInfo[]>) {
+  const thread = await ownedThread(owner, target)
+  const [worker, history] = await Promise.all([discoverForDisplay(thread, signal), hostHistory().catch(() => [])])
+  const admissions = coordinatorAdmissions(history, target)
+  await linkAssignment(thread, admissions)
+  const cards = await cardsFor(thread) // Recheck the full ownership binding after reading both histories.
+  signal.throwIfAborted()
+  return { rows: exchangeRows(admissions, worker?.messages ?? [], cards), connected: !!worker }
 }
 
 export async function coordinatorCards(owner: string, workers?: string[]) {
