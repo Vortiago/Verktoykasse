@@ -55,7 +55,7 @@ function Row(props: { worker: Worker, open: (worker: string) => void }) {
       backgroundColor={hovered() ? context.theme.background.raised.high : undefined}
     >
       <text selectable={false} fg={context.theme.text.base} wrapMode="none" truncate>
-        {props.worker.worker.slice(6)} · {threadTitle(props.worker)}
+        {threadTitle(props.worker)}
       </text>
       <Status worker={props.worker} />
     </box>

@@ -52,7 +52,8 @@ fi
 at=null
 if [[ -e $HOME/resolved ]]; then at=$(<"$HOME/resolved"); fi
 jq -cn --argjson resolvedAt "$at" '{worker:"ocbox-12345678",session:"ses_test",status:"running",project:"/repos/Example/main",
-  title:"Answer only",headline:"Checking sources",activity:"idle",$resolvedAt}'
+  title:"Check the installation guide",headline:"Checking sources",activity:"idle",$resolvedAt,
+  tasks:[{subject:"Review",status:"completed"},{subject:"Verify",status:"pending"}]}'
 FIXTURE
 jq -n --arg plugin "$plugin" '{plugins:[$plugin]}' >.config/opencode/opencode.json
 echo '{"highlights":false}' >.config/opencode/cli.json
@@ -93,18 +94,26 @@ echo "$session" >"$tmp/coordinator"
 open_panel /workers
 expect_text 'Resolve or reopen · r'
 terminal send-keys -t ocbox r
-expect_text 'Resolve · 12345678 · Answer only'
+expect_text 'Resolve · 12345678 · Check the installation guide'
 terminal send-keys -t ocbox Enter
 expect_text 'Resolved'
 [[ -s $tmp/resolved ]]
 terminal send-keys -t ocbox r
-expect_text 'Reopen · 12345678 · Answer only'
+expect_text 'Reopen · 12345678 · Check the installation guide'
 terminal send-keys -t ocbox Enter
 expect_text 'Idle'
 [[ ! -e $tmp/resolved ]]
 echo 'ok: /workers still opens the panel to resolve and reopen a thread without a checklist'
 terminal send-keys -t ocbox Escape
+terminal resize-window -t ocbox -x 132 -y 40
 expect_text 'Threads · 1 +/threads'
+expect_text 'Check the installation'
+expect_text 'Idle · 1/2'
+screen=$(terminal capture-pane -p -t ocbox)
+if grep -q '12345678' <<<"$screen"; then
+  echo 'the narrow sidebar row displays the worker ID' >&2
+  exit 1
+fi
 terminal send-keys -t ocbox BTab
 expect_text '(Build|Plan) ·'
 echo 'ok: Shift+Tab switches away from Coordinator in the same session'
