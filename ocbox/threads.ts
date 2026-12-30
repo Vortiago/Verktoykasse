@@ -69,7 +69,11 @@ export async function setResolution(call: Caller, { worker, session }: Target, a
   return { worker, session, resolvedAt }
 }
 
-export async function registerThreads(ctx: Plugin.Context, launcher = launcherPath) {
+export async function registerThreads(
+  ctx: Plugin.Context,
+  launcher = launcherPath,
+  answerID?: (call: ToolContext, target: Target) => Promise<string | undefined>,
+) {
   await ctx.tool.transform(editor => {
     editor.add({
       name: "spawn_thread",
@@ -123,7 +127,8 @@ export async function registerThreads(ctx: Plugin.Context, launcher = launcherPa
         checkTarget({ worker, session })
         checkMessage(text)
         await assertPermission(ctx, call, "send_thread", worker, { session, text })
-        const reply = await invoke(launcher, call, session, ["send", worker, text])
+        const id = await answerID?.(call, { worker, session })
+        const reply = await invoke(launcher, call, session, ["send", worker, text, ...(id ? ["answer", id] : [])])
         return { content: JSON.stringify({ worker, session, promptID: reply.id }) }
       },
     })

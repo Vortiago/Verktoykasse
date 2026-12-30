@@ -59,6 +59,7 @@ esac`)
     session: {
       context: async () => messages,
       hook(name: string, callback: typeof onContext) {
+        if (name === "compaction") return
         assert.equal(name, "context")
         onContext = callback
       },
@@ -69,7 +70,7 @@ esac`)
   await registerCoordinator(ctx, launcher)
   const modelTools = async (agent: string, sessionID = call.sessionID) => {
     const names = [...tools.keys(), "question", "shell", "read", "patch", "subagent", "execute", "unexpected_plugin"]
-    const context = { agent, sessionID, tools: Object.fromEntries(names.map(name => [name, {}])), system: [] } as unknown as SessionHooks["context"]
+    const context = { agent, sessionID, tools: Object.fromEntries(names.map(name => [name, {}])), system: [], messages: [] } as unknown as SessionHooks["context"]
     await onContext(context)
     return Object.keys(context.tools).sort()
   }

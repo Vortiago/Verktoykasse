@@ -12,6 +12,7 @@ Usage: bash ocbox.sh build [--project NAME]
        bash ocbox.sh spawn [--project NAME] [--model PROVIDER/MODEL[#EFFORT]] [--allow-work] [--title TITLE] [--request-id ID] [--] [TASK]
        bash ocbox.sh list [--threads]
        bash ocbox.sh monitor COORDINATOR_SESSION
+       bash ocbox.sh reports
        bash ocbox.sh overview
        bash ocbox.sh conversation WORKER [CURSOR]
        bash ocbox.sh review WORKER changes|pr|diff|comments OFFSET
@@ -298,7 +299,8 @@ sync_work() {
 
 send_task() {
   [[ -n $model ]] || fail 'select a project or OCBOX_CONFIG at launch before sending tasks'
-  api "session/$session/prompt" --json "$(jq -cn --arg text "$1" '{text:$text}')" |
+  api "session/$session/prompt" --json "$(jq -cn --arg text "$1" --arg id "${2:-}" '
+    {$text} + if $id != "" then {$id,metadata:{source:"ocfleet.coordinator-answer"}} else {} end')" |
     jq -ec --arg session "$session" '.data | select(.sessionID == $session and (.id | strings | length > 0)) | {sessionID,id}'
 }
 
@@ -587,7 +589,7 @@ send_follow_up() {
   local prompt
   endpoint=$(worker_endpoint)
   if [[ -f $record/route.json ]]; then activate_proxy; fi
-  prompt=$(send_task "$1") || fail 'could not confirm follow-up admission'
+  prompt=$(send_task "$1" "${2:-}") || fail 'could not confirm follow-up admission'
   reopen_thread
   echo "$prompt"
 }
@@ -608,6 +610,13 @@ case ${1:-} in
     [[ $# == 2 && $2 =~ ^ses_[a-zA-Z0-9]+$ ]] || fail 'expected monitor COORDINATOR_SESSION'
     monitor "$2"
     exit 0 ;;
+  reports)
+    [[ $# == 1 ]] || fail 'expected reports without arguments'
+    require_rootless
+    mkdir -p "$state"
+    exec 9>"$state/reports.lock"
+    flock -n 9 || fail 'the report process is already running'
+    exec node "$here/background/run.ts" ;;
   overview)
     [[ $# == 1 && ${OPENCODE_SESSION_ID:-} =~ ^ses_[a-zA-Z0-9]+$ ]] || fail 'expected a coordinator session for overview'
     coordinator_overview "$OPENCODE_SESSION_ID"
@@ -619,7 +628,7 @@ case ${1:-} in
     [[ ${OPENCODE_SESSION_ID:-} =~ ^ses_[a-zA-Z0-9]+$ && ${OCBOX_SESSION:-} =~ ^ses_[a-zA-Z0-9]+$ ]] ||
       fail 'expected a coordinator and thread session for review' ;;
   messages) [[ $# == 4 || ($# == 5 && -n $5) ]] || fail 'expected messages WORKER COORDINATOR_SESSION WORKER_SESSION [CURSOR]' ;;
-  send) [[ $# == 3 ]] || fail 'expected send WORKER TASK' ;;
+  send) [[ $# == 3 || ($# == 5 && $4 == answer && $5 =~ ^msg_[a-f0-9]{64}$) ]] || fail 'expected send WORKER TASK' ;;
   rename) [[ $# == 3 ]] || fail 'expected rename WORKER TITLE' ;;
   result) [[ $# == 2 || ($# == 3 && $3 == --thread) ]] || fail 'expected result WORKER [--thread]' ;;
   resolve|reopen|destroy|requests|sync-work) [[ $# == 2 ]] || fail "expected $1 WORKER" ;;
@@ -655,7 +664,7 @@ case $action in
   send|resolve|reopen)
     select_owned_worker "$1"
     lock_thread
-    if [[ $action == send ]]; then send_follow_up "$2"; exit 0; fi
+    if [[ $action == send ]]; then send_follow_up "$2" "${4:-}"; exit 0; fi
     if [[ $action == resolve ]]; then resolve_thread; else reopen_thread; fi
     jq -c '{worker,session,resolvedAt}' "$record/metadata.json" ;;
   result|requests|reply|rename|sync-work)

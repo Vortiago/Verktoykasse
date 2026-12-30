@@ -50,9 +50,24 @@ It has no host shell, general file tools or subagents. In Build, use `@ocfleet` 
 Open **Threads** or type `/threads` to see thread titles, progress and permission waits. `/workers` remains an alias.
 Threads without an assigned title use the summary headline, current task or project name.
 **Idle** means the turn ended. Press `r` to choose an assignment to **Resolve** or **Reopen**.
-A follow-up reopens the assignment when the thread accepts it. Threads cannot wake an idle coordinator.
+A follow-up reopens the assignment when the thread accepts it.
 
-The launcher also works directly:
+## Receive reports with the terminal closed
+
+On the host, opt in by running `bash "$launcher" reports` with Node.js 24 or later and the ocfleet plugin installed globally in OpenCode.
+Keep that process running. Use `Ctrl+C` or send it `SIGTERM` to stop it; to survive terminal closure, start it with `nohup` and save its PID:
+
+```bash
+nohup bash "$launcher" reports >"$HOME/ocfleet-reports.log" 2>&1 </dev/null &
+reports_pid=$!
+# To stop it: kill "$reports_pid"
+```
+
+The process reports new finished, failed or interrupted turns and pending permission waits to the original session when it is using **Coordinator**.
+Coordinator can answer a thread's question. Permission decisions still require a person, and reports leave assignments open.
+The first run skips old replies and baselines existing permission waits. Restarting resumes from the saved cursors.
+
+## Launcher commands
 
 ```bash
 worker=$(bash "$launcher" spawn --project Demo --title 'Installation guide' -- 'Summarise README.md.' | jq -er .worker)

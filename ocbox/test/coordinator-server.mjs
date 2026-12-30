@@ -1,9 +1,9 @@
 // A private OpenCode service exercises the installed tool policy against a loopback model.
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { once } from "node:events"
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -11,14 +11,22 @@ import { createInterface } from "node:readline"
 import { test } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import { reportBody } from "../background/reconcile.ts"
 
 async function provider(t) {
   const requests = []
   const calls = []
+  const replies = []
+  let callCount = 0
   function queueCall(name, input) {
-    const id = `call_${requests.length}`
+    const id = `call_${callCount++}`
     calls.push({ index: 0, id, type: "function", function: { name, arguments: JSON.stringify(input) } })
     return id
+  }
+  function hold() {
+    const gate = Promise.withResolvers()
+    replies.push({ gate: gate.promise })
+    return gate.resolve
   }
   const server = createServer(async (req, res) => {
     let text = ""
@@ -26,7 +34,14 @@ async function provider(t) {
     const body = JSON.parse(text)
     requests.push(body)
     const reply = { id: "test", created: 1, model: "local" }
-    const message = { role: "assistant", content: "Received" }
+    const next = body.stream ? replies.shift() : undefined
+    if (next?.gate) await next.gate
+    if (next?.fail) {
+      res.writeHead(400, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: { message: "Fixture failure" } }))
+      return
+    }
+    const message = { role: "assistant", content: next?.text ?? "Received" }
     if (!body.stream) {
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ ...reply, object: "chat.completion", choices: [{ index: 0, message, finish_reason: "stop" }] }))
@@ -44,38 +59,41 @@ async function provider(t) {
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
   t.after(() => server.close())
-  return { requests, queueCall, baseURL: `http://127.0.0.1:${server.address().port}/v1` }
+  return {
+    requests, queueCall, hold, reply: text => replies.push({ text }), fail: () => replies.push({ fail: true }),
+    baseURL: `http://127.0.0.1:${server.address().port}/v1`,
+  }
 }
 
-async function service(t, baseURL) {
+async function service(t, baseURL, { install = true, env = {} } = {}) {
   const home = await realpath(await mkdtemp(join(tmpdir(), "ocfleet-agent-")))
   let child
   t.after(async () => {
     if (child?.kill()) await once(child, "close")
     await rm(home, { recursive: true, force: true })
   })
-  await configure(home, baseURL)
+  await configure(home, baseURL, install)
   const password = randomBytes(24).toString("hex")
   child = spawn("opencode", ["serve", "--hostname", "127.0.0.1", "--port", "0"], {
-    cwd: home, env: { HOME: home, PATH: process.env.PATH, OPENCODE_PASSWORD: password },
+    cwd: home, env: { HOME: home, PATH: process.env.PATH, OPENCODE_PASSWORD: password, ...env },
     stdio: ["ignore", "pipe", "inherit"],
   })
   const output = createInterface({ input: child.stdout })
   const [line] = await once(output, "line", { signal: AbortSignal.timeout(15_000) })
   const url = line.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]
   assert.ok(url, "expected OpenCode to report a loopback URL")
-  async function api(path, body) {
+  async function api(path, body, method = body ? "POST" : "GET") {
     const response = await fetch(`${url}/api/${path}`, {
-      method: body ? "POST" : "GET",
+      method,
       headers: { "Content-Type": "application/json", Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}` },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(10_000),
     })
     if (response.status === 503 && path === "info") return
-    assert.ok(response.ok, `${path} returned ${response.status}`)
+    if (!response.ok) assert.fail(`${path} returned ${response.status}: ${await response.text()}`)
     if (response.status !== 204) return response.json()
   }
-  return { api, home }
+  return { api, home, url, password }
 }
 
 async function eventually(label, read) {
@@ -88,12 +106,12 @@ async function eventually(label, read) {
   assert.fail(`Timed out waiting for ${label}`)
 }
 
-async function configure(home, baseURL) {
+async function configure(home, baseURL, install) {
   const folder = join(home, ".config", "opencode")
   await mkdir(folder, { recursive: true })
   const plugin = fileURLToPath(new URL("../", import.meta.url))
   const config = {
-    plugins: [plugin], model: "fixture/local",
+    plugins: install ? [plugin] : [], model: "fixture/local",
     providers: { fixture: {
       name: "Fixture", package: "@opencode/ai/providers/openai-compatible",
       settings: { baseURL, apiKey: "fixture" }, models: { local: { name: "Local" } },
@@ -169,9 +187,269 @@ test("a private session switches agents, restricts tools and protects automatic 
   await api(`${session}/permission/${pending.id}/reply`, { decision: "reject" })
   await eventually("the rejected launch to finish", async () => (await api(`${session}/message?order=desc&limit=1`)).data[0]?.type === "idle")
   await api(`${session}/agent`, { agent: "build" })
+  const beforeReport = requests.length
+  await api(`${session}/synthetic`, { text: "RACING_THREAD_REPORT", metadata: { source: "ocfleet.thread-report" } })
+  await eventually("the raced report to finish", async () => {
+    const { data } = await api(`${session}/message?order=desc&limit=2`)
+    return data[0]?.type === "idle" && data[1]?.text === "RACING_THREAD_REPORT"
+  })
+  assert.equal(requests.length, beforeReport, "a report must never invoke Build")
   assert.deepEqual(await turn("synthetic", "AUTOMATIC_UPDATE"), [])
   const build = await turn("prompt", "HUMAN_REQUEST")
   assert.ok(build.includes("shell") && !build.includes("coordinator_plan"))
+  assert.ok(!JSON.stringify(requests).includes("RACING_THREAD_REPORT"))
   await api(`${session}/agent`, { agent: "coordinator" })
   assert.match(await callTool("coordinator_plan", {}), /Verify the assignment/)
+})
+
+test("two owned threads report and get an answer with no TUI", { timeout: 120_000 }, async t => {
+  const folder = await mkdtemp(join(tmpdir(), "ocfleet-reports-"))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const state = join(folder, "ocbox")
+  const bin = join(folder, "bin")
+  await mkdir(state)
+  await mkdir(bin)
+  // Podman is the only worker operation replaced here. The launcher still sends the follow-up to OpenCode.
+  await writeFile(join(bin, "podman"), `#!/bin/bash
+set -eu
+case "$1" in
+  port) cat "$XDG_STATE_HOME/$2.port" ;;
+  info) echo 'true false' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 })
+  // The worker image has BusyBox flock (no -w); the fixture has no contending launcher.
+  const flock = execFileSync("which", ["flock"], { encoding: "utf8" }).trim()
+  await writeFile(join(bin, "flock"), `#!/bin/bash
+if [[ $1 == -w ]]; then shift 2; set -- -n "$@"; fi
+exec "${flock}" "$@"
+`, { mode: 0o700 })
+  const cli = execFileSync("which", ["opencode"], { encoding: "utf8" }).trim()
+  await writeFile(join(bin, "opencode"), `#!/bin/bash
+if [[ $1 == api ]]; then set -- --server "$(<"$XDG_STATE_HOME/host-url")" "$@"; fi
+exec "${cli}" "$@"
+`, { mode: 0o700 })
+  const [hostModel, firstModel, secondModel] = await Promise.all([provider(t), provider(t), provider(t)])
+  const env = { XDG_STATE_HOME: folder, PATH: `${bin}:${process.env.PATH}` }
+  const [host, first, second] = await Promise.all([
+    service(t, hostModel.baseURL, { env }),
+    service(t, firstModel.baseURL, { install: false }),
+    service(t, secondModel.baseURL, { install: false }),
+  ])
+  await writeFile(join(folder, "host-url"), host.url)
+  const hostLocation = { directory: host.home }
+  const locationQuery = `location%5Bdirectory%5D=${encodeURIComponent(host.home)}`
+  await eventually("Coordinator plugin activation", async () => {
+    const { data } = await host.api(`agent?${locationQuery}`)
+    return data.some(agent => agent.id === "coordinator")
+  })
+  async function session(server, options) {
+    return (await server.api("session", { title: "Fixture assignment", ...options })).data.id
+  }
+  async function messages(server, id, type = "") {
+    return (await server.api(`session/${id}/message?order=desc&limit=64${type ? `&type=${type}` : ""}`)).data
+  }
+  async function idle(server, id, outcome = "succeeded") {
+    return eventually(`${id} to be ${outcome}`, async () => {
+      if ((await server.api(`session/${id}/inbox`)).data.length || (await server.api("session/active")).data[id]) return
+      const [last] = await messages(server, id)
+      return last?.type === "idle" && (outcome === null || last.outcome === outcome) && last
+    })
+  }
+  const owner = await session(host, { location: hostLocation, agent: "coordinator" })
+  const watcher = await session(host, { location: hostLocation, agent: "coordinator" })
+  await host.api(`session/${owner}/prompt`, { text: "Review only the threads I own." })
+  await idle(host, owner)
+  await host.api(`session/${watcher}/prompt`, { text: "Watch another assignment." })
+  await idle(host, watcher)
+
+  async function record(server, worker, permissions = []) {
+    const sessionID = await session(server, { location: { directory: "/workspace" }, permissions })
+    const container = worker === "ocbox-00000001" ? "a".repeat(64) : "b".repeat(64)
+    const path = join(state, worker)
+    const portFile = join(folder, `${container}.port`)
+    const connect = () => writeFile(portFile, new URL(server.url).host)
+    await mkdir(path)
+    await Promise.all([
+      connect(),
+      writeFile(join(path, "container"), container),
+      writeFile(join(path, "password"), server.password),
+      writeFile(join(path, "coordinator"), owner),
+      writeFile(join(path, "metadata.json"), JSON.stringify({ worker, session: sessionID, model: "fixture/local", resolvedAt: null })),
+    ])
+    return { worker, session: sessionID, owner, connect, portFile, path }
+  }
+  const a = await record(first, "ocbox-00000001")
+  const b = await record(second, "ocbox-00000002", [{ action: "read", resource: "*", effect: "ask" }])
+  async function sync({ worker, session, owner }, query = locationQuery) {
+    const result = await host.api(`rpc/ocfleet-reports/reconcile?${query}`, { input: { worker, session, owner } })
+    return result.output.status
+  }
+  async function startReport(thread) {
+    const status = await sync(thread)
+    assert.ok(["delivered", "deferred"].includes(status), `Expected report admission, got ${status}`)
+  }
+  async function confirmReport(thread) {
+    await eventually("the delivery cursor to catch up", async () => ["delivered", "current"].includes(await sync(thread)))
+  }
+  async function reportCount() {
+    return (await messages(host, owner, "synthetic")).filter(message => message.metadata?.source === "ocfleet.thread-report").length
+  }
+  async function report(thread, pattern) {
+    return eventually(String(pattern), async () => (await messages(host, owner, "synthetic")).find(message =>
+      message.metadata?.worker === thread.worker && message.metadata?.session === thread.session && pattern.test(message.text)))
+  }
+  firstModel.reply("Old result stays out of the Coordinator")
+  await first.api(`session/${a.session}/prompt`, { text: "Old task." })
+  await idle(first, a.session)
+  assert.equal(await sync(a), "disabled")
+  await writeFile(join(state, "reports-since"), String(Date.now()))
+  assert.equal(await sync(a), "current")
+  assert.equal(await sync(b), "current")
+  assert.equal(await reportCount(), 0)
+
+  // Idle delivery, routed to the original coordinator. Its genuine tool execution answers that thread.
+  firstModel.reply("QUESTION_MARKER: Should we keep the existing format?")
+  await first.api(`session/${a.session}/prompt`, { text: "Check the format." })
+  await idle(first, a.session)
+  assert.equal(await sync({ ...a, owner: watcher }), "stale")
+  assert.equal(await sync({ ...a, session: b.session }), "stale")
+  assert.equal((await messages(host, watcher, "synthetic")).length, 0)
+  assert.equal(await reportCount(), 0)
+  const hostStart = hostModel.requests.length
+  hostModel.queueCall("send_thread", { worker: a.worker, session: a.session, text: "ANSWER_MARKER: Keep the existing format." })
+  hostModel.queueCall("send_thread", { worker: a.worker, session: a.session, text: "ANSWER_MARKER: Repeated answer." })
+  firstModel.reply("Kept the existing format.")
+  await startReport(a)
+  const question = await report(a, /QUESTION_MARKER/)
+  assert.match(question.text, /ocbox-00000001.*ocfleet\/00000001/)
+  await idle(host, owner)
+  const tool = (await messages(host, owner, "assistant")).flatMap(message => message.content)
+    .find(part => part.type === "tool" && part.name === "send_thread")
+  assert.ok(tool, JSON.stringify(hostModel.requests.slice(hostStart).map(request => request.tools?.map(tool => tool.function.name))))
+  assert.equal(tool.state.status, "completed", JSON.stringify(tool.state))
+  await eventually("Coordinator answer reaches its thread", async () =>
+    (await messages(first, a.session, "user")).find(message => message.text.includes("ANSWER_MARKER")))
+  await idle(first, a.session)
+  const answers = (await messages(first, a.session, "user")).filter(message => message.text.includes("ANSWER_MARKER"))
+  assert.deepEqual(answers.map(message => message.text), ["ANSWER_MARKER: Keep the existing format."])
+  assert.deepEqual(hostModel.requests[hostStart].tools.map(tool => tool.function.name), ["send_thread"])
+  // First reconcile confirms the question; the next carries the worker's new answer.
+  await confirmReport(a)
+  await sync(a)
+  assert.equal((await report(a, /Kept the existing format/)).metadata.reply, false)
+  await idle(host, owner)
+  await confirmReport(a)
+  assert.equal(await sync(a), "current")
+
+  // Steer an in-flight turn, without queuing user input or starting a second model call while it is busy.
+  const busyStart = hostModel.requests.length
+  const release = hostModel.hold()
+  await host.api(`session/${owner}/prompt`, { text: "BUSY_MARKER: Review my plan." })
+  await eventually("Coordinator is in its model call", () => hostModel.requests.length > busyStart)
+  secondModel.reply("DONE_MARKER: Checks passed and the branch is ready.")
+  await second.api(`session/${b.session}/prompt`, { text: "Run the checks." })
+  await idle(second, b.session)
+  try {
+    assert.equal(await sync(b), "deferred")
+    const { data } = await host.api(`session/${owner}/inbox`)
+    assert.equal(data.length, 1)
+    assert.equal(data[0].type, "synthetic")
+    assert.equal(data[0].delivery, "steer")
+    assert.equal(hostModel.requests.length, busyStart + 1)
+  } finally {
+    release()
+  }
+  assert.match((await report(b, /DONE_MARKER/)).text, /ocfleet\/00000002/)
+  await idle(host, owner)
+  await confirmReport(b)
+
+  // Worker sidecars do not generate report turns.
+  await second.api(`session/${b.session}/prompt`, { text: "Refresh the checklist.", metadata: { source: "tasklist-sidecar" } })
+  await idle(second, b.session)
+  assert.equal(await sync(b), "current")
+
+  // Real worker permission wait, with no approval from the relay.
+  secondModel.queueCall("read", { path: "/workspace/CONTEXT.md" })
+  await second.api(`session/${b.session}/prompt`, { text: "Read the context." })
+  const waiting = await eventually("worker permission request", async () => (await second.api(`session/${b.session}/permission`)).data[0])
+  await startReport(b)
+  const permission = await report(b, /waiting for permission/)
+  assert.match(permission.text, new RegExp(waiting.id))
+  assert.doesNotMatch(permission.text, /CONTEXT.md/)
+  await confirmReport(b)
+  assert.equal(await sync(b), "current")
+  assert.equal((await second.api(`session/${b.session}/permission`)).data.length, 1)
+  await second.api(`session/${b.session}/permission/${waiting.id}/reply`, { decision: "reject" })
+  await idle(second, b.session, null)
+  await idle(host, owner)
+  await startReport(b)
+  await report(b, /(?:failed|interrupted) turn/)
+  await idle(host, owner)
+  await confirmReport(b)
+
+  // Defer while the selected agent is unrestricted, recover after an unavailable worker and a location eviction.
+  await host.api(`session/${owner}/agent`, { agent: "plan" })
+  firstModel.fail()
+  await first.api(`session/${a.session}/prompt`, { text: "Run the failing fixture." })
+  await idle(first, a.session, "failed")
+  const beforeFailure = await reportCount()
+  const beforeModel = hostModel.requests.length
+  assert.equal(await sync(a), "deferred")
+  assert.equal(await reportCount(), beforeFailure)
+  assert.equal(hostModel.requests.length, beforeModel)
+  const cursor = join(a.path, "reports.json")
+  const uncertain = await readFile(cursor)
+  await rm(a.portFile)
+  assert.equal(await sync(a), "unavailable")
+  await host.api(`session/${owner}/agent`, { agent: "coordinator" })
+  await host.api(`debug/location?${locationQuery}`, undefined, "DELETE")
+  await eventually("the evicted report plugin to reactivate", async () =>
+    (await host.api(`plugin?${locationQuery}`)).data.some(plugin => plugin.id === "ocbox" && plugin.state.status === "active"))
+  await a.connect()
+  // A private server can strand a previously admitted steer in the inbox across a restart.
+  const journal = JSON.parse(uncertain)
+  const parked = reportBody(journal.thread, journal.pending)
+  await host.api(`session/${owner}/synthetic`, { ...parked, resume: false })
+  assert.ok((await host.api(`session/${owner}/inbox`)).data.some(item => item.id === parked.id))
+  await startReport(a)
+  assert.equal((await report(a, /failed turn/)).metadata.reply, false)
+  await idle(host, owner)
+  await confirmReport(a)
+  const afterFailure = hostModel.requests.length
+  // An acknowledgement can be lost after native admission. The same event ID must survive replay.
+  await writeFile(cursor, uncertain)
+  assert.equal(await sync(a), "delivered")
+  assert.equal(await sync(a), "current")
+  assert.equal(await reportCount(), beforeFailure + 1)
+  assert.equal(hostModel.requests.length, afterFailure)
+
+  const releaseWorker = firstModel.hold()
+  const busyWorker = firstModel.requests.length
+  await first.api(`session/${a.session}/prompt`, { text: "Wait to be interrupted." })
+  try {
+    await eventually("worker started", () => firstModel.requests.length > busyWorker)
+    await first.api(`session/${a.session}/interrupt?resume=false`, undefined, "POST")
+  } finally {
+    releaseWorker()
+  }
+  await idle(first, a.session, "interrupted")
+  const launcher = fileURLToPath(new URL("../ocbox.sh", import.meta.url))
+  const runner = spawn("bash", [launcher, "reports"], {
+    env: { ...env, HOME: host.home, OPENCODE_PASSWORD: host.password },
+    stdio: ["ignore", "ignore", "inherit"],
+  })
+  const stopped = once(runner, "close")
+  t.after(async () => {
+    runner.kill()
+    await stopped
+  })
+  await report(a, /interrupted turn/)
+  await idle(host, owner)
+  runner.kill()
+  assert.deepEqual(await stopped, [0, null])
+  for (const thread of [a, b]) {
+    assert.equal(JSON.parse(await readFile(join(thread.path, "metadata.json"))).resolvedAt, null)
+  }
+  assert.equal((await messages(host, watcher, "synthetic")).length, 0)
 })

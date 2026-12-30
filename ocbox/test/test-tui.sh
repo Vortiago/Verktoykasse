@@ -34,7 +34,7 @@ expect_text() {
 }
 
 mkdir -p .config/opencode "$plugin"
-cp -r "$source_dir"/{package.json,index.ts,threads.ts,sidebar.ts,tui.tsx,skills,coordinator} "$plugin/"
+cp -r "$source_dir"/{package.json,index.ts,threads.ts,sidebar.ts,tui.tsx,skills,coordinator,background} "$plugin/"
 # The terminal runs in a private home with no Podman state. Only the launcher is a fixture.
 cat >"$plugin/ocbox.sh" <<'FIXTURE'
 set -eu

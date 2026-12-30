@@ -2,6 +2,7 @@
 import { readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import { Plugin, Skill } from "@opencode/plugin"
+import { registerDelivery } from "./background/delivery.ts"
 import { registerCoordinator } from "./coordinator/agent.ts"
 import { launcherPath, registerThreads } from "./threads.ts"
 
@@ -10,8 +11,9 @@ export default Plugin.define({
   async setup(ctx) {
     const path = fileURLToPath(new URL("./skills/ocfleet/SKILL.md", import.meta.url))
     const instructions = await readFile(path, "utf8")
-    await registerThreads(ctx)
-    await registerCoordinator(ctx)
+    const { isCoordinator, answerID } = await registerCoordinator(ctx)
+    await registerThreads(ctx, launcherPath, answerID)
+    await registerDelivery(ctx, isCoordinator)
     await ctx.skill.transform(editor => {
       if (editor.get("ocfleet")) return
       editor.add({

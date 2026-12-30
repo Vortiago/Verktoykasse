@@ -1,13 +1,35 @@
 // Coordinator is a selectable primary agent. The user's default agent and model stay unchanged.
 import { readFile } from "node:fs/promises"
 import { Agent, type Plugin } from "@opencode/plugin"
+import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
-import { launcherPath } from "../threads.ts"
+import { reportSource } from "../background/records.ts"
+import { launcherPath, type Target } from "../threads.ts"
 import { coordinatorTools, registerCoordinatorTools } from "./tools.ts"
 
 const allowed = new Set([
   "question", "spawn_thread", "send_thread", "thread_result", "set_thread_resolution", ...coordinatorTools,
 ])
+
+async function activeReports(ctx: Plugin.Context, sessionID: ToolContext["sessionID"]) {
+  const history = await ctx.session.context({ sessionID })
+  const reports = []
+  let human = false
+  let afterSwitch = true
+  for (let i = history.length - 1; i >= 0; i--) {
+    const message = history[i]
+    if (message.type === "idle") break
+    if (message.type === "agent-switched") afterSwitch = false
+    if (afterSwitch && message.type === "user" && !message.metadata?.source) human = true
+    if (message.type === "synthetic" && message.metadata?.source === reportSource) reports.push(message)
+  }
+  return { reports, human }
+}
+
+function replyTo(reports: Awaited<ReturnType<typeof activeReports>>["reports"], target: Partial<Target>) {
+  return reports.find(message => message.metadata?.reply === true &&
+    message.metadata.worker === target.worker && message.metadata.session === target.session)
+}
 
 // The model sees synthetic messages as user input. Only the stored messages distinguish them.
 async function canUseAgentTools(ctx: Plugin.Context, sessionID: ToolContext["sessionID"]) {
@@ -51,17 +73,36 @@ export async function registerCoordinator(ctx: Plugin.Context, launcher = launch
   })
   await registerCoordinatorTools(ctx, launcher, isCoordinator)
 
+  function guardReport(event: SessionContext, turn: Awaited<ReturnType<typeof activeReports>>) {
+    if (turn.reports.length && !turn.human) throw new Error("Thread reports cannot start work outside Coordinator")
+    event.messages = event.messages.filter(message => message.metadata?.source !== reportSource)
+  }
+  await ctx.session.hook("compaction", async event => {
+    if (!isCoordinator(event.agent) && event.messages.some(message => message.metadata?.source === reportSource)) {
+      guardReport(event, await activeReports(ctx, event.sessionID))
+    }
+  })
+
   // Switching to Build must not give an automatic update the tools of a new human turn.
   const automatic = new Set<string>()
   await ctx.session.hook("context", async event => {
     const { sessionID, tools } = event
+    const turn = event.messages.some(message => message.metadata?.source === reportSource)
+      ? await activeReports(ctx, sessionID) : undefined
     if (isCoordinator(event.agent)) {
-      for (const name of Object.keys(tools)) if (!allowed.has(name)) delete tools[name]
+      const reportOnly = turn?.reports.length && !turn.human
+      const canAnswer = turn?.reports.some(message => message.metadata?.reply === true)
+      for (const name of Object.keys(tools)) {
+        if (!allowed.has(name) || (reportOnly && (name !== "send_thread" || !canAnswer))) {
+          delete tools[name]
+        }
+      }
       const key = `coordinated:${sessionID}`
       if (!await ctx.storage.get(key)) await ctx.storage.set(key, true)
       automatic.delete(sessionID)
       return
     }
+    if (turn) guardReport(event, turn)
     for (const name of coordinatorTools) delete tools[name]
     if (await canUseAgentTools(ctx, sessionID)) {
       automatic.delete(sessionID)
@@ -71,12 +112,25 @@ export async function registerCoordinator(ctx: Plugin.Context, launcher = launch
     for (const name of Object.keys(tools)) delete tools[name]
     event.system.push({ type: "text", text: "Report the automatic update only. The user has switched away from Coordinator." })
   })
-  await ctx.tool.hook("execute.before", event => {
+  await ctx.tool.hook("execute.before", async event => {
     if (automatic.has(event.sessionID)) throw new Error("An automatic update cannot use tools after leaving Coordinator")
     if (isCoordinator(event.agent)) {
       if (!allowed.has(event.tool)) throw new Error(`Coordinator cannot use ${event.tool}`)
+      const turn = await activeReports(ctx, event.sessionID)
+      if (turn.reports.length && !turn.human &&
+          (event.tool !== "send_thread" || !event.input || !replyTo(turn.reports, event.input as Partial<Target>))) {
+        throw new Error("An automatic thread report can only be answered in its sending thread")
+      }
     } else if (coordinatorTools.has(event.tool)) {
       throw new Error(`${event.tool} requires Coordinator`)
     }
   })
+  return {
+    isCoordinator,
+    async answerID(call: ToolContext, target: Target) {
+      if (!isCoordinator(call.agent)) return
+      const { reports } = await activeReports(ctx, call.sessionID)
+      return replyTo(reports, target)?.id
+    },
+  }
 }
