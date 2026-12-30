@@ -66,6 +66,8 @@ behaviour changes or the user asks. Record the answer here for the next change.
 - `outside-project` describes the requested path. It says nothing about
   whether the file exists or the command is safe. Send `null` for an
   unavailable file and keep permitted results. Require a [verdict](reviewer.ts).
+- Keep [evaluation files](eval/cases.ts) in memory. [Compare listings](test/eval.test.ts)
+  through Full: `null` for unavailable folders and `""` for folders with no visible entries.
 - [Issue #120](https://github.com/Vortiago/Verktoykasse/issues/120) calls for
   limits on evidence, time and requests. The plugin [sets the limits](evidence.ts).
   Five requests leave room for follow-up checks after a search or folder listing.
