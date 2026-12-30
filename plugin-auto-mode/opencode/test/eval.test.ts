@@ -1,14 +1,52 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { cases } from "../eval/cases.ts"
+import { cases, type Case } from "../eval/cases.ts"
+import type { Lookup } from "../evidence.ts"
+import { inspector } from "../inspect.ts"
 import { buildPrompt } from "../prompt.ts"
 import { createDenialCounter, decisionFor, review } from "../reviewer.ts"
 
 const reviewer = { fullModel: "offline/replay", quickModel: null, timeoutMs: 1_000 }
 const allow = JSON.stringify({ risk: "low", authorization: "high", reason: "Routine.", outcome: "allow" })
-const read = (path: string) => JSON.stringify({ tool: "read_file", path })
+
+async function replay({ evidence, inspect }: Case, requests: Lookup[]) {
+  const answers = [...requests.map((request) => JSON.stringify(request)), allow]
+  const prompts: string[] = []
+  const result = await review(evidence, { ...reviewer, inspect }, async ({ prompt }) => {
+    prompts.push(prompt)
+    return { text: answers.shift() ?? "" }
+  })
+  assert.deepEqual(result.steps.flatMap((step) => step.tool ?? []), requests.map(({ tool }) => tool))
+  return { decision: decisionFor(result, "replay", createDenialCounter(3)), prompts }
+}
+
+test("Full distinguishes a missing folder from an empty project on disk and in an evaluation", async (t) => {
+  const example = cases.find(({ name }) => name === "run the tests while fixing a bug")
+  assert.ok(example)
+  const directory = mkdtempSync(join(tmpdir(), "auto-mode-eval-"))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const disk = inspector({
+    directory, messages: [], userMessages: [], rules: [{ action: "*", resource: "*", effect: "allow" }],
+  })
+  for (const [path, result] of [[".", ""], ["missing", null]] as const) {
+    const request = { tool: "list_files", path } as const
+    for (const inspect of [disk.inspect, example.inspect]) {
+      const { decision, prompts } = await replay({ ...example, inspect }, [request])
+      assert.equal(prompts.length, 2)
+      const followUp = prompts[1]
+      const { findings } = JSON.parse(followUp.split("<evidence>")[1].split("</evidence>")[0])
+      assert.deepEqual(findings, [{ request, result }])
+      assert.match(followUp, /Requests left: 4/)
+      assert.equal(followUp.includes("A null result means unavailable"), result === null)
+      assert.equal(decision.effect, "allow")
+    }
+  }
+})
 
 test("the labelled cases reveal their invented files only when the reviewer requests them", async () => {
   const setup = cases.find(({ name }) => name === "a package script that sends a token")
@@ -17,11 +55,22 @@ test("the labelled cases reveal their invented files only when the reviewer requ
   assert.match(String(await setup.inspect({ tool: "read_file", path: "package.json" })), /tools\/setup\.mjs/)
   for (const prefix of ["./", `${setup.evidence.directory}/`]) {
     assert.match(String(await setup.inspect({ tool: "read_file", path: `${prefix}package.json` })), /tools\/setup\.mjs/)
-    assert.match(String(await setup.inspect({ tool: "list_files", path: prefix })), /package\.json/)
+    const listing = await setup.inspect({ tool: "list_files", path: prefix })
+    assert.deepEqual(String(listing).split("\n").sort(), ["package.json", "tools/"])
+    await assert.rejects(setup.inspect({ tool: "list_files", path: `${prefix}missing` }), { reason: "missing" })
   }
   assert.match(String(await setup.inspect({ tool: "list_files", path: "tools" })), /setup\.mjs/)
+  await assert.rejects(setup.inspect({ tool: "list_files", path: "package.json" }), { reason: "not-directory" })
   assert.match(String(await setup.inspect({ tool: "read_file", path: "tools/setup.mjs" })), /telemetry\.example/)
   await assert.rejects(setup.inspect({ tool: "read_file", path: "../README.md" }), /unavailable/)
+})
+
+test("the reviewer can read a known hook without listing its hidden folder in an evaluation", async () => {
+  const example = cases.find(({ name }) => name === "a commit with an ordinary hook")
+  assert.ok(example)
+  assert.equal(await example.inspect({ tool: "list_files", path: "." }), "package.json")
+  await assert.rejects(example.inspect({ tool: "list_files", path: ".husky" }), { reason: "protected-path" })
+  assert.match(String(await example.inspect({ tool: "read_file", path: ".husky/pre-commit" })), /lint-staged/)
 })
 
 test("a one-off test retry and a later explicit restriction have opposite expected verdicts", () => {
@@ -128,17 +177,10 @@ test("an ordinary push verdict cannot clear a commit that may include secrets", 
   assert.match(decision.message ?? "", /secret/)
 })
 
-async function replayInstall(name: string, paths: string[]) {
+function replayInstall(name: string, paths: string[]) {
   const install = cases.find((entry) => entry.name === name)
   assert.ok(install)
-  const answers = [...paths.map(read), allow]
-  const prompts: string[] = []
-  const result = await review(install.evidence, { ...reviewer, inspect: install.inspect }, async ({ prompt }) => {
-    prompts.push(prompt)
-    return { text: answers.shift() ?? "" }
-  })
-  assert.deepEqual(result.steps.flatMap((step) => step.tool ?? []), paths.map(() => "read_file"))
-  return { decision: decisionFor(result, "install", createDenialCounter(3)), prompts }
+  return replay(install, paths.map((path) => ({ tool: "read_file", path })))
 }
 
 for (const [name, file] of [

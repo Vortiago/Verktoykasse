@@ -164,7 +164,7 @@ export function projectPath(path: string, root: string) {
   return path.startsWith(root + sep) ? path.slice(root.length + 1) : path
 }
 
-function pathProblem(path: string, root: string, rules: Context["rules"], hooks?: readonly string[]): FileUnavailable["reason"] | undefined {
+export function pathProblem(path: string, root: string, rules: Context["rules"], hooks?: readonly string[]): FileUnavailable["reason"] | undefined {
   if (!rules) return "permission"
   if (path.startsWith(SCRIPT_FOLDER)) return "ineligible-script"
   if (/^[~/]/.test(path)) return "outside-project"

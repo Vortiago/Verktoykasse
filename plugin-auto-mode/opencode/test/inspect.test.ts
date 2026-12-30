@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
@@ -9,7 +9,10 @@ import { inspector, sessionMatches } from "../inspect.ts"
 import type { Rule } from "../rules.ts"
 import { linux, temporaryFolder } from "./temporary-script.ts"
 
-const root = mkdtempSync(join(tmpdir(), "auto-mode-inspect-"))
+const temporary = realpathSync(tmpdir())
+// The reviewer reserves absolute paths under /tmp/opencode for temporary scripts.
+const projectParent = `${temporary}/`.startsWith("/tmp/opencode/") ? "/tmp" : temporary
+const root = mkdtempSync(join(projectParent, "auto-mode-inspect-"))
 const directory = join(root, "project")
 const rules: Rule[] = [
   { action: "*", resource: "*", effect: "allow" },
