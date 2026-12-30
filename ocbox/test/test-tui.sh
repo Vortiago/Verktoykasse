@@ -116,7 +116,7 @@ echo 'ok: /workers still opens the panel to resolve and reopen a thread without 
 terminal send-keys -t ocbox Escape
 terminal resize-window -t ocbox -x 132 -y 40
 expect_text 'Threads · 1 +/threads'
-expect_text 'Check the'
+expect_text 'Check the installation guide'
 expect_text 'Idle'
 screen=$(terminal capture-pane -p -t ocbox)
 if grep -q '12345678' <<<"$screen"; then
@@ -139,22 +139,59 @@ expect_text 'Threads · 5 +/threads'
 expect_text 'Needs your answer'
 screen=$(terminal capture-pane -p -t ocbox)
 [[ $screen == *"Permission wait"*"Active thread"*"Unknown thread"*"Install guide"*"Idle neighbour"* ]]
-if grep -E 'Hidden thread|(Active thread|Permission wait|Unknown thread).*\[Resolve\]' <<<"$screen"; then exit 1; fi
-read -r x y < <(node -e '
-  const screen = process.argv[1].split("\n")
-  const row = screen.findIndex(line => line.includes("Install guide") && line.includes("[Resolve]"))
-  if (row < 0) process.exit(1)
-  console.log([...screen[row].split("[Resolve]")[0]].length + 2, row + 1)
-' "$screen")
-terminal send-keys -t ocbox -l "$(printf '\033[<0;%d;%dM' "$x" "$y")"
-terminal send-keys -t ocbox -l "$(printf '\033[<0;%d;%dm' "$x" "$y")"
-expect_text 'Resolve Install guide\?'
-echo failed >"$tmp/row-activity"
-for _ in {1..100}; do
-  if [[ $(<"$tmp/last-monitor-activity") == failed ]]; then break; fi
-  sleep 0.1
+if grep -q 'Hidden thread' <<<"$screen"; then exit 1; fi
+node -e '
+  const lines = process.argv[1].split("\n")
+  for (const title of ["Install guide", "Active thread", "Permission wait", "Unknown thread"]) {
+    const i = lines.findIndex(line => line.includes(title))
+    if (i < 0 || lines[i].includes("[Resolve]") || lines[i+1].includes("[Resolve]") !== (title === "Install guide")) process.exit(1)
+  }
+' "$screen"
+click_sidebar_resolve() {
+  local coords x y
+  for _ in {1..100}; do
+    if coords=$(node -e '
+      const lines = process.argv[1].split("\n")
+      const title = lines.findIndex(line => line.includes("Install guide"))
+      if (title < 0) process.exit(1)
+      const row = title + 1
+      const action = lines[row].indexOf("[Resolve]")
+      if (action < 0) process.exit(1)
+      console.log([...lines[row].slice(0, action)].length + 2, row + 1)
+    ' "$(terminal capture-pane -p -t ocbox)"); then
+      read -r x y <<<"$coords"
+      terminal send-keys -t ocbox -l "$(printf '\033[<0;%d;%dM' "$x" "$y")"
+      terminal send-keys -t ocbox -l "$(printf '\033[<0;%d;%dm' "$x" "$y")"
+      expect_text 'Resolve Install guide\?'
+      return
+    fi
+    sleep 0.1
+  done
+  echo 'did not find the Resolve action on the progress line' >&2
+  exit 1
+}
+wait_for_sidebar_activity() {
+  for _ in {1..100}; do
+    if [[ $(<"$tmp/last-monitor-activity") == "$1" ]]; then return; fi
+    sleep 0.1
+  done
+  echo "the monitor did not read $1" >&2
+  exit 1
+}
+for activity in busy queued; do
+  echo idle >"$tmp/row-activity"
+  rm -f "$tmp/last-action"
+  click_sidebar_resolve
+  echo "$activity" >"$tmp/row-activity"
+  terminal send-keys -t ocbox Enter
+  wait_for_sidebar_activity "$activity"
+  expect_text 'no longer ready to resolve'
+  [[ ! -e $tmp/last-action && ! -e $tmp/resolved ]]
 done
-[[ $(<"$tmp/last-monitor-activity") == failed ]]
+echo idle >"$tmp/row-activity"
+click_sidebar_resolve
+echo failed >"$tmp/row-activity"
+wait_for_sidebar_activity failed
 terminal send-keys -t ocbox Enter
 expect_text 'Threads · 4 +/threads'
 [[ $(<"$tmp/last-action") == 'resolve ocbox-12345678 ses_test' ]]

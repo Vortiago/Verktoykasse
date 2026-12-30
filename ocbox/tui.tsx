@@ -2,8 +2,8 @@
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import type { PanelInput } from "@opencode/plugin/tui/context"
 import type { MouseEvent, TextareaRenderable } from "@opentui/core"
-import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js"
-import { isResolved, progress, resolutionAction, sidebarWorkers, taskLabels, threadTitle, watchWorkers, workerKey, type Worker } from "./sidebar.ts"
+import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup, type Accessor, type JSX } from "solid-js"
+import { isResolved, progress, readWorkers, resolutionAction, sidebarWorkers, taskLabels, threadTitle, watchWorkers, workerKey, type Worker } from "./sidebar.ts"
 import { setResolution, type Target } from "./threads.ts"
 import { coordinatorCards, draftID, refreshCoordinatorCards, threadChat, threadView, trackThreadView, userChoice } from "./questions/host.ts"
 import { questionAttention, questionCode, visibleQuestionLimit, type CardView } from "./questions/state.ts"
@@ -32,7 +32,7 @@ function useWorkers(sessionID: () => string) {
   return { workers, refresh: () => setRevision(value => value + 1) }
 }
 
-function Status(props: { worker: Worker }) {
+function Status(props: { worker: Worker, action?: JSX.Element }) {
   const context = usePlugin()
   function colour() {
     const { text } = context.theme
@@ -44,7 +44,10 @@ function Status(props: { worker: Worker }) {
   }
   return (
     <>
-      <text selectable={false} fg={colour()} wrapMode="none" truncate>{progress(props.worker)}</text>
+      <box flexDirection="row" height={1} gap={1}>
+        <text flexGrow={1} flexShrink={1} minWidth={0} selectable={false} fg={colour()} wrapMode="none" truncate>{progress(props.worker)}</text>
+        {props.action}
+      </box>
       <Show when={props.worker.needsAnswer}>
         <text fg={context.theme.text.feedback.warning.base} wrapMode="none">Needs your answer</text>
       </Show>
@@ -270,10 +273,8 @@ function Row(props: { worker: Worker, open: (worker: string) => void, resolve: (
       onMouseOut={() => { pressed = undefined; setHovered(false) }}
       backgroundColor={hovered() ? context.theme.background.raised.high : undefined}
     >
-      <box flexDirection="row" height={1} gap={1}>
-        <text flexGrow={1} flexShrink={1} minWidth={0} selectable={false} fg={context.theme.text.base} wrapMode="none" truncate>
-          {threadTitle(props.worker)}
-        </text>
+      <text selectable={false} fg={context.theme.text.base} wrapMode="none" truncate>{threadTitle(props.worker)}</text>
+      <Status worker={props.worker} action={
         <Show when={resolutionAction(props.worker) === "resolve"}>
           <text width={9} flexShrink={0} wrapMode="none" selectable={false} fg={context.theme.text.muted}
             onMouseDown={click(() => { pressed = "resolve" })}
@@ -282,8 +283,7 @@ function Row(props: { worker: Worker, open: (worker: string) => void, resolve: (
               props.resolve({ worker, session })
             }))}>[Resolve]</text>
         </Show>
-      </box>
-      <Status worker={props.worker} />
+      } />
     </box>
   )
 }
@@ -300,12 +300,16 @@ function Sidebar(props: { sessionID: string, open: (worker?: string) => void }) 
     const worker = byKey().get(key)
     if (confirming || !worker || resolutionAction(worker) !== "resolve") return
     confirming = true
+    function stillHere() {
+      const route = context.ui.router.current()
+      return route.type === "session" && route.sessionID === owner && props.sessionID === owner
+    }
     try {
       const choice = await context.ui.dialog.select({ title: `Resolve ${threadTitle(worker)}?`,
         options: [{ title: "Resolve assignment", value: "resolve" }] })
-      const route = context.ui.router.current()
-      if (!choice || route.type !== "session" || route.sessionID !== owner || props.sessionID !== owner) return
-      const latest = byKey().get(key)
+      if (!choice || !stillHere()) return
+      const latest = (await readWorkers(owner, AbortSignal.timeout(10_000))).find(item => workerKey(item) === key)
+      if (!stillHere()) return
       if (!latest || resolutionAction(latest) !== "resolve") throw new Error("This thread is no longer ready to resolve")
       // The launcher rechecks current activity under the thread lock.
       await setResolution({ sessionID: owner }, target, "resolve")
