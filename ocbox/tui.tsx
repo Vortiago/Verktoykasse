@@ -305,9 +305,12 @@ function Sidebar(props: { sessionID: string, open: (worker?: string) => void }) 
       return route.type === "session" && route.sessionID === owner && props.sessionID === owner
     }
     try {
-      const choice = await context.ui.dialog.select({ title: `Resolve ${threadTitle(worker)}?`,
-        options: [{ title: "Resolve assignment", value: "resolve" }] })
-      if (!choice || !stillHere()) return
+      const confirmed = await context.ui.dialog.confirm({
+        title: `Resolve ${threadTitle(worker)}?`,
+        message: "This hides the assignment from the sidebar. You can reopen it in /threads.",
+        label: { confirm: "Resolve", cancel: "Cancel" },
+      })
+      if (confirmed !== true || !stillHere()) return
       const latest = (await readWorkers(owner, AbortSignal.timeout(10_000))).find(item => workerKey(item) === key)
       if (!stillHere()) return
       if (!latest || resolutionAction(latest) !== "resolve") throw new Error("This thread is no longer ready to resolve")

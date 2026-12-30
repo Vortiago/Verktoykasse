@@ -147,6 +147,10 @@ node -e '
     if (i < 0 || lines[i].includes("[Resolve]") || lines[i+1].includes("[Resolve]") !== (title === "Install guide")) process.exit(1)
   }
 ' "$screen"
+click_pane() {
+  terminal send-keys -t ocbox -l "$(printf '\033[<0;%d;%dM' "$1" "$2")"
+  terminal send-keys -t ocbox -l "$(printf '\033[<0;%d;%dm' "$1" "$2")"
+}
 click_sidebar_resolve() {
   local coords x y
   for _ in {1..100}; do
@@ -160,8 +164,7 @@ click_sidebar_resolve() {
       console.log([...lines[row].slice(0, action)].length + 2, row + 1)
     ' "$(terminal capture-pane -p -t ocbox)"); then
       read -r x y <<<"$coords"
-      terminal send-keys -t ocbox -l "$(printf '\033[<0;%d;%dM' "$x" "$y")"
-      terminal send-keys -t ocbox -l "$(printf '\033[<0;%d;%dm' "$x" "$y")"
+      click_pane "$x" "$y"
       expect_text 'Resolve Install guide\?'
       return
     fi
@@ -170,6 +173,47 @@ click_sidebar_resolve() {
   echo 'did not find the Resolve action on the progress line' >&2
   exit 1
 }
+sidebar_cancel_coordinates() {
+  expect_text 'Cancel +Resolve'
+  node -e '
+    const assert = require("node:assert/strict")
+    const lines = process.argv[1].split("\n")
+    const title = lines.findIndex(line => line.includes("Resolve Install guide?"))
+    assert.ok(title >= 0)
+    const left = lines[title].indexOf("Resolve Install guide?")
+    const footer = lines.findIndex((line, i) => i > title && /Cancel +Resolve\b/.test(line.slice(left)))
+    assert.ok(footer > title)
+    const buttons = /Cancel +Resolve\b/.exec(lines[footer].slice(left))
+    const cancel = left + buttons.index
+    const right = cancel + buttons[0].length
+    const dialogBody = lines.slice(title + 1, footer).map(line => line.slice(left, right)).join("\n")
+    assert.match(dialogBody, /This hides the assignment/)
+    assert.doesNotMatch(dialogBody, /\bSearch\b/)
+    console.log([...lines[footer].slice(0, cancel)].length + 2, footer + 1)
+  ' "$(terminal capture-pane -p -t ocbox)"
+}
+wait_for_confirmation_close() {
+  for _ in {1..100}; do
+    if ! grep -Fq 'Resolve Install guide?' <<<"$(terminal capture-pane -p -t ocbox)"; then return; fi
+    sleep 0.1
+  done
+  echo 'the sidebar confirmation did not close' >&2
+  exit 1
+}
+rm -f "$tmp/last-action"
+for dismissal in escape cancel outside; do
+  click_sidebar_resolve
+  read -r cancel_x cancel_y < <(sidebar_cancel_coordinates)
+  [[ ! -e $tmp/last-action && ! -e $tmp/resolved ]]
+  case $dismissal in
+    escape) terminal send-keys -t ocbox Escape ;;
+    cancel) click_pane "$cancel_x" "$cancel_y" ;;
+    outside) click_pane 5 5 ;;
+  esac
+  wait_for_confirmation_close
+  [[ ! -e $tmp/last-action && ! -e $tmp/resolved ]]
+done
+echo 'ok: the selected assignment has a non-searchable confirmation; opening or dismissing it never resolves it'
 wait_for_sidebar_activity() {
   for _ in {1..100}; do
     if [[ $(<"$tmp/last-monitor-activity") == "$1" ]]; then return; fi
@@ -199,6 +243,7 @@ if grep -q 'Install guide' <<<"$(terminal capture-pane -p -t ocbox)"; then exit 
 open_panel /threads
 terminal send-keys -t ocbox r
 expect_text 'Reopen · 12345678 · Install guide'
+expect_text 'Search'
 terminal send-keys -t ocbox -l 'Install guide'
 terminal send-keys -t ocbox Enter
 terminal send-keys -t ocbox Escape
