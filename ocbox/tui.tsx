@@ -42,9 +42,14 @@ function Status(props: { worker: Worker }) {
     if (props.worker.tasks.some(task => task.status === "blocked")) return text.feedback.warning.base
     return text.muted
   }
-  return <text selectable={false} fg={colour()} wrapMode="none" truncate>
-    {props.worker.needsAnswer ? `Needs answer · ${progress(props.worker)}` : progress(props.worker)}
-  </text>
+  return (
+    <>
+      <text selectable={false} fg={colour()} wrapMode="none" truncate>{progress(props.worker)}</text>
+      <Show when={props.worker.needsAnswer}>
+        <text fg={context.theme.text.feedback.warning.base} wrapMode="none">Needs your answer</text>
+      </Show>
+    </>
+  )
 }
 
 function QuestionCard(props: { card: CardView, choose: (option: string) => Promise<void> }) {
@@ -115,15 +120,15 @@ function CoordinatorCards(props: { owner: string }) {
   const visible = () => pending().length ? pending().slice(0, visibleQuestionLimit) : cards().filter(item => item.card.state !== "open").slice(-1)
   return (
     <Show when={visible().length}>
-    <box height={visible().length} flexShrink={0} overflow="hidden">
+    <box height={visible().length + Number(pending().length > visibleQuestionLimit)} flexShrink={0} overflow="hidden">
       <For each={visible()}>{item => (
-        <box height={1} flexShrink={0} flexDirection="row" overflow="hidden">
+        <box height={1} flexShrink={0} flexDirection="row" gap={1} overflow="hidden">
           <text flexGrow={1} flexShrink={1} minWidth={0} wrapMode="none" truncate
             fg={context.theme.text.muted}>{questionCode(item.card)} {item.title} · {item.card.text}</text>
           <Show when={item.card.state === "open"} fallback={<text wrapMode="none" truncate>
             {item.card.answer ? `${item.card.answer.option} · ${item.card.answer.author === "coordinator" ? "Coordinator" : "User"}` : "Retired"}
           </text>}>
-            <text selectable={false} onMouseUp={click(() => void (async () => {
+            <text width={9} flexShrink={0} wrapMode="none" selectable={false} onMouseUp={click(() => void (async () => {
               const route = context.ui.router.current()
               if (route.type !== "session" || route.sessionID !== props.owner) return
               const option = await context.ui.dialog.select({ title: item.card.text,
@@ -134,9 +139,14 @@ function CoordinatorCards(props: { owner: string }) {
               }
             })())}>[Options]</text>
           </Show>
-          <text fg={context.theme.text.muted} wrapMode="none"> · /threads</text>
+          <text width={10} flexShrink={0} fg={context.theme.text.muted} wrapMode="none">· /threads</text>
         </box>
       )}</For>
+      <Show when={pending().length > visibleQuestionLimit}>
+        <text height={1} fg={context.theme.text.muted} wrapMode="none" truncate>
+          {pending().length - visibleQuestionLimit} more open in /threads
+        </text>
+      </Show>
     </box>
     </Show>
   )
@@ -283,7 +293,6 @@ function Details(props: { worker: Worker }) {
       <box>
         <text fg={text().base}><strong>{threadTitle(props.worker)}</strong></text>
         <Status worker={props.worker} />
-        <Show when={props.worker.needsAnswer}><text fg={context.theme.text.feedback.warning.base}>Needs your answer</text></Show>
         <text fg={text().muted}>{props.worker.worker} · {props.worker.status}</text>
         <text fg={text().muted}>{props.worker.session}</text>
         <text fg={text().muted}>{context.ui.format.path(props.worker.project)} · {props.worker.model || "No model"}</text>
