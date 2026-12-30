@@ -56,6 +56,7 @@ The monitor checks tracked PRs about once a minute. It sends review activity
 and the names of failing checks to the next model step, or resumes the main
 session if it is idle. Every submitted review counts, also an approval, and so
 does a comment that the session itself posts.
+It also tells the session when someone merges or closes a PR.
 A merged PR is final, so the monitor stops checking it.
 
 For a failed GitHub Actions job, the notice also gives the path of a file with the

@@ -1,6 +1,6 @@
 {
   "name": "pullrequests-sidecar",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Follow the GitHub pull requests created by an OpenCode or Claude Code session.",
   "type": "module",
   "exports": {
