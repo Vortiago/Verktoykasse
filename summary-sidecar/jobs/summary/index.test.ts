@@ -69,7 +69,7 @@ test("the prompt asks for a fuller pitch without padding a short request", () =>
 
 test("an investigation describes the symptom and what is still unknown", () => {
   const prompt = summaryJob.buildPrompt(null, look)
-  assert.match(prompt, /headline.*feature, problem or outcome/i)
+  assert.match(prompt, /headline is the title of the session.*specific subject/i)
   assert.match(prompt, /symptom.*unknown/i)
 })
 
@@ -298,5 +298,12 @@ test("a new request revises the summary of the whole session instead of replacin
   assert.match(prompt, /whole work session/i)
   assert.match(prompt, /keep a bullet for every main piece of work/i)
   assert.match(prompt, /new request adds to the session.*never replaces/i)
-  assert.match(prompt, /headline and the bold sentence.*never only the newest/i)
+  assert.match(prompt, /bold sentence describes all the bullets.*never only the newest/i)
+})
+
+test("the headline stays unless the user moves the session to another subject", () => {
+  const prompt = summaryJob.buildPrompt(summary, look)
+  assert.match(prompt, /copy the current headline word for word/i)
+  assert.match(prompt, /new one only when the user has moved the session to another subject/i)
+  assert.doesNotMatch(summaryJob.buildPrompt(null, look), /current headline/i)
 })

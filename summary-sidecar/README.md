@@ -10,6 +10,9 @@ The pitch leads with the main finding, decision or goal of the session in
 A last line that starts with "Now:" names the work that is still open.
 Confirmed outcomes replace earlier plans.
 
+The headline is the title of the session. It stays the same until you move the
+session to another subject.
+
 The headline and pitch describe the work in a neutral voice. An investigation
 describes the symptom and what remains unknown. A proposal explains what
 would change. A request for status keeps the focus on the underlying work.
@@ -136,8 +139,9 @@ clears the warning.
 
 Each check sends the saved summary, your last request and a bounded excerpt
 of the new conversation to the configured model. The excerpt can include a
-compaction summary and output from successful shell commands. It excludes reasoning, system messages
-and tool inputs. The sidecar writes nothing to the conversation.
+compaction summary and output from successful shell commands. It excludes
+reasoning, system messages and tool inputs. The sidecar writes nothing to the
+conversation.
 
 One reply updates the headline, pitch and results together. The model can
 keep an accurate pitch that follows the format and voice. Each check asks

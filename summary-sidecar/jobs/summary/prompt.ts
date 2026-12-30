@@ -20,7 +20,7 @@ const INSTRUCTIONS = `Write a standalone elevator pitch of a whole work session 
 Return one JSON object. This example shows the format only. Never use its facts as evidence:
 ${JSON.stringify(EXAMPLE)}
 
-Use the user's language. Keep the headline and every results field in plain text. Name the specific feature, problem or outcome that ties the session together in 3 to 5 words on one sidebar line, ideally under 35 characters. Avoid commands and generic status labels.
+Use the user's language. Keep the headline and every results field in plain text. The headline is the title of the session. Name the specific subject that the work is about, so that it stays true as the work moves on, in 3 to 5 words on one sidebar line, ideally under 35 characters. Avoid commands, progress and generic status labels.
 
 Give the pitch three parts, with a blank line between them:
 1. Lead with a **bold** sentence stating the main finding or decision of the session as a whole. Add a sentence on why it matters if needed.
@@ -43,7 +43,8 @@ const REVISE = `Revise the current summary. It covers the session up to the new 
 - Keep a bullet for every main piece of work in it. Update the bullet that the new conversation continues, and add a bullet only for a new piece of work.
 - A new request adds to the session. It never replaces the earlier work, and a small follow-up changes one bullet or nothing.
 - When there are more than five bullets or 120 words, merge related ones. The work that started the session keeps its place. Drop work only if the user abandoned it.
-- The headline and the bold sentence describe all the bullets together, never only the newest one. Keep the current headline unless it no longer fits the session as a whole.
+- Copy the current headline word for word. A next step, a result or a side task does not change it. Write a new one only when the user has moved the session to another subject that is now the main work, or when the headline is wrong.
+- The bold sentence describes all the bullets together, never only the newest one.
 - Use the latest user request to update the goal and approach. A request for status or to continue keeps the underlying goal and confirmed findings.
 - Replace plans with confirmed outcomes.
 
