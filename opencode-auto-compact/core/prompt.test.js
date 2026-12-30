@@ -5,6 +5,7 @@ import { replacePrompt } from "./prompt.js";
 
 const FIRST = "You MUST summarize the conversation above into a structured summary that will be given to another agent";
 const UPDATE = "Update the existing checkpoint in the conversation above into one consolidated summary.";
+const handoff = readFileSync(new URL("../prompt.md", import.meta.url), "utf8").trim().replaceAll("\r\n", "\n");
 /** @param {object} body */
 const replaced = (body) => JSON.parse(replacePrompt(JSON.stringify(body), "NEW") ?? "null");
 
@@ -60,13 +61,40 @@ test("a request without the known prompt gives nothing, so OpenCode's own prompt
 });
 
 test("the prompt keeps a heading OpenCode checks for, or it rejects every reply", () => {
-  const prompt = readFileSync(new URL("../prompt.md", import.meta.url), "utf8");
-  assert.ok(prompt.split("\n").includes("## Objective"));
+  assert.ok(handoff.split("\n").includes("## Objective"));
 });
 
 test("successive handoffs retire old history and defer to messages after the checkpoint", () => {
-  const prompt = readFileSync(new URL("../prompt.md", import.meta.url), "utf8");
-  assert.match(prompt, /Drop superseded decisions/);
-  assert.match(prompt, /Before acting, read the messages after this checkpoint/);
-  assert.match(prompt, /Do not repeat completed actions/);
+  assert.match(handoff, /Drop superseded decisions/);
+  assert.match(handoff, /Before acting, read the messages after this checkpoint/);
+  assert.match(handoff, /Do not repeat completed actions/);
+});
+
+test("a checkpoint update keeps the original request and the user's correction before the handoff prompt", () => {
+  const history = [
+    { role: "user", content: "<conversation-checkpoint>Check both layouts.</conversation-checkpoint>" },
+    { role: "assistant", content: "I checked the wide layout." },
+    { role: "user", content: "Check the outer gap on narrow screens too." },
+  ];
+  const body = JSON.stringify({ messages: [...history, { role: "user", content: UPDATE }] });
+  const result = JSON.parse(replacePrompt(body, handoff) ?? "null");
+  assert.deepEqual(result.messages, [...history, { role: "user", content: handoff }]);
+});
+
+test("Next Move asks for a separate action and completion check for each unfinished request", () => {
+  const next = handoff.split("## Next Move\n")[1]?.split("\n## ")[0] ?? "";
+  assert.match(next, /each unfinished request its own bullet/i);
+  assert.match(next, /owner.*what would prove.*action or blocker/i);
+  assert.match(next, /apply each correction to the affected action/i);
+});
+
+test("completed work leaves Next Move and a pause survives compaction", () => {
+  assert.match(handoff, /remove completed items from Next Move/i);
+  assert.match(handoff, /paused/i);
+});
+
+test("a partial result cannot close a request or expand the user's approval", () => {
+  assert.match(handoff, /evidence.*requested outcome/i);
+  assert.match(handoff, /scope of each approval/i);
+  assert.match(handoff, /no extra permission/i);
 });
