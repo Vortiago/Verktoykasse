@@ -1,16 +1,32 @@
 // The sidebar lists the coordinator's threads. The panel shows their saved tasks and summaries.
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import type { PanelInput } from "@opencode/plugin/tui/context"
-import type { MouseEvent, TextareaRenderable } from "@opentui/core"
-import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup, type Accessor, type JSX } from "solid-js"
-import { isResolved, progress, readWorkers, resolutionAction, sidebarWorkers, taskLabels, threadTitle, watchWorkers, workerKey, type Worker } from "./sidebar.ts"
-import { setResolution, type Target } from "./threads.ts"
+import type { MouseEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, type Accessor, type JSX } from "solid-js"
+import { isResolved, matchingWorkers, orderedWorkers, progress, readWorkers, resolutionAction, sidebarWorkers, taskLabels, threadTitle, watchWorkers, workerKey, type Worker } from "./sidebar.ts"
+import { setResolution, type ResolutionAction, type Target } from "./threads.ts"
 import { coordinatorCards, draftID, refreshCoordinatorCards, threadChat, threadView, trackThreadView, userChoice } from "./questions/host.ts"
 import { questionAttention, questionCode, visibleQuestionLimit, type CardView } from "./questions/state.ts"
 
 const panelName = "ocbox.workers"
 type ThreadDraft = { text: string, cards: string[], id?: string }
 type Drafts = Map<string, ThreadDraft>
+
+function confirmResolve(context: ReturnType<typeof usePlugin>, worker: Worker) {
+  return context.ui.dialog.confirm({
+    title: `Resolve ${threadTitle(worker)}?`,
+    message: "This hides the assignment from the sidebar. You can reopen it in /threads.",
+    label: { confirm: "Resolve", cancel: "Cancel" },
+  })
+}
+
+async function updateAssignment(owner: string, target: Target, action: ResolutionAction, stillHere: () => boolean) {
+  const latest = (await readWorkers(owner, AbortSignal.timeout(10_000))).find(item => workerKey(item) === workerKey(target))
+  if (!stillHere()) return
+  if (!latest || resolutionAction(latest) !== action) throw new Error(`This thread is no longer ready to ${action}`)
+  // The launcher checks the binding and activity again while holding the thread lock.
+  await setResolution({ sessionID: owner }, target, action)
+}
 
 function click(action: () => void) {
   return (event: MouseEvent) => {
@@ -207,7 +223,9 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void, cl
     try {
       const view = await threadView(props.owner, props.thread, controller.signal)
       if (selected()) setContents(previous => ({ ...view, conversation: view.connected ? view.conversation : previous?.conversation ?? [] }))
-    } catch { /* Keep the last readable conversation during a reconnect. */ }
+    } catch {
+      if (selected()) setContents(undefined)
+    }
     finally { refreshing = false }
   }
   const timer = setInterval(() => void refresh(), 5_000)
@@ -274,7 +292,8 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void, cl
   )
 }
 
-function Row(props: { worker: Worker, open: (worker: string) => void, resolve: (target: Target) => void }) {
+function Row(props: { worker: Worker, open: (target: Target) => void, resolve?: (target: Target) => void,
+  id?: string, selected?: boolean }) {
   const context = usePlugin()
   const [hovered, setHovered] = createSignal(false)
   // Match the press and release on the same keyed row, even if a refresh moved it.
@@ -286,21 +305,27 @@ function Row(props: { worker: Worker, open: (worker: string) => void, resolve: (
   }
   return (
     <box
+      id={props.id}
       flexShrink={0}
       onMouseDown={click(() => { pressed = "open" })}
-      onMouseUp={click(() => release("open", () => props.open(props.worker.worker)))}
+      onMouseUp={click(() => release("open", () => {
+        const { worker, session } = props.worker
+        props.open({ worker, session })
+      }))}
       onMouseOver={() => setHovered(true)}
       onMouseOut={() => { pressed = undefined; setHovered(false) }}
-      backgroundColor={hovered() ? context.theme.background.raised.high : undefined}
+      backgroundColor={hovered() || props.selected ? context.theme.background.raised.high : undefined}
     >
-      <text selectable={false} fg={context.theme.text.base} wrapMode="none" truncate>{threadTitle(props.worker)}</text>
+      <text selectable={false} fg={context.theme.text.base} wrapMode="none" truncate>
+        {props.selected ? "› " : props.id ? "  " : ""}{threadTitle(props.worker)}
+      </text>
       <Status worker={props.worker} action={
-        <Show when={resolutionAction(props.worker) === "resolve"}>
+        <Show when={props.resolve && resolutionAction(props.worker) === "resolve"}>
           <text width={9} flexShrink={0} wrapMode="none" selectable={false} fg={context.theme.text.muted}
             onMouseDown={click(() => { pressed = "resolve" })}
             onMouseUp={click(() => release("resolve", () => {
               const { worker, session } = props.worker
-              props.resolve({ worker, session })
+              props.resolve?.({ worker, session })
             }))}>[Resolve]</text>
         </Show>
       } />
@@ -308,7 +333,7 @@ function Row(props: { worker: Worker, open: (worker: string) => void, resolve: (
   )
 }
 
-function Sidebar(props: { sessionID: string, open: (worker?: string) => void }) {
+function Sidebar(props: { sessionID: string, open: (target?: Target) => void }) {
   const context = usePlugin()
   const { workers, refresh } = useWorkers(() => props.sessionID)
   const visible = createMemo(() => sidebarWorkers(workers() ?? []))
@@ -325,17 +350,9 @@ function Sidebar(props: { sessionID: string, open: (worker?: string) => void }) 
       return route.type === "session" && route.sessionID === owner && props.sessionID === owner
     }
     try {
-      const confirmed = await context.ui.dialog.confirm({
-        title: `Resolve ${threadTitle(worker)}?`,
-        message: "This hides the assignment from the sidebar. You can reopen it in /threads.",
-        label: { confirm: "Resolve", cancel: "Cancel" },
-      })
+      const confirmed = await confirmResolve(context, worker)
       if (confirmed !== true || !stillHere()) return
-      const latest = (await readWorkers(owner, AbortSignal.timeout(10_000))).find(item => workerKey(item) === key)
-      if (!stillHere()) return
-      if (!latest || resolutionAction(latest) !== "resolve") throw new Error("This thread is no longer ready to resolve")
-      // The launcher rechecks current activity under the thread lock.
-      await setResolution({ sessionID: owner }, target, "resolve")
+      await updateAssignment(owner, target, "resolve", stillHere)
       refresh()
     } catch (error) {
       context.ui.toast.show({ variant: "error", message: error instanceof Error ? error.message : "Could not resolve assignment" })
@@ -373,6 +390,9 @@ function Details(props: { worker: Worker }) {
         <text fg={text().muted}>{props.worker.session}</text>
         <text fg={text().muted}>{context.ui.format.path(props.worker.project)} · {props.worker.model || "No model"}</text>
       </box>
+      <Show when={props.worker.headline && props.worker.headline !== threadTitle(props.worker)}>
+        <text fg={text().base}>{props.worker.headline}</text>
+      </Show>
       <Show when={props.worker.pitch}>
         <text fg={text().base}>{props.worker.pitch}</text>
       </Show>
@@ -397,12 +417,39 @@ function Details(props: { worker: Worker }) {
   )
 }
 
-function Panel(props: { panel: PanelInput, first?: string, drafts: Drafts }) {
+function Panel(props: { panel: PanelInput, first?: Target, drafts: Drafts }) {
   const context = usePlugin()
   const { workers, refresh } = useWorkers(() => props.panel.sessionID)
-  const [selected, setSelected] = createSignal<Worker>()
-  const ordered = createMemo(() => (workers() ?? []).toSorted((a, b) =>
-    Number(b.worker === props.first) - Number(a.worker === props.first)))
+  const [view, setView] = createSignal<"list" | "details" | "conversation">(props.first ? "details" : "list")
+  const [focusKey, setFocusKey] = createSignal(props.first && workerKey(props.first))
+  const [filter, setFilter] = createSignal("")
+  const ordered = createMemo(() => orderedWorkers(workers() ?? []))
+  const byKey = createMemo(() => new Map(ordered().map(worker => [workerKey(worker), worker])))
+  const visible = createMemo(() => matchingWorkers(ordered(), filter()))
+  const focusedIndex = createMemo(() => visible().findIndex(worker => workerKey(worker) === focusKey()))
+  const current = () => byKey().get(focusKey() ?? "")
+  const focused = () => visible()[focusedIndex()]
+  let scroll: ScrollBoxRenderable | undefined
+  createEffect(() => {
+    if (!focusKey() && visible().length) setFocusKey(workerKey(visible()[0]))
+  })
+  createEffect(() => {
+    if (view() === "list" && focusedIndex() >= 0) scroll?.scrollChildIntoView(`thread-${focusKey()}`)
+  })
+  function move(offset: 1 | -1) {
+    const index = focusedIndex()
+    const items = visible()
+    if (!items.length) return
+    const next = index < 0 ? (offset > 0 ? 0 : items.length - 1) : Math.max(0, Math.min(items.length - 1, index + offset))
+    setFocusKey(workerKey(items[next]))
+  }
+  function details(target: Target) {
+    setFocusKey(workerKey(target))
+    setView("details")
+  }
+  function back() {
+    setView(view() === "conversation" ? "details" : "list")
+  }
   const options = createMemo(() => ordered().flatMap(worker => {
     const action = resolutionAction(worker)
     if (!action) return []
@@ -411,75 +458,129 @@ function Panel(props: { panel: PanelInput, first?: string, drafts: Drafts }) {
   }))
   const [saving, setSaving] = createSignal(false)
   const [dialogOpen, setDialogOpen] = createSignal(false)
-  async function select<Value>(title: string, options: { title: string, value: Value }[]) {
+  let alive = true
+  onCleanup(() => { alive = false })
+  function stillHere(owner: string) {
+    const route = context.ui.router.current()
+    return alive && route.type === "session" && route.sessionID === owner && props.panel.sessionID === owner &&
+      context.ui.panel.current()?.name === panelName
+  }
+  async function dialog<Value>(open: () => Promise<Value>) {
     setDialogOpen(true)
-    try { return await context.ui.dialog.select({ title, options }) }
+    try { return await open() }
     finally { setDialogOpen(false) }
   }
-  async function chooseAssignment() {
-    if (saving() || !options().length) return
-    const sessionID = props.panel.sessionID
-    const choice = await select("Resolve or reopen an assignment", options())
-    if (!choice || sessionID !== props.panel.sessionID) return
+  async function changeAssignment(worker: Worker, action: ResolutionAction) {
+    if (saving()) return
+    const owner = props.panel.sessionID
     setSaving(true)
     try {
-      await setResolution({ sessionID }, choice.worker, choice.action)
+      if (action === "resolve" && await dialog(() => confirmResolve(context, worker)) !== true) return
+      if (stillHere(owner)) await updateAssignment(owner, worker, action, () => stillHere(owner))
     } catch (error) {
       context.ui.toast.show({ variant: "error", message: error instanceof Error ? error.message : "Could not update assignment" })
     } finally {
       setSaving(false)
-      refresh()
+      if (stillHere(owner)) refresh()
     }
   }
+  async function chooseAssignment() {
+    if (saving() || !options().length || dialogOpen()) return
+    const owner = props.panel.sessionID
+    const choice = await dialog(() => context.ui.dialog.select({ title: "Resolve or reopen an assignment", options: options() }))
+    if (choice && stillHere(owner)) await changeAssignment(choice.worker, choice.action)
+  }
+  async function find() {
+    const owner = props.panel.sessionID
+    const next = await dialog(() => context.ui.dialog.prompt({
+      title: "Find threads", description: "Match title, ID or state. Empty shows all assignments.", value: filter(),
+    }))
+    if (next !== undefined && stillHere(owner)) {
+      setFilter(next.trim())
+      if (!focused()) setFocusKey(visible()[0] && workerKey(visible()[0]))
+    }
+  }
+  const listKeys = () => view() === "list" && props.panel.focused
+  const detailKeys = () => view() === "details" && props.panel.focused
   context.keymap.layer(() => ({ enabled: () => !dialogOpen(), commands: [
     { bind: "escape", run: props.panel.close },
-    { bind: "r", enabled: () => !selected(), run: chooseAssignment },
-    { bind: "o", enabled: () => !selected(), run: async () => {
-      const owner = props.panel.sessionID
-      const worker = await select("Open a thread conversation",
-        ordered().map(item => ({ title: threadTitle(item), value: item })))
-      if (worker && owner === props.panel.sessionID) setSelected(worker)
-    } },
+    { bind: "alt+up", enabled: () => view() !== "list", run: back },
+    { bind: "up", enabled: listKeys, run: () => move(-1) },
+    { bind: "down", enabled: listKeys, run: () => move(1) },
+    { bind: "return", enabled: listKeys, run: () => { const worker = focused(); if (worker) details(worker) } },
+    { bind: "f", enabled: listKeys, run: find },
+    { bind: "r", enabled: () => listKeys() || detailKeys(), run: chooseAssignment },
+    { bind: "o", enabled: detailKeys, run: () => { if (current()) setView("conversation") } },
   ] }))
   return (
-    <Show when={selected()} keyed fallback={
-    <box flexGrow={1} paddingX={1} gap={1}>
-      <PanelHeader title="Threads" close={props.panel.close} />
-      <Show when={options().length}>
-        <text selectable={false} fg={context.theme.text.base} onMouseUp={click(chooseAssignment)}>
-          {saving() ? "Saving…" : "Resolve or reopen · r"}
-        </text>
-      </Show>
-      <Show when={!ordered().length}>
-        <text fg={context.theme.text.muted}>
-          {workers() === null ? "Reading threads…" : workers() ? "No threads for this session." : "Threads unavailable."}
-        </text>
-      </Show>
-      <scrollbox flexGrow={1} scrollX={false} focused={props.panel.focused}>
-        <box flexShrink={0} gap={1}>
-        <Index each={ordered()}>{worker => (
-          <box>
-            <Details worker={worker()} />
-            <text selectable={false} onMouseUp={click(() => setSelected(worker()))}>Open conversation · o</text>
+    <Switch>
+      <Match when={view() === "list"}>
+        <box flexGrow={1} minHeight={0} paddingX={1} gap={1}>
+          <PanelHeader title="Threads" close={props.panel.close} />
+          <box flexDirection="row" flexWrap="wrap" flexShrink={0} gap={1}>
+            <text fg={context.theme.text.muted}>↑↓ Select · Enter Details</text>
+            <text selectable={false} onMouseUp={click(find)}>Find · f</text>
+            <Show when={options().length}>
+              <text selectable={false} onMouseUp={click(chooseAssignment)}>{saving() ? "Saving…" : "Resolve or reopen · r"}</text>
+            </Show>
           </box>
-        )}</Index>
+          <Show when={filter()}>
+            <box flexDirection="row" flexShrink={0} gap={1}>
+              <text flexGrow={1} minWidth={0} truncate wrapMode="none">Filter: {filter()}</text>
+              <text flexShrink={0} selectable={false} onMouseUp={click(() => setFilter(""))}>[Clear]</text>
+            </box>
+          </Show>
+          <Show when={!visible().length}>
+            <text fg={context.theme.text.muted}>{workers() === null ? "Reading threads…" :
+              !workers() ? "Threads unavailable." : filter() ? "No matching threads." : "No threads for this session."}</text>
+          </Show>
+          <scrollbox ref={node => { scroll = node }} flexGrow={1} minHeight={0} scrollX={false} focused={props.panel.focused}>
+            <For each={visible().map(workerKey)}>{key => (
+              <Show when={byKey().get(key)}>
+                {(worker: Accessor<Worker>) => <Row id={`thread-${key}`} worker={worker()}
+                  selected={focusKey() === key} open={details} />}
+              </Show>
+            )}</For>
+          </scrollbox>
         </box>
-      </scrollbox>
-    </box>
-    }>
-      {(worker: Worker) => <ThreadView owner={props.panel.sessionID} thread={worker} drafts={props.drafts}
-        back={() => setSelected(undefined)} close={props.panel.close} />}
-    </Show>
+      </Match>
+      <Match when={current() && view() === "conversation"}>
+        <ThreadView owner={props.panel.sessionID} thread={current()!} drafts={props.drafts}
+          back={back} close={props.panel.close} />
+      </Match>
+      <Match when={view() !== "list"}>
+        <box flexGrow={1} minHeight={0} paddingX={1} gap={1}>
+          <PanelHeader title={current() ? `Details · ${threadTitle(current()!)}` : "Details"} back={back} close={props.panel.close} />
+          <Show when={current()} fallback={<text>{workers() === null ? "Reading thread…" : "Thread unavailable."}</text>}>
+            {(worker: Accessor<Worker>) => <>
+              <box flexDirection="row" flexWrap="wrap" flexShrink={0} gap={1}>
+                <text selectable={false} onMouseUp={click(() => setView("conversation"))}>Conversation · o</text>
+                <Show when={resolutionAction(worker())}>
+                  {(action: Accessor<ResolutionAction>) => <text selectable={false}
+                    onMouseUp={click(() => changeAssignment(worker(), action()))}>
+                    {saving() ? "Saving…" : action() === "resolve" ? "[Resolve]" : "[Reopen]"}
+                  </text>}
+                </Show>
+              </box>
+              <scrollbox flexGrow={1} minHeight={0} scrollX={false} focused={props.panel.focused}>
+                <Details worker={worker()} />
+              </scrollbox>
+            </>}
+          </Show>
+        </box>
+      </Match>
+    </Switch>
   )
 }
 
 export default Plugin.define({
   id: "ocbox.tui",
   setup(context) {
-    const [first, setFirst] = createSignal<string>()
+    const [first, setFirst] = createSignal<{ owner: string, target: Target }>()
     const drafts: Drafts = new Map()
-    function open(worker?: string) {
-      setFirst(worker)
+    function open(target?: Target) {
+      const route = context.ui.router.current()
+      setFirst(route.type === "session" && target ? { owner: route.sessionID, target } : undefined)
       context.ui.panel.open(panelName)
     }
     context.keymap.layer(() => ({
@@ -501,8 +602,8 @@ export default Plugin.define({
     const panel = context.ui.slot({
       append: "session.panel",
       render: input => (
-        <Show when={input.name === panelName}>
-          <Panel panel={input} first={first()} drafts={drafts} />
+        <Show when={input.name === panelName && input.sessionID} keyed>
+          {(owner: string) => <Panel panel={input} first={first()?.owner === owner ? first()?.target : undefined} drafts={drafts} />}
         </Show>
       ),
     })

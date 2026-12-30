@@ -50,7 +50,10 @@ Coordinator can ask questions, keep a plan for this session and review its threa
 With `repository` and a signed-in `gh` on the host, it can also read their pull requests, diffs, comments and CI results.
 It has no host shell, general file tools or subagents. In Build, use `@ocfleet` to delegate without switching agents.
 
-Open **Threads** or type `/threads` to see thread titles, progress and permission waits. `/workers` remains an alias.
+Open **Threads** or type `/threads` for the activity-sorted list, including resolved assignments. `/workers` is an alias.
+Click a row or use ↑/↓ and Enter for its details. The sidebar opens details directly and hides resolved assignments.
+Use `f` to find a thread by title, ID or state, and `o` from details for its conversation and question cards.
+Use **Back** (Alt+↑) to step up, or **Close · esc** to leave the panel. Unsent thread drafts survive navigation.
 Threads without an assigned title use the summary headline, current task or project name.
 **Queued** means OpenCode accepted a prompt that has yet to start. The queued count stays visible while working or waiting for permission.
 **Idle** means a turn ended. **Resolved** is an explicit assignment decision.

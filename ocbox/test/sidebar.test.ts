@@ -1,7 +1,7 @@
 // Exercise the visible rows and the lifetime of a sidebar without a terminal.
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { parseWorkers, progress, resolutionAction, sidebarWorkers, threadTitle, watchWorkers, workerKey, type Worker } from "../sidebar.ts"
+import { matchingWorkers, orderedWorkers, parseWorkers, progress, resolutionAction, sidebarWorkers, threadTitle, watchWorkers, workerKey, type Worker } from "../sidebar.ts"
 
 const worker = {
   worker: "ocbox-12345678", session: "ses_one", project: "/test/project", model: "fixture/echo",
@@ -82,6 +82,9 @@ test("sidebar sorts activity, keeps stable ties, and counts only visible assignm
   const ordered = ["7", "6", "5", "10", "2", "3", "4", "1", "8"]
   assert.deepEqual(sidebarWorkers(all).map(threadTitle), ordered)
   assert.deepEqual(sidebarWorkers([...all].reverse()).map(threadTitle), ordered)
+  assert.deepEqual(orderedWorkers(all).map(threadTitle), [...ordered, "9"])
+  assert.deepEqual(matchingWorkers(orderedWorkers(all), " resolved ").map(threadTitle), ["9"])
+  assert.deepEqual(matchingWorkers(orderedWorkers(all), "waiting for permission").map(threadTitle), ["7"])
   assert.equal(all.length, 10)
   assert.deepEqual(sidebarWorkers(all).map(resolutionAction),
     [undefined, undefined, undefined, undefined, undefined, "resolve", "resolve", "resolve", "resolve"])

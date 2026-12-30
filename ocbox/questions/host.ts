@@ -51,7 +51,6 @@ export async function threadView(owner: string, target: Target, signal: AbortSig
   const thread = await ownedThread(owner, target)
   const worker = await discoverForDisplay(thread, signal)
   if (!worker) return { cards: await cardsFor(thread), conversation: [], connected: false }
-  await retrySubmissions(thread, signal)
   const cards = await cardsFor(thread)
   const authors = new Map(cards.flatMap(card => card.answer ? [[card.answer.promptID, card.answer.author] as const] : []))
   return {

@@ -58,7 +58,8 @@ title="Check the installation guide"
 if [[ -e $HOME/row-title ]]; then title=$(<"$HOME/row-title"); fi
 jq -cn --argjson resolvedAt "$at" --arg title "$title" --arg activity "$activity" \
   '{worker:"ocbox-12345678",session:"ses_test",status:"running",project:"/repos/Example/main",
-  $title,headline:"Checking sources",$activity,$resolvedAt}'
+  $title,headline:"Checking sources",pitch:"Fixture summary",tasks:[{subject:"Check fixture metadata",status:"completed"}],
+  $activity,$resolvedAt}'
 if [[ $1 == monitor ]]; then
   if [[ -e $HOME/extra-rows ]]; then cat "$HOME/extra-rows"; fi
   echo "$activity" >"$HOME/last-monitor-activity"
@@ -105,6 +106,8 @@ expect_text 'Resolve or reopen · r'
 terminal send-keys -t ocbox r
 expect_text 'Resolve · 12345678 · Check the installation guide'
 terminal send-keys -t ocbox Enter
+expect_text 'Resolve Check the installation guide\?'
+terminal send-keys -t ocbox Enter
 expect_text 'Resolved'
 [[ -s $tmp/resolved ]]
 terminal send-keys -t ocbox r
@@ -112,7 +115,7 @@ expect_text 'Reopen · 12345678 · Check the installation guide'
 terminal send-keys -t ocbox Enter
 expect_text 'Idle'
 [[ ! -e $tmp/resolved ]]
-echo 'ok: /workers still opens the panel to resolve and reopen a thread without a checklist'
+echo 'ok: /workers still opens the panel to resolve and reopen a thread'
 terminal send-keys -t ocbox Escape
 terminal resize-window -t ocbox -x 132 -y 40
 expect_text 'Threads · 1 +/threads'
@@ -127,6 +130,8 @@ terminal send-keys -t ocbox BTab
 expect_text '(Build|Plan) ·'
 echo 'ok: Shift+Tab switches away from Coordinator in the same session'
 
+echo '1234567890123456789012345678901234567' >"$tmp/row-title"
+expect_text '1234567890123456789012345678901234567'
 echo 'Install guide' >"$tmp/row-title"
 cat >"$tmp/extra-rows" <<'ROWS'
 {"worker":"ocbox-12345679","session":"ses_idle","title":"Idle neighbour","status":"running","activity":"idle"}
@@ -274,11 +279,63 @@ expect_text 'Threads · 5 +/threads'
 [[ $(<"$tmp/last-action") == 'reopen ocbox-12345678 ses_test' ]]
 echo 'ok: sorted sidebar, direct resolve bound to the original row, and resolved assignments reopen from /threads'
 
-open_conversation() {
-  terminal send-keys -t ocbox o
-  expect_text 'Open a thread conversation'
-  terminal send-keys -t ocbox -l 'Install guide'
+click_text 'Install guide'
+expect_text 'Details · Install guide'
+expect_text 'Fixture summary'
+expect_text 'Done · Check fixture metadata'
+click_text '[Back]'
+expect_text 'Threads +Close · esc'
+expect_gone 'Check fixture metadata'
+click_text 'Idle neighbour'
+expect_text 'Details · Idle neighbour'
+sed 's/"ses_idle","title":"Idle neighbour","status":"running","activity":"idle"/"ses_idle","title":"Idle neighbour","status":"running","activity":"busy"/' \
+  "$tmp/extra-rows" >"$tmp/activity-rows"
+mv "$tmp/activity-rows" "$tmp/extra-rows"
+expect_text 'Working'
+expect_text 'Details · Idle neighbour'
+click_text '[Back]'
+expect_text '› Idle neighbour'
+sed 's/"ses_idle"/"ses_replaced"/' "$tmp/extra-rows" >"$tmp/activity-rows"
+mv "$tmp/activity-rows" "$tmp/extra-rows"
+expect_gone '› Idle neighbour'
+terminal send-keys -t ocbox Enter
+expect_text 'Threads +Close · esc'
+echo 'ok: sidebar and list open exact details; selection survives a reorder and does not follow a replacement session'
+
+filter_threads() {
+  terminal send-keys -t ocbox f
+  expect_text 'Find threads'
+  terminal send-keys -t ocbox -l "$1"
   terminal send-keys -t ocbox Enter
+  expect_text "Filter: $1"
+}
+filter_threads 'hidden thread'
+expect_text '› Hidden thread'
+expect_gone 'Idle neighbour'
+terminal send-keys -t ocbox Enter
+expect_text 'Details · Hidden thread'
+expect_text '\[Reopen\]'
+click_text '[Back]'
+click_text '[Clear]'
+for i in {00..27}; do
+  jq -cn --arg i "$i" '{worker:("ocbox-000000"+$i),session:("ses_scroll"+$i),title:("Scroll row "+$i),
+    status:"running",activity:"idle"}' >>"$tmp/extra-rows"
+done
+filter_threads 'scroll row'
+expect_text '› Scroll row 00'
+for _ in {1..22}; do terminal send-keys -t ocbox Down; done
+expect_text '› Scroll row 22'
+terminal send-keys -t ocbox Enter
+expect_text 'Details · Scroll row 22'
+terminal send-keys -t ocbox Escape
+expect_gone 'Close · esc'
+echo 'ok: the filtered full inventory includes resolved work; keyboard selection scrolls and opens the highlighted assignment'
+
+open_conversation() {
+  filter_threads 'Install guide'
+  terminal send-keys -t ocbox Enter
+  expect_text 'Details · Install guide'
+  terminal send-keys -t ocbox o
   expect_text '\[Back\] +Install guide +Close · esc'
 }
 for width in 132 72; do
@@ -300,8 +357,8 @@ for width in 132 72; do
   open_conversation
   expect_text 'Saved draft text'
   click_text '[Back]'
-  expect_text 'Threads +Close · esc'
-  open_conversation
+  expect_text 'Details · Install guide'
+  terminal send-keys -t ocbox o
   expect_text 'Saved draft text'
   click_text 'Close · esc'
   expect_gone 'Close · esc'

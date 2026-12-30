@@ -127,11 +127,21 @@ export function resolutionAction(worker: Worker): ResolutionAction | undefined {
 
 export function workerKey(target: Target) { return `${target.worker}/${target.session}` }
 
-export function sidebarWorkers(workers: readonly Worker[]) {
+export function orderedWorkers(workers: readonly Worker[]) {
   const priority = (worker: Worker) => (worker.queued ?? 0) > 0
     ? Math.min(activityPriority[worker.activity], activityPriority.queued) : activityPriority[worker.activity]
-  return workers.filter(worker => !isResolved(worker))
-    .sort((a, b) => priority(a) - priority(b) || workerKey(a).localeCompare(workerKey(b)))
+  return workers.toSorted((a, b) => Number(isResolved(a)) - Number(isResolved(b)) ||
+    priority(a) - priority(b) || workerKey(a).localeCompare(workerKey(b)))
+}
+
+export function sidebarWorkers(workers: readonly Worker[]) {
+  return orderedWorkers(workers.filter(worker => !isResolved(worker)))
+}
+
+export function matchingWorkers(workers: readonly Worker[], filter: string) {
+  const term = filter.trim().toLowerCase()
+  return workers.filter(worker => [threadTitle(worker), worker.worker, progress(worker),
+    worker.needsAnswer ? "Needs your answer" : ""].some(text => text.toLowerCase().includes(term)))
 }
 
 export function progress(worker: Worker) {
