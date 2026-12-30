@@ -1,9 +1,10 @@
 // Validate the words and figures the reader sees, including those inside nested emphasis.
 import { lexer, walkTokens } from "./vendor/marked.js"
 
-export const MAX_WORDS = 150
+// The prompt asks for fewer words. A pitch that is a little longer is better than none.
+const MAX_WORDS = 250
 // Leave room for technical terms and Markdown while bounding the input to the parser.
-const MAX_CHARS = 1_500
+const MAX_CHARS = 2_500
 
 export function visiblePitch(source: string) {
   let text = ""

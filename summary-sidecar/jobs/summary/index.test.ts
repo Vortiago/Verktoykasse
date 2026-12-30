@@ -54,15 +54,14 @@ function assertPitchAtLimit(pitch: string) {
   assert.throws(() => apply({ ...summary, pitch: `${pitch} extra` }), /long/)
 }
 
-test("a 150-word pitch preserves bold text and paragraph breaks", () => {
-  const paragraph = "evidence ".repeat(50).trim()
-  assertPitchAtLimit(`**${paragraph}**\n\n${paragraph}\n\n${paragraph}`)
+test("a 250-word pitch preserves bold text and paragraph breaks", () => {
+  const paragraph = "evidence ".repeat(83).trim()
+  assertPitchAtLimit(`**${paragraph} evidence**\n\n${paragraph}\n\n${paragraph}`)
 })
 
 test("the prompt asks for a fuller pitch without padding a short request", () => {
   const prompt = summaryJob.buildPrompt(null, { earlier: [], unread: look.earlier, hasTurnEnded: false })
   assert.match(prompt, /80 to 120 words/)
-  assert.match(prompt, /two or three short paragraphs/i)
   assert.match(prompt, /blank line/i)
   assert.match(prompt, /shorter.*evidence/i)
   assert.match(prompt, /goal.*without claiming/i)
@@ -113,12 +112,12 @@ test("the final instructions keep the assistant's voice out of the headline and 
   assert.match(instructions, /omit.*assistant.*promises.*next turn/i)
 })
 
-test("the prompt highlights the main point and uses lists beyond comparisons", () => {
+test("the prompt highlights the main point and lists each piece of work", () => {
   const prompt = summaryJob.buildPrompt(null, look)
   assert.match(prompt, /Markdown.*only.*pitch/i)
   assert.match(prompt, /headline.*results.*plain text/i)
   assert.match(prompt, /lead with.*\*\*bold\*\*.*finding or decision/i)
-  assert.match(prompt, /bullets.*findings, changes or comparisons/i)
+  assert.match(prompt, /bullet for each main piece of work, oldest first/i)
   for (const style of ["italics", "inline code"]) assert.ok(prompt.includes(style))
   assert.doesNotMatch(prompt, /write plain prose|sparingly/i)
 })
@@ -129,7 +128,7 @@ test("the example is a valid pitch with separate paragraphs and bullets in the t
   assert.ok(example)
   const pitch = apply(JSON.parse(example)).data?.pitch
   assert.ok(pitch)
-  assert.match(pitch, /^\*\*.+?\*\*.*\n\n.+\n\n- .+\n- /)
+  assert.match(pitch, /^\*\*.+?\*\*.*\n\n- .+\n- [^]*\n\nNow: /)
   assert.match(pitch, /(?<!\*)\*[^*\n]+\*(?!\*)/)
   const text = visiblePitch(pitch)
   assert.doesNotMatch(text, /\b(I|we|my|our)\b/i)
@@ -164,8 +163,8 @@ test("the pitch keeps separate bullets, emphasis and inline code alongside a pla
   })
 })
 
-test("bullet markers leave room for all 150 words without lifting the limit", () => {
-  const item = "word ".repeat(75).trim()
+test("bullet markers leave room for all 250 words without lifting the limit", () => {
+  const item = "word ".repeat(125).trim()
   assertPitchAtLimit(`- ${item}\n- ${item}`)
 })
 
@@ -190,7 +189,7 @@ test("literal underscores and spaces in commands keep their meaning", () => {
 })
 
 test("the word limit counts what is visible inside inline code", () => {
-  assertPitchAtLimit("word ".repeat(149) + "` foo `")
+  assertPitchAtLimit("word ".repeat(249) + "` foo `")
 })
 
 test("the pitch cannot add another results table, links or HTML to the dialog", () => {
@@ -207,8 +206,8 @@ test("existing plain text keeps its literal punctuation when the model keeps the
 
 test("empty, oversized and malformed replies cannot replace a good summary", () => {
   for (const invalid of [
-    { pitch: " " }, { pitch: "word ".repeat(151) }, { headline: 42 }, { headline: "" },
-    { pitch: "x".repeat(1501) },
+    { pitch: " " }, { pitch: "word ".repeat(251) }, { headline: 42 }, { headline: "" },
+    { pitch: "x".repeat(2501) },
   ]) assert.throws(() => apply({ ...summary, ...invalid }, summary))
 })
 
@@ -292,4 +291,12 @@ test("the model sees the previous summary, the user request and the latest resul
   assert.match(prompt, /unchanged/)
   assert.match(prompt, /150 words/)
   assert.match(prompt, /preliminary/i)
+})
+
+test("a new request revises the summary of the whole session instead of replacing it", () => {
+  const prompt = summaryJob.buildPrompt(summary, look)
+  assert.match(prompt, /whole work session/i)
+  assert.match(prompt, /keep a bullet for every main piece of work/i)
+  assert.match(prompt, /new request adds to the session.*never replaces/i)
+  assert.match(prompt, /headline and the bold sentence.*never only the newest/i)
 })
