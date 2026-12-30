@@ -22,6 +22,8 @@ opencode plugin add 'github:Vortiago/Verktoykasse#main::path:plugin-plan-accept'
    switches to the build agent and its model, and sends the plan to it.
 
 The command sends the plan with the prompt, so the plan survives the compact.
+If this session wrote no plan file, the build agent works from the conversation.
+The command never uses the plan of another session.
 
 ## Licence
 

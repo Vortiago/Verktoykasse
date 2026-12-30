@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin"
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, sep } from "node:path"
 
@@ -30,7 +30,6 @@ function planPathIn(input: unknown): string | undefined {
 }
 
 function readPlanFile(path: string): { path: string; text: string } | undefined {
-  if (!existsSync(path)) return
   try {
     return { path, text: readFileSync(path, "utf8") }
   } catch {
@@ -38,30 +37,10 @@ function readPlanFile(path: string): { path: string; text: string } | undefined 
   }
 }
 
-function newestPlan(): { path: string; text: string } | undefined {
-  let newest: { path: string; mtime: number } | undefined
-  try {
-    for (const name of readdirSync(PLAN_DIR)) {
-      if (!name.endsWith(".md")) continue
-      const path = join(PLAN_DIR, name)
-      const mtime = statSync(path).mtimeMs
-      if (!newest || mtime > newest.mtime) newest = { path, mtime }
-    }
-  } catch {
-    return
-  }
-  return newest ? readPlanFile(newest.path) : undefined
-}
-
-// The plan this session wrote, so /accept never grabs another session's plan.
-// Falls back to the newest plan for a session that predates the write hook.
+/** Only the plan that this session wrote. */
 async function sessionPlan(storage: PlanReader, sessionID: string) {
-  const recorded = await storage.get(planKey(sessionID))
-  if (typeof recorded === "string") {
-    const plan = readPlanFile(recorded)
-    if (plan) return plan
-  }
-  return newestPlan()
+  const path = await storage.get(planKey(sessionID))
+  return typeof path === "string" ? readPlanFile(path) : undefined
 }
 
 export default Plugin.define({
