@@ -9,6 +9,8 @@ import { coordinatorCards, draftID, refreshCoordinatorCards, threadChat, threadV
 import { questionAttention, questionCode, visibleQuestionLimit, type CardView } from "./questions/state.ts"
 
 const panelName = "ocbox.workers"
+type ThreadDraft = { text: string, cards: string[], id?: string }
+type Drafts = Map<string, ThreadDraft>
 
 function click(action: () => void) {
   return (event: MouseEvent) => {
@@ -158,25 +160,43 @@ function CoordinatorCards(props: { owner: string }) {
   )
 }
 
-function ThreadView(props: { owner: string, thread: Worker, back: () => void }) {
+function PanelHeader(props: { title: string, close: () => void, back?: () => void }) {
+  const context = usePlugin()
+  return (
+    <box flexDirection="row" height={1} flexShrink={0} gap={1}>
+      <Show when={props.back}>
+        <text flexShrink={0} selectable={false} onMouseUp={click(() => props.back?.())}>[Back]</text>
+      </Show>
+      <text flexGrow={1} flexShrink={1} minWidth={0} wrapMode="none" truncate fg={context.theme.text.base}>
+        <strong>{props.title}</strong>
+      </text>
+      <text flexShrink={0} wrapMode="none" selectable={false} fg={context.theme.text.muted}
+        onMouseUp={click(props.close)}>Close · esc</text>
+    </box>
+  )
+}
+
+function ThreadView(props: { owner: string, thread: Worker, back: () => void, close: () => void, drafts: Drafts }) {
   const context = usePlugin()
   const [contents, setContents] = createSignal<Awaited<ReturnType<typeof threadView>>>()
   const [sending, setSending] = createSignal(false)
   const [draftError, setDraftError] = createSignal<string>()
   const openCards = createMemo(() => contents()?.cards.filter(card => card.state === "open") ?? [])
   const controller = new AbortController()
+  const key = `${props.owner}/${workerKey(props.thread)}`
+  const originalDraft = props.drafts.get(key)
   let editor: TextareaRenderable | undefined
-  let draft: { id: string, text: string, cards: string[] } | undefined
-  let draftCards: string[] | undefined
   let refreshing = false
-  function rememberCards() {
+  function saveDraft() {
     setDraftError(undefined)
-    if (!editor?.plainText) {
-      draftCards = undefined
-      draft = undefined
-    } else {
-      draftCards ??= openCards().map(card => card.id)
-    }
+    if (!editor) return
+    const text = editor.plainText
+    const previous = props.drafts.get(key)
+    if (previous?.text === text) return
+    props.drafts.delete(key)
+    if (!text) return
+    if (props.drafts.size >= 64) props.drafts.delete(props.drafts.keys().next().value!)
+    props.drafts.set(key, { text, cards: previous?.cards ?? openCards().map(card => card.id) })
   }
   function selected() {
     return !controller.signal.aborted && context.ui.panel.current()?.sessionID === props.owner
@@ -197,18 +217,18 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void }) 
   async function send() {
     const text = editor?.plainText
     if (!selected() || sending() || !text?.trim()) return
-    const submission = draft?.text === text ? draft : { id: draftID(), text, cards: draftCards ?? [] }
-    draft = submission
+    const previous = props.drafts.get(key) ?? originalDraft
+    const submission = { id: previous?.text === text && previous.id ? previous.id : draftID(), text, cards: previous?.cards ?? [] }
+    props.drafts.set(key, submission)
     setSending(true)
     try {
       await threadChat(props.owner, props.thread, submission.id, text, submission.cards)
-      if (draft === submission && editor?.plainText === text) {
-        editor.clear()
-        draft = undefined
-        draftCards = undefined
+      if (props.drafts.get(key) === submission) {
+        props.drafts.delete(key)
+        if (selected() && editor?.plainText === text) editor.clear()
       }
     } catch (error) {
-      if (draft === submission && editor?.plainText === text) {
+      if (selected() && props.drafts.get(key) === submission && editor?.plainText === text) {
         setDraftError(error instanceof Error ? error.message : "Could not send")
       }
     } finally {
@@ -216,10 +236,9 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void }) 
       void refresh()
     }
   }
-  context.keymap.layer(() => ({ commands: [{ bind: "escape", run: props.back }] }))
   return (
     <box flexGrow={1} paddingX={1}>
-      <text selectable={false} onMouseUp={click(props.back)}>Back · {threadTitle(props.thread)} · {props.thread.worker}</text>
+      <PanelHeader title={threadTitle(props.thread)} back={props.back} close={props.close} />
       <Show when={contents()?.connected === false}><text>Worker unavailable · showing saved cards</text></Show>
       <scrollbox flexGrow={1} flexShrink={1} minHeight={0}>
         <For each={contents()?.conversation}>{message => <text>{message.role}: {message.text}</text>}</For>
@@ -242,7 +261,8 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void }) 
       <Show when={draftError()}>
         <text height={1} flexShrink={0} wrapMode="none" truncate fg={context.theme.text.feedback.error.base}>{draftError()}</text>
       </Show>
-      <textarea ref={node => { editor = node }} height={3} flexShrink={0} focused onContentChange={rememberCards}
+      <textarea ref={node => { editor = node }} height={3} flexShrink={0} focused onContentChange={saveDraft}
+        initialValue={originalDraft?.text ?? ""}
         placeholder="Message this thread · Enter to send"
         keyBindings={[
           { name: "return", action: "submit" },
@@ -377,7 +397,7 @@ function Details(props: { worker: Worker }) {
   )
 }
 
-function Panel(props: { panel: PanelInput, first?: string }) {
+function Panel(props: { panel: PanelInput, first?: string, drafts: Drafts }) {
   const context = usePlugin()
   const { workers, refresh } = useWorkers(() => props.panel.sessionID)
   const [selected, setSelected] = createSignal<Worker>()
@@ -390,10 +410,16 @@ function Panel(props: { panel: PanelInput, first?: string }) {
     return [{ title: `${label} · ${worker.worker.slice(6)} · ${threadTitle(worker)}`, value: { worker, action } }]
   }))
   const [saving, setSaving] = createSignal(false)
+  const [dialogOpen, setDialogOpen] = createSignal(false)
+  async function select<Value>(title: string, options: { title: string, value: Value }[]) {
+    setDialogOpen(true)
+    try { return await context.ui.dialog.select({ title, options }) }
+    finally { setDialogOpen(false) }
+  }
   async function chooseAssignment() {
     if (saving() || !options().length) return
     const sessionID = props.panel.sessionID
-    const choice = await context.ui.dialog.select({ title: "Resolve or reopen an assignment", options: options() })
+    const choice = await select("Resolve or reopen an assignment", options())
     if (!choice || sessionID !== props.panel.sessionID) return
     setSaving(true)
     try {
@@ -405,23 +431,20 @@ function Panel(props: { panel: PanelInput, first?: string }) {
       refresh()
     }
   }
-  context.keymap.layer(() => ({ commands: [
+  context.keymap.layer(() => ({ enabled: () => !dialogOpen(), commands: [
     { bind: "escape", run: props.panel.close },
-    { bind: "r", run: chooseAssignment },
-    { bind: "o", run: async () => {
+    { bind: "r", enabled: () => !selected(), run: chooseAssignment },
+    { bind: "o", enabled: () => !selected(), run: async () => {
       const owner = props.panel.sessionID
-      const worker = await context.ui.dialog.select({ title: "Open a thread conversation",
-        options: ordered().map(item => ({ title: threadTitle(item), value: item })) })
+      const worker = await select("Open a thread conversation",
+        ordered().map(item => ({ title: threadTitle(item), value: item })))
       if (worker && owner === props.panel.sessionID) setSelected(worker)
     } },
-  ], enabled: () => !selected() }))
+  ] }))
   return (
     <Show when={selected()} keyed fallback={
     <box flexGrow={1} paddingX={1} gap={1}>
-      <box flexDirection="row" justifyContent="space-between">
-        <text fg={context.theme.text.base}><strong>Threads</strong></text>
-        <text selectable={false} fg={context.theme.text.muted} onMouseUp={click(props.panel.close)}>Close · esc</text>
-      </box>
+      <PanelHeader title="Threads" close={props.panel.close} />
       <Show when={options().length}>
         <text selectable={false} fg={context.theme.text.base} onMouseUp={click(chooseAssignment)}>
           {saving() ? "Saving…" : "Resolve or reopen · r"}
@@ -444,7 +467,8 @@ function Panel(props: { panel: PanelInput, first?: string }) {
       </scrollbox>
     </box>
     }>
-      {(worker: Worker) => <ThreadView owner={props.panel.sessionID} thread={worker} back={() => setSelected(undefined)} />}
+      {(worker: Worker) => <ThreadView owner={props.panel.sessionID} thread={worker} drafts={props.drafts}
+        back={() => setSelected(undefined)} close={props.panel.close} />}
     </Show>
   )
 }
@@ -453,6 +477,7 @@ export default Plugin.define({
   id: "ocbox.tui",
   setup(context) {
     const [first, setFirst] = createSignal<string>()
+    const drafts: Drafts = new Map()
     function open(worker?: string) {
       setFirst(worker)
       context.ui.panel.open(panelName)
@@ -477,7 +502,7 @@ export default Plugin.define({
       append: "session.panel",
       render: input => (
         <Show when={input.name === panelName}>
-          <Panel panel={input} first={first()} />
+          <Panel panel={input} first={first()} drafts={drafts} />
         </Show>
       ),
     })

@@ -151,6 +151,29 @@ click_pane() {
   terminal send-keys -t ocbox -l "$(printf '\033[<0;%d;%dM' "$1" "$2")"
   terminal send-keys -t ocbox -l "$(printf '\033[<0;%d;%dm' "$1" "$2")"
 }
+click_text() {
+  local coords x y
+  coords=$(node -e '
+    const lines = process.argv[1].split("\n")
+    const text = process.argv[2]
+    const row = lines.findIndex(line => line.includes(text))
+    if (row < 0) process.exit(1)
+    console.log([...lines[row].slice(0, lines[row].indexOf(text))].length + 2, row + 1)
+  ' "$(terminal capture-pane -p -t ocbox)" "$1")
+  read -r x y <<<"$coords"
+  click_pane "$x" "$y"
+}
+expect_gone() {
+  local screen
+  for _ in {1..100}; do
+    screen=$(terminal capture-pane -p -t ocbox)
+    if ! grep -Fq "$1" <<<"$screen"; then return; fi
+    sleep 0.1
+  done
+  echo "expected $1 to close, got:" >&2
+  echo "$screen" >&2
+  exit 1
+}
 click_sidebar_resolve() {
   local coords x y
   for _ in {1..100}; do
@@ -250,3 +273,41 @@ terminal send-keys -t ocbox Escape
 expect_text 'Threads · 5 +/threads'
 [[ $(<"$tmp/last-action") == 'reopen ocbox-12345678 ses_test' ]]
 echo 'ok: sorted sidebar, direct resolve bound to the original row, and resolved assignments reopen from /threads'
+
+open_conversation() {
+  terminal send-keys -t ocbox o
+  expect_text 'Open a thread conversation'
+  terminal send-keys -t ocbox -l 'Install guide'
+  terminal send-keys -t ocbox Enter
+  expect_text '\[Back\] +Install guide +Close · esc'
+}
+for width in 132 72; do
+  terminal resize-window -t ocbox -x "$width" -y 24
+  open_panel /threads
+  terminal send-keys -t ocbox r
+  expect_text 'Resolve or reopen an assignment'
+  terminal send-keys -t ocbox Escape
+  expect_gone 'Resolve or reopen an assignment'
+  expect_text 'Threads +Close · esc'
+  open_conversation
+  if [[ $width == 132 ]]; then
+    terminal send-keys -t ocbox -l 'Saved draft text'
+  fi
+  expect_text 'Saved draft text'
+  terminal send-keys -t ocbox Escape
+  expect_gone 'Close · esc'
+  open_panel /workers
+  open_conversation
+  expect_text 'Saved draft text'
+  click_text '[Back]'
+  expect_text 'Threads +Close · esc'
+  open_conversation
+  expect_text 'Saved draft text'
+  click_text 'Close · esc'
+  expect_gone 'Close · esc'
+  open_panel /threads
+  click_text 'Close · esc'
+  expect_gone 'Close · esc'
+done
+[[ $(<"$tmp/last-action") == 'reopen ocbox-12345678 ses_test' ]]
+echo 'ok: Escape dismisses the top modal first; Back preserves the draft; Close and Escape return focus to the composer'
