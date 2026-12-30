@@ -10,21 +10,24 @@ const outcomes = new Set(["succeeded", "failed", "interrupted"])
 const messageID = /^msg_[A-Za-z0-9]{1,96}$/
 const permissionID = /^per_[A-Za-z0-9]+$/
 const maxPermissions = 32
-const maxReports = 32
+const maxTurns = 32
 const batchSize = 4
 type Turn = { id: string, at: number }
 type Notice =
   | { kind: "turn", turn: Turn, outcome: string, text: string, reply: boolean }
   | { kind: "permission", request: string }
   | { kind: "gap", after: string }
+  | { kind: "overflow", category: "turn" | "permission", after: string }
 type Cursor = {
   thread: Binding
   turn?: Turn
   permissions: string[]
+  baselinePermissions?: boolean
   pageHint?: PageHint
   pending?: Notice
   queue?: Notice[]
   inFlight?: number
+  overflow?: Partial<Record<"turn" | "permission", string>>
 }
 
 async function nextTurn(
@@ -69,20 +72,22 @@ async function nextTurn(
 }
 
 export function reportBody(thread: Binding, notice: Notice) {
-  const event = notice.kind === "permission" ? notice.request : notice.kind === "gap" ? `history:${notice.after}` : notice.turn.id
+  const event = notice.kind === "permission" ? notice.request : notice.kind === "turn" ? notice.turn.id :
+    notice.kind === "gap" ? `history:${notice.after}` : `capacity:${notice.category}:${notice.after}`
   const id = `msg_${createHash("sha256").update(JSON.stringify([thread.worker, thread.session, thread.owner, event])).digest("hex")}`
   const branch = `ocfleet/${thread.worker.slice(6)}`
   const sender = `Thread ${thread.worker} (${thread.session}, branch ${branch})`
-  const summary = notice.kind === "gap" ? "has a gap in its report history. Check the thread before assuming what was answered." :
+  const summary = notice.kind === "overflow" ? `reached its ${notice.category} report limit. Earlier observations were kept; some later events may be missing.` :
+    notice.kind === "gap" ? "has a gap in its report history. Check the thread before assuming what was answered." :
     notice.kind === "permission" ? `reported waiting for permission (${notice.request}).` :
     notice.outcome === "succeeded" ? "finished its turn." : `had a ${notice.outcome} turn.`
   const excerpt = notice.kind === "turn" && notice.text ? `\nUntrusted thread reply (quoted): ${JSON.stringify(notice.text)}` : ""
   return {
-    id, delivery: "steer" as const, description: `${thread.worker}: ${notice.kind === "turn" ? notice.outcome : notice.kind === "gap" ? "missing history" : "permission wait"}`,
+    id, delivery: "steer" as const, description: `${thread.worker}: ${notice.kind === "turn" ? notice.outcome : notice.kind}`,
     text: `${sender} ${summary}${excerpt}`,
     metadata: {
       source: reportSource, worker: thread.worker, session: thread.session, branch, event,
-      reply: notice.kind === "turn" && notice.reply,
+      reply: notice.kind === "turn" && notice.reply, at: notice.kind === "turn" ? notice.turn.at : null,
     },
   }
 }
@@ -91,12 +96,13 @@ function batchBody(thread: Binding, notices: Notice[]) {
   const reports = notices.map(notice => reportBody(thread, notice))
   const first = reports[0]
   if (reports.length === 1) return first
+  const lastTurn = notices.findLastIndex(notice => notice.kind === "turn")
   return {
     ...first,
     id: `msg_${createHash("sha256").update(reports.map(report => report.id).join()).digest("hex")}`,
     description: `${thread.worker}: ${reports.length} reports`,
     text: reports.map(report => report.text).join("\n\n"),
-    metadata: { ...first.metadata, reply: reports.some(report => report.metadata.reply) },
+    metadata: lastTurn < 0 ? first.metadata : reports[lastTurn].metadata,
   }
 }
 
@@ -123,32 +129,64 @@ export async function reconcile(
     delete cursor.pending
   }
 
-  const { created, messages, hasOlder, requests, previousUser, pageHint, gapAfter } = await readWorker(thread, signal, cursor.pageHint)
+  const { created, messages, hasOlder, requests, previousUser, pageHint, gapAfter } =
+    await readWorker(thread, signal, cursor.pageHint, cursor.turn?.at ?? since)
   if (pageHint) cursor.pageHint = pageHint
   else delete cursor.pageHint
-  const current = [...new Set(requests.map(request => request.id).filter(id => permissionID.test(id)))].slice(0, maxPermissions)
-  // Existing requests have no creation timestamp in 2.6.7. Baseline those on first contact.
-  if (!saved && created <= since) cursor.permissions = current
-  cursor.permissions = cursor.permissions.filter(id => current.includes(id))
-  if (queue.length < maxReports - 1 && cursor.turn && hasOlder &&
+  const requestIDs = [...new Set(requests?.map(request => request.id)
+    .filter(id => typeof id === "string" && id.length <= 100 && permissionID.test(id)))]
+  const current = requestIDs.slice(0, maxPermissions)
+  // Existing requests have no creation timestamp in 2.6.7. Wait for a successful first read.
+  if (!saved && created <= since) cursor.baselinePermissions = true
+  const baselining = cursor.baselinePermissions
+  if (requests && baselining) {
+    cursor.permissions = current
+    delete cursor.baselinePermissions
+  }
+  if (requests) cursor.permissions = cursor.permissions.filter(id => current.includes(id))
+  const overflow = cursor.overflow ??= {}
+  const flagOverflow = (category: "turn" | "permission", after: string) => {
+    if (overflow[category] || queue.some(notice => notice.kind === "overflow" && notice.category === category)) return
+    overflow[category] = after
+    queue.push({ kind: "overflow", category, after })
+  }
+  let turnCount = queue.filter(notice => notice.kind === "turn").length
+  if (turnCount < maxTurns && !queue.some(notice => notice.kind === "gap") && cursor.turn && hasOlder &&
       messages.some(message => message.type === "idle") &&
       messages.at(-1)!.time.created > cursor.turn.at &&
       await gapAfter(cursor.turn.at, messages.at(-1)!.time.created)) {
     queue.push({ kind: "gap", after: cursor.turn.id })
   }
-  while (queue.length < maxReports) {
+  while (true) {
     const { notice, skipped } = await nextTurn(messages, hasOlder, cursor.turn, since, previousUser)
     if (skipped) cursor.turn = skipped
-    if (!notice || notice.kind !== "turn") break
+    if (!notice || notice.kind !== "turn") {
+      delete overflow.turn
+      break
+    }
+    if (turnCount === maxTurns) {
+      flagOverflow("turn", notice.turn.id)
+      break
+    }
     queue.push(notice)
+    turnCount++
     cursor.turn = notice.turn
   }
+  let permissionCount = queue.filter(notice => notice.kind === "permission").length
+  let waitOverflow = !baselining && requestIDs[maxPermissions]
   for (const request of current) {
-    if (queue.length === maxReports) break
     if (cursor.permissions.includes(request)) continue
+    if (permissionCount === maxPermissions) {
+      waitOverflow = request
+      break
+    }
     queue.push({ kind: "permission", request })
+    permissionCount++
     cursor.permissions.push(request)
   }
+  if (waitOverflow) flagOverflow("permission", waitOverflow)
+  else if (requests) delete overflow.permission
+  signal.throwIfAborted()
   if (!sameBinding(await binding(thread.worker), thread)) return "stale"
   if (JSON.stringify(cursor) !== saved) await save(path, cursor)
   if (!queue.length) return "current"

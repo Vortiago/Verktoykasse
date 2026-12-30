@@ -69,7 +69,7 @@ reports_pid=$!
 The process reports new turn outcomes and pending permission waits to the thread's original **Coordinator**.
 Coordinator can answer a thread's question. Permission decisions still require a person. Reports leave assignments open.
 The first run skips old replies and existing waits. Restarting resumes from the saved cursors.
-Recovery scans up to 64 recent messages per thread and narrows the page when logs are large.
+Recovery scans up to three pages of 64 recent messages per thread and narrows pages when logs are large.
 
 ## Launcher commands
 

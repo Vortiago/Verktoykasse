@@ -290,6 +290,9 @@ exec "${cli}" "$@"
   const command = (...args) => execFileSync("bash", [launcher, ...args], { env: launcherEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
   const proxyCommand = async (...args) => (await promisify(execFile)("bash", [launcher, ...args], { env: launcherEnv })).stdout
   const displayed = (thread = b) => parseWorkers(command("monitor", owner)).find(worker => worker.worker === thread.worker)
+  assert.throws(() => execFileSync("bash", [launcher, "monitor", owner], {
+    env: { ...launcherEnv, OPENCODE_SESSION_ID: watcher }, stdio: "pipe",
+  }), /coordinator session/)
   async function sync({ worker, session, owner }, query = locationQuery) {
     const result = await host.api(`rpc/ocfleet-reports/reconcile?${query}`, { input: { worker, session, owner } })
     return result.output.status
@@ -387,7 +390,8 @@ exec "${cli}" "$@"
     await writeFile(b.portFile, `127.0.0.1:${limitedWorker.address().port}`)
     assert.equal(await sync(b), "deferred")
     assert.equal(await sync(b), "deferred")
-    assert.deepEqual(pageAttempts, [64, 16, 4, 2, 2])
+    assert.deepEqual(pageAttempts.slice(0, 4), [64, 16, 4, 2])
+    assert.ok(pageAttempts.slice(4).length && pageAttempts.slice(4).every(size => size === 2))
     const { data } = await host.api(`session/${owner}/inbox`)
     assert.equal(data.length, 1)
     assert.equal(data[0].type, "synthetic")
@@ -609,12 +613,27 @@ exec "${cli}" "$@"
   await host.api(`session/${owner}/agent`, { agent: "coordinator" })
   await startReport(a)
   const batch = await report(a, /HELD_FIRST/)
-  assert.match(batch.text, /HELD_FIRST[\s\S]*HELD_SECOND[\s\S]*HELD_NEWEST/)
-  assert.match(batch.text, /history/i)
+  assert.match(batch.text, /HELD_FIRST[\s\S]*HELD_SECOND[\s\S]*MISSED_TURN[\s\S]*HELD_NEWEST/)
   await idle(host, owner)
   await confirmReport(a)
   assert.equal(await sync(a), "current")
   assert.equal(hostModel.requests.length, awayStart + 1)
+
+  const oldTurn = (await messages(first, a.session, "idle"))[0]
+  const oldQuestion = reportBody(a, {
+    kind: "turn", turn: { id: oldTurn.id, at: oldTurn.time.created }, outcome: "succeeded", text: "Can I change the format?", reply: true,
+  })
+  const workerPrompts = (await messages(first, a.session, "user")).length
+  command("resolve", a.worker)
+  for (const resolved of [true, false]) {
+    if (!resolved) command("reopen", a.worker)
+    hostModel.queueCall("send_thread", { worker: a.worker, session: a.session, text: "An answer to an old question." })
+    const { data } = await host.api(`session/${owner}/synthetic`, { ...oldQuestion, id: `msg_${randomBytes(32).toString("hex")}` })
+    await eventually("the old report to be processed", async () => (await messages(host, owner, "synthetic")).some(message => message.id === data.id))
+    await idle(host, owner)
+    assert.equal((await messages(first, a.session, "user")).length, workerPrompts)
+    assert.equal(!!JSON.parse(await readFile(join(a.path, "metadata.json"))).resolvedAt, resolved)
+  }
 
   // Replace the recorded worker session after the report RPC has selected it.
   firstModel.reply("STALE_REPORT_MARKER")
@@ -639,4 +658,32 @@ exec "${cli}" "$@"
   assert.equal(await sync({ ...a, session: replacement, owner: watcher }), "stale")
   assert.equal(await reportCount(), beforeReplacement)
   assert.equal((await messages(host, watcher, "synthetic")).length, 0)
+
+  // Seed a full, already observed turn queue; the new permission comes from the real worker API.
+  await idle(second, b.session)
+  const bJournal = join(b.path, "reports.json")
+  const saturated = JSON.parse(await readFile(bJournal))
+  const bTurn = (await messages(second, b.session, "idle"))[0]
+  saturated.turn = { id: bTurn.id, at: bTurn.time.created }
+  const observed = Array.from({ length: 32 }, (_, index) => ({
+    kind: "turn", turn: { id: `msg_observed${index}`, at: saturated.turn.at - 33 + index },
+    outcome: "succeeded", text: `Observed report ${index}`, reply: false,
+  }))
+  saturated.queue = observed
+  delete saturated.inFlight
+  await writeFile(bJournal, JSON.stringify(saturated))
+  await host.api(`session/${owner}/agent`, { agent: "plan" })
+  await second.api(`session/${b.session}/prompt`, { text: "Finish work after the queue fills." })
+  await idle(second, b.session)
+  await second.api(`session/${b.session}/permission`, { action: "read", resources: ["/workspace/CONTEXT.md"] })
+  const heldPermission = (await second.api(`session/${b.session}/permission`)).data[0]
+  assert.ok(heldPermission)
+  assert.equal(await sync(b), "deferred")
+  await second.api(`session/${b.session}/permission/${heldPermission.id}/reply`, { decision: "reject" })
+  assert.equal(await sync(b), "deferred")
+  const held = JSON.parse(await readFile(bJournal))
+  assert.deepEqual(held.queue.slice(0, 32), observed)
+  assert.equal(held.turn.id, bTurn.id)
+  assert.equal(held.queue.filter(item => item.kind === "overflow" && item.category === "turn").length, 1)
+  assert.ok(held.queue.some(item => item.kind === "permission" && item.request === heldPermission.id))
 })

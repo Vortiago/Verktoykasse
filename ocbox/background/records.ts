@@ -27,7 +27,8 @@ export async function optional<T>(read: Promise<T>) {
 export async function binding(worker: string): Promise<Binding | undefined> {
   if (!workerID.test(worker)) return
   try {
-    const { stdout } = await run("bash", [launcherPath, "binding", worker], { timeout: 2_000, maxBuffer: 4096 })
+    const env = { ...process.env, OPENCODE_SESSION_ID: "", OCBOX_SESSION: "" }
+    const { stdout } = await run("bash", [launcherPath, "binding", worker], { env, timeout: 2_000, maxBuffer: 4096 })
     const thread: Binding = JSON.parse(stdout)
     if (thread.owner) return thread
   } catch {

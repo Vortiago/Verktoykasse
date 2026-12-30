@@ -137,7 +137,8 @@ export function progress(worker: Worker) {
 }
 
 export async function readWorkers(sessionID: string, signal: AbortSignal) {
-  const { stdout } = await run("bash", [launcherPath, "monitor", sessionID], { signal, timeout: readTimeoutMs })
+  const env = { ...process.env, OPENCODE_SESSION_ID: sessionID }
+  const { stdout } = await run("bash", [launcherPath, "monitor", sessionID], { env, signal, timeout: readTimeoutMs })
   return parseWorkers(stdout)
 }
 

@@ -529,7 +529,8 @@ messages() {
   local limit=24
   local page=order=desc output
   select_worker "$1"
-  [[ -n $2 && -n $3 ]] || fail 'expected a coordinator and worker session'
+  [[ -n $2 && $2 == "${OPENCODE_SESSION_ID:-}" && -n $3 ]] ||
+    fail 'expected the current coordinator session and a worker session'
   match_thread "$2" "$3"
   match_thread "${OPENCODE_SESSION_ID:-}" "${OCBOX_SESSION:-}"
   endpoint=$(worker_endpoint)
@@ -562,7 +563,9 @@ thread_result() {
 
 save_resolution() {
   jq -ec --arg session "$session" --argjson resolvedAt "$1" '
-    select(.session == $session) | .resolvedAt = $resolvedAt
+    select(.session == $session)
+    | .lastResolvedAt = ($resolvedAt // .resolvedAt // .lastResolvedAt)
+    | .resolvedAt = $resolvedAt
   ' "$record/metadata.json" >"$record/metadata.tmp"
   mv "$record/metadata.tmp" "$record/metadata.json"
 }
@@ -591,9 +594,37 @@ send_follow_up() {
   endpoint=$(worker_endpoint)
   if [[ -f $record/route.json ]]; then activate_proxy; fi
   same_thread
+  if [[ $# == 4 ]]; then
+    send_automatic_answer "$@"
+    return
+  fi
   prompt=$(send_task "$1" "${2:-}") || fail 'could not confirm follow-up admission'
   reopen_thread
   echo "$prompt"
+}
+
+send_automatic_answer() {
+  local text=$1 id=$2 event=$3 at=$4
+  jq -e --argjson at "$at" '.resolvedAt == null and $at > (.lastResolvedAt // 0)' "$record/metadata.json" >/dev/null ||
+    fail 'the assignment was resolved after this report'
+  if thread_activity | jq -e '.activity == "idle"' >/dev/null &&
+     activity_api "session/$session/message?type=idle&order=desc&limit=1" |
+     jq -e --arg event "$event" --argjson at "$at" '
+       .data[0] | .id == $event and .outcome == "succeeded" and .time.created == $at' >/dev/null; then
+    same_thread
+    send_task "$text" "$id"
+    return
+  fi
+  # An already admitted answer is a receipt, not permission to start another turn.
+  if activity_api "session/$session/message/$id" 2>/dev/null |
+       jq -e --arg id "$id" '.data | .id == $id and .type == "user" and .metadata.source == "ocfleet.coordinator-answer"' >/dev/null ||
+     activity_api "session/$session/inbox" 2>/dev/null |
+       jq -e --arg id "$id" 'any(.data[]; .id == $id and .type == "user" and .payload.metadata.source == "ocfleet.coordinator-answer")' >/dev/null; then
+    same_thread
+    jq -cn --arg sessionID "$session" --arg id "$id" '{$sessionID,$id}'
+    return
+  fi
+  fail 'the report is no longer the latest finished turn'
 }
 
 # shellcheck source=coordinator/review.sh
@@ -607,6 +638,7 @@ case ${1:-} in
   binding)
     [[ $# == 2 ]] || fail 'expected binding WORKER'
     select_worker "$2"
+    match_thread "${OPENCODE_SESSION_ID:-}" "${OCBOX_SESSION:-}"
     jq -cn --arg worker "$2" --arg session "$session" --arg owner "$owner" --arg container "$container" \
       '{$worker,$session,$owner,$container}'
     exit 0 ;;
@@ -618,6 +650,7 @@ case ${1:-} in
     [[ $# == 1 ]] || fail 'expected list [--threads]' ;;
   monitor)
     [[ $# == 2 && $2 =~ ^ses_[a-zA-Z0-9]+$ ]] || fail 'expected monitor COORDINATOR_SESSION'
+    [[ $2 == "${OPENCODE_SESSION_ID:-}" ]] || fail 'expected the current coordinator session'
     monitor "$2"
     exit 0 ;;
   reports)
@@ -638,7 +671,9 @@ case ${1:-} in
     [[ ${OPENCODE_SESSION_ID:-} =~ ^ses_[a-zA-Z0-9]+$ && ${OCBOX_SESSION:-} =~ ^ses_[a-zA-Z0-9]+$ ]] ||
       fail 'expected a coordinator and thread session for review' ;;
   messages) [[ $# == 4 || ($# == 5 && -n $5) ]] || fail 'expected messages WORKER COORDINATOR_SESSION WORKER_SESSION [CURSOR]' ;;
-  send) [[ $# == 3 || ($# == 5 && $4 == answer && $5 =~ ^msg_[a-f0-9]{64}$) ]] || fail 'expected send WORKER TASK' ;;
+  send)
+    [[ $# == 3 || ($# == 7 && $4 == answer && $5 =~ ^msg_[a-f0-9]{64}$ &&
+      $6 =~ ^msg_[a-zA-Z0-9]+$ && $7 =~ ^[1-9][0-9]{12}$) ]] || fail 'expected send WORKER TASK' ;;
   rename) [[ $# == 3 ]] || fail 'expected rename WORKER TITLE' ;;
   result) [[ $# == 2 || ($# == 3 && $3 == --thread) ]] || fail 'expected result WORKER [--thread]' ;;
   resolve|reopen|destroy|requests|sync-work) [[ $# == 2 ]] || fail "expected $1 WORKER" ;;
@@ -675,7 +710,7 @@ case $action in
     select_owned_worker "$1"
     lock_thread
     same_thread
-    if [[ $action == send ]]; then send_follow_up "$2" "${4:-}"; exit 0; fi
+    if [[ $action == send ]]; then send_follow_up "$2" "${@:4}"; exit 0; fi
     if [[ $action == resolve ]]; then resolve_thread; else reopen_thread; fi
     jq -c '{worker,session,resolvedAt}' "$record/metadata.json" ;;
   result|requests|reply|rename|sync-work)

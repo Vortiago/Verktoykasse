@@ -131,13 +131,15 @@ Each scan can reload an evicted Coordinator location. The worker's loopback Open
 
 On first start, record the report cutoff. Skip waits already present on first contact: OpenCode 2.6.7 permission records have no timestamp.
 Reconcile idle markers and pending permission IDs. Ignore worker sidecar turns.
-Keep up to 32 observed reports and the scan cursor in the host worker record, independent of resolution.
+Keep the scan cursor and separate space for 32 observed turn reports and 32 permission notices in the host worker record.
+Keep existing observations when a queue fills. Record an overflow notice and leave an unqueued turn eligible for a later scan.
 Hold reports while another agent is selected. Return up to four at a time, preserving order within the thread.
 Use the launcher's worker record for owner, container and session checks. Recheck the binding before delivery.
 Report a history gap when native idle markers show a missed turn outside the readable window.
 
 Buffer at most 4 MiB of JSON per worker API response, with a five-second timeout for each read.
 Try up to 64 recent messages and shrink oversized pages to 16, 4, 2 or 1 message.
+Follow up to two more native cursor pages to recover recent unread turns. Stop at the saved cursor or if a page exceeds the cap.
 Keep the smaller limit for a minute before retrying a wider page. If one message still exceeds the cap, look for the newest idle marker by itself.
 For a turn that began before the page, look back up to 16 user messages and 32 idle markers to find its opening prompt.
 Turns outside the resulting window can be missed, as can successful replies whose final text will not fit.
@@ -148,7 +150,9 @@ Use a stable ID per worker, session, owner and event with `delivery: "steer"`. K
 In 2.6.7, a retry returns an already-pending steer without waking an idle session.
 Cancel only that undelivered item and re-admit the same ID. If it arrived during recovery, cancellation is a no-op and re-admission deduplicates.
 
-Use the report ID for answers during report-only Coordinator turns. Their completion can be reported, but cannot trigger another automatic answer.
+Use the report ID for answers during report-only Coordinator turns. Validate the original turn against the current idle marker.
+A resolution retires earlier automatic replies, even after reopening. A generic automatic reply never reopens work itself.
+An automatic answer's completion can be reported, but cannot trigger another automatic answer.
 Human-directed turns keep ordinary follow-up IDs and metadata, even when a report arrives mid-turn.
 Include the worker, session and branch in both text and metadata. Quote up to 1,600 characters of the reply. Omit permission resources and raw errors.
 

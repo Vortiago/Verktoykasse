@@ -18,6 +18,7 @@ export const thread = {
 }
 
 export type Target = { worker: string, session: string }
+export type ReportAnswer = { id: string, event: string, at: number }
 type Caller = { sessionID: string, signal?: AbortSignal }
 export type ResolutionAction = "resolve" | "reopen"
 type Launch = { project: string, model: string, task: string, requestID: string, allowWork?: boolean, title?: string }
@@ -72,7 +73,7 @@ export async function setResolution(call: Caller, { worker, session }: Target, a
 export async function registerThreads(
   ctx: Plugin.Context,
   launcher = launcherPath,
-  answerID?: (call: ToolContext, target: Target) => Promise<string | undefined>,
+  answerID?: (call: ToolContext, target: Target) => Promise<ReportAnswer | undefined>,
 ) {
   await ctx.tool.transform(editor => {
     editor.add({
@@ -127,8 +128,9 @@ export async function registerThreads(
         checkTarget({ worker, session })
         checkMessage(text)
         await assertPermission(ctx, call, "send_thread", worker, { session, text })
-        const id = await answerID?.(call, { worker, session })
-        const reply = await invoke(launcher, call, session, ["send", worker, text, ...(id ? ["answer", id] : [])])
+        const answer = await answerID?.(call, { worker, session })
+        const args = answer ? ["answer", answer.id, answer.event, String(answer.at)] : []
+        const reply = await invoke(launcher, call, session, ["send", worker, text, ...args])
         return { content: JSON.stringify({ worker, session, promptID: reply.id }) }
       },
     })

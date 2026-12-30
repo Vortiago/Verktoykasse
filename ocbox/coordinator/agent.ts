@@ -27,8 +27,9 @@ async function activeReports(ctx: Plugin.Context, sessionID: ToolContext["sessio
 }
 
 function replyTo(reports: Awaited<ReturnType<typeof activeReports>>["reports"], target: Partial<Target>) {
-  return reports.find(message => message.metadata?.reply === true &&
-    message.metadata.worker === target.worker && message.metadata.session === target.session)
+  const report = reports.find(message => message.metadata?.worker === target.worker && message.metadata?.session === target.session)
+  const { reply, event, at } = report?.metadata ?? {}
+  if (report && reply === true && typeof event === "string" && typeof at === "number") return { id: report.id, event, at }
 }
 
 // The model sees synthetic messages as user input. Only the stored messages distinguish them.
@@ -117,12 +118,14 @@ export async function registerCoordinator(ctx: Plugin.Context, launcher = launch
     if (isCoordinator(event.agent)) {
       if (!allowed.has(event.tool)) throw new Error(`Coordinator cannot use ${event.tool}`)
       const turn = await activeReports(ctx, event.sessionID)
-      if (turn.reports.length && !turn.human &&
+      if ((turn.reports.length || event.tool === "send_thread") && !turn.human &&
           (event.tool !== "send_thread" || !event.input || !replyTo(turn.reports, event.input as Partial<Target>))) {
         throw new Error("An automatic thread report can only be answered in its sending thread")
       }
     } else if (coordinatorTools.has(event.tool)) {
       throw new Error(`${event.tool} requires Coordinator`)
+    } else if (event.tool === "send_thread" && !(await activeReports(ctx, event.sessionID)).human) {
+      throw new Error("Sending a follow-up outside Coordinator requires a user prompt")
     }
   })
   return {
@@ -130,7 +133,10 @@ export async function registerCoordinator(ctx: Plugin.Context, launcher = launch
     async answerID(call: ToolContext, target: Target) {
       if (!isCoordinator(call.agent)) return
       const { reports, human } = await activeReports(ctx, call.sessionID)
-      if (!human) return replyTo(reports, target)?.id
+      if (human) return
+      const answer = replyTo(reports, target)
+      if (!answer) throw new Error("An automatic follow-up requires a current thread report")
+      return answer
     },
   }
 }

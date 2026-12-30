@@ -97,6 +97,8 @@ test("Coordinator is a primary agent with a closed set of tools and no host impl
     await assert.rejects(app.guard(name), /Coordinator/)
   }
   await app.guard("question")
+  await assert.rejects(app.guard("send_thread"), /automatic/)
+  app.messages.push({ type: "user" })
   await app.guard("send_thread")
 })
 

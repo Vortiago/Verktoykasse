@@ -7,6 +7,7 @@ import { state, type Binding } from "./records.ts"
 
 const run = promisify(execFile)
 const pageSizes = [64, 16, 4, 2, 1]
+const historyPages = 3
 const responseLimit = 4 * 1024 * 1024
 const probeAfter = 60_000
 class OversizedResponse extends Error {}
@@ -24,7 +25,7 @@ export type Request = { id: string, sessionID: string }
 export type PageHint = { size: number, retryAt: number }
 type MessagePage = { data: Message[], cursor?: { next?: string | null } }
 
-export async function readWorker(thread: Binding, signal: AbortSignal, hint?: PageHint) {
+export async function readWorker(thread: Binding, signal: AbortSignal, hint: PageHint | undefined, after: number) {
   const { stdout } = await run("podman", ["port", thread.container, "4096/tcp"], { signal, timeout: 3_000, maxBuffer: 1024 })
   const port = stdout.trim()
   if (!/^127\.0\.0\.1:[0-9]{1,5}$/.test(port)) throw new Error("Expected one loopback worker port")
@@ -49,7 +50,7 @@ export async function readWorker(thread: Binding, signal: AbortSignal, hint?: Pa
     for (const size of sizes) {
       try {
         const { data, cursor } = await get<MessagePage>(`/message?order=desc&limit=${size}${type ? `&type=${type}` : ""}`)
-        return { messages: data, hasOlder: !!cursor?.next, size }
+        return { messages: data, next: cursor?.next, size }
       } catch (error) {
         if (!(error instanceof OversizedResponse)) throw error
       }
@@ -60,31 +61,46 @@ export async function readWorker(thread: Binding, signal: AbortSignal, hint?: Pa
   const now = Date.now()
   const remembered = hint && hint.retryAt > now && pageSizes.includes(hint.size) ? hint : undefined
   const [page, { data: requests }] = await Promise.all([
-    messagePage(remembered ? pageSizes.filter(size => size <= remembered.size) : pageSizes),
-    get<{ data: Request[] }>("/permission"),
+    messagePage(remembered ? pageSizes.filter(size => size <= remembered.size) : pageSizes).catch(() => undefined),
+    get<{ data: Request[] }>("/permission").catch(() => ({ data: undefined })),
   ])
   // A single oversized message can hide even the newest idle marker during a tool call.
-  const history = page ?? await messagePage([1], "idle")
+  const history = page ?? await messagePage([1], "idle").catch(() => undefined)
+  const messages = history?.messages ?? []
+  let next = page?.next
+  for (let i = 1; page && next && i < historyPages && (messages.at(-1)?.time.created ?? 0) > after; i++) {
+    try {
+      const earlier = await get<MessagePage>(`/message?limit=${page.size}&cursor=${encodeURIComponent(next)}`)
+      messages.push(...earlier.data)
+      next = earlier.cursor?.next
+    } catch {
+      // Keep the readable newer page (and permission observations) on a failed continuation.
+      break
+    }
+  }
+  signal.throwIfAborted()
   const size = page?.size ?? 1
   const pageHint = size === pageSizes[0] ? undefined :
     (remembered?.size === size ? remembered : { size, retryAt: now + probeAfter })
   let markers: Promise<{ data: Message[] }> | undefined
   const idleMarkers = () => markers ??= get<{ data: Message[] }>("/message?type=idle&order=desc&limit=32")
   return {
-    created: data.time.created, messages: history?.messages ?? [], hasOlder: !page || page.hasOlder, pageHint,
-    requests: requests.filter(request => request.sessionID === thread.session),
+    created: data.time.created, messages, hasOlder: !page || !!next, pageHint,
+    requests: Array.isArray(requests) ? requests.filter(request => request?.sessionID === thread.session) : undefined,
     async gapAfter(after: number, before: number) {
-      const { data } = await idleMarkers()
-      return data.some(message => message.time.created > after && message.time.created < before)
+      const result = await idleMarkers().catch(() => undefined)
+      return result?.data.some(message => message.time.created > after && message.time.created < before)
     },
     async previousUser(before: number) {
       // A long turn can push its opening prompt out of the mixed message page.
       const [users, { data: markers }] = await Promise.all([
-        messagePage([16, 4, 2, 1], "user"),
-        idleMarkers(),
+        messagePage([16, 4, 2, 1], "user").catch(() => undefined),
+        idleMarkers().catch(() => ({ data: undefined })),
       ])
-      const boundary = markers.find(message => message.time.created < before)?.time.created ?? 0
-      return users?.messages.find(message => message.time.created > boundary && message.time.created < before)
+      if (!markers) return
+      const boundary = markers.find(message => message.time.created < before)?.time.created
+      if (boundary === undefined && markers.length === 32) return
+      return users?.messages.find(message => message.time.created > (boundary ?? 0) && message.time.created < before)
     },
   }
 }
