@@ -49,6 +49,11 @@ jobs:
       - name: clean-code background review
         if: ${{ !cancelled() }}
         run: python3 clean-code/review/review_test.py
+      - name: gate — clean-code OpenCode plugin
+        # check-all.mjs finds a plugin by its import of sidecar-core, and this one has none.
+        if: ${{ !cancelled() }}
+        working-directory: clean-code
+        run: node tools/check.mjs
       - name: shell syntax (bash -n)
         if: ${{ !cancelled() }}
         # Discovered by glob, not a hardcoded list — a new .sh anywhere in the
