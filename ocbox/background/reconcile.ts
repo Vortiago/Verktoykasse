@@ -1,8 +1,9 @@
+// Reconcile worker events with the host's durable report cursor.
 import { createHash } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { activation, binding, optional, reportSource, sameBinding, save, state, type Binding } from "./records.ts"
-import { readWorker, type Message } from "./worker.ts"
+import { readWorker, type Message, type PageHint } from "./worker.ts"
 
 const answerSource = "ocfleet.coordinator-answer"
 const outcomes = new Set(["succeeded", "failed", "interrupted"])
@@ -17,18 +18,19 @@ type Cursor = {
   thread: Binding
   turn?: Turn
   permissions: string[]
+  pageHint?: PageHint
   pending?: Notice
 }
 
 async function nextTurn(
-  messages: Message[], cursor: Turn | undefined, since: number,
+  messages: Message[], hasOlder: boolean, cursor: Turn | undefined, since: number,
   previousUser: (before: number) => Promise<Message | undefined>,
 ) {
   let first = messages.findIndex(message => message.id === cursor?.id && message.type === "idle")
   if (first < 0) first = messages.length
   let user: Message | undefined
   let text = ""
-  let completeWindow = first < messages.length || messages.length < 64
+  let completeWindow = first < messages.length || !hasOlder
   let skipped: Turn | undefined
   // The API returns newest first. The idle ID is the cursor; time is a fallback if it aged out.
   for (let i = first - 1; i >= 0; i--) {
@@ -92,7 +94,9 @@ export async function reconcile(
   const cursor: Cursor = saved ? JSON.parse(saved) : { thread, permissions: [] }
   if (!sameBinding(cursor.thread, thread)) return "stale"
 
-  const { created, messages, requests, previousUser } = await readWorker(thread, signal)
+  const { created, messages, hasOlder, requests, previousUser, pageHint } = await readWorker(thread, signal, cursor.pageHint)
+  if (pageHint) cursor.pageHint = pageHint
+  else delete cursor.pageHint
   const current = [...new Set(requests.map(request => request.id).filter(id => permissionID.test(id)))].slice(0, maxPermissions)
   // Existing requests have no creation timestamp in 2.6.7. Baseline those on first contact.
   if (!saved && created <= since) cursor.permissions = current
@@ -103,7 +107,7 @@ export async function reconcile(
     const request = current.find(id => !cursor.permissions.includes(id))
     if (request) cursor.pending = { kind: "permission", request }
     else {
-      const { notice, skipped } = await nextTurn(messages, cursor.turn, since, previousUser)
+      const { notice, skipped } = await nextTurn(messages, hasOlder, cursor.turn, since, previousUser)
       if (skipped) cursor.turn = skipped
       if (notice) cursor.pending = notice
     }

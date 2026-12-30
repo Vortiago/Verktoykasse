@@ -350,8 +350,30 @@ exec "${cli}" "$@"
   secondModel.reply("DONE_MARKER: Checks passed and the branch is ready.")
   await second.api(`session/${b.session}/prompt`, { text: "Run the checks." })
   await idle(second, b.session)
+  // Model a large tool log just behind the newest idle marker and final reply.
+  const pageAttempts = []
+  const limitedWorker = createServer(async (req, res) => {
+    const url = new URL(req.url, second.url)
+    if (url.pathname.endsWith("/message") && !url.searchParams.has("type")) {
+      const limit = Number(url.searchParams.get("limit"))
+      pageAttempts.push(limit)
+      if (limit >= 4) {
+        res.end(Buffer.alloc(4 * 1024 * 1024 + 1, " "))
+        return
+      }
+    }
+    const upstream = await fetch(url, { headers: { authorization: req.headers.authorization } })
+    res.writeHead(upstream.status)
+    res.end(Buffer.from(await upstream.arrayBuffer()))
+  })
+  limitedWorker.listen(0, "127.0.0.1")
+  t.after(() => limitedWorker.close())
   try {
+    await once(limitedWorker, "listening")
+    await writeFile(b.portFile, `127.0.0.1:${limitedWorker.address().port}`)
     assert.equal(await sync(b), "deferred")
+    assert.equal(await sync(b), "deferred")
+    assert.deepEqual(pageAttempts, [64, 16, 4, 2, 2])
     const { data } = await host.api(`session/${owner}/inbox`)
     assert.equal(data.length, 1)
     assert.equal(data[0].type, "synthetic")
@@ -359,6 +381,7 @@ exec "${cli}" "$@"
     assert.equal(hostModel.requests.length, busyStart + 1)
   } finally {
     release()
+    await b.connect()
   }
   assert.match((await report(b, /DONE_MARKER/)).text, /ocfleet\/00000002/)
   await idle(host, owner)
@@ -448,6 +471,36 @@ exec "${cli}" "$@"
   await idle(host, owner)
   runner.kill()
   assert.deepEqual(await stopped, [0, null])
+
+  // A busy human turn may get an answerable report for the same thread as two intentional sends.
+  const mixedStart = hostModel.requests.length
+  const releaseHuman = hostModel.hold()
+  const mixedReport = reportBody(b, {
+    kind: "turn", turn: { id: "msg_mixedFixture" }, outcome: "succeeded", text: "Can we revise the checklist?", reply: true,
+  })
+  const humanTexts = ["HUMAN_FOLLOWUP: Keep the first check.", "HUMAN_FOLLOWUP: Add a second check."]
+  try {
+    await host.api(`session/${owner}/prompt`, { text: "Send both of my checklist instructions to the thread." })
+    await eventually("the human-directed Coordinator turn to start", () => hostModel.requests.length > mixedStart)
+    await host.api(`session/${owner}/synthetic`, mixedReport)
+    hostModel.queueCall("coordinator_plan", {}) // Finish the held model step before the report enters context.
+    for (const text of humanTexts) hostModel.queueCall("send_thread", { worker: b.worker, session: b.session, text })
+  } finally {
+    releaseHuman()
+  }
+  await idle(host, owner)
+  await idle(second, b.session)
+  const timeline = await messages(host, owner)
+  const reportAt = timeline.findIndex(message => message.id === mixedReport.id)
+  assert.ok(reportAt >= 0)
+  const sends = timeline.slice(0, reportAt).flatMap(message => message.content ?? [])
+    .filter(part => part.name === "send_thread" && part.state.input.text.startsWith("HUMAN_FOLLOWUP:"))
+  assert.equal(sends.length, 2)
+  const followUps = (await messages(second, b.session, "user")).filter(message => message.text.startsWith("HUMAN_FOLLOWUP:"))
+  assert.deepEqual(followUps.map(message => message.text).reverse(), humanTexts)
+  assert.equal(new Set(followUps.map(message => message.id)).size, 2)
+  assert.ok(followUps.every(message => message.metadata?.source === undefined))
+
   for (const thread of [a, b]) {
     assert.equal(JSON.parse(await readFile(join(thread.path, "metadata.json"))).resolvedAt, null)
   }

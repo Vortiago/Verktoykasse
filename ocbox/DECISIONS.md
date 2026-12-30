@@ -118,12 +118,34 @@ Keep the README short. It describes current behaviour and usage. Track pending w
 
 ## 30 December 2026: background thread reports
 
-Opt in with one host `ocbox.sh reports` process. It discovers existing host worker records and requests a narrow, location-scoped [plugin RPC](https://opencode.ai/docs/build/plugins/rpc) for each owned thread. Nothing runs in the TUI or in a location timer. Each scan can reload an evicted Coordinator location. The worker's loopback OpenCode API does not use the evictable inference relay; `send_thread` retains its existing relay activation.
+Opt in with one host `ocbox.sh reports` process.
+It discovers host worker records and calls a location-scoped [plugin RPC](https://opencode.ai/docs/build/plugins/rpc) for each owned thread.
+Each scan can reload an evicted Coordinator location. The worker's loopback OpenCode API is independent of the inference relay.
+`send_thread` retains its existing relay activation.
 
-On first start, record the report cutoff. Existing waits on first contact are baselined because OpenCode 2.6.7 permission records have no timestamp. Reconcile native idle markers and pending permission IDs, ignoring worker sidecar turns. Keep one pending notice and its cursor in the host worker record, independent of resolution. Recheck owner, container and session before admitting it. Recovery reads the latest 64 worker messages and up to 32 simultaneous waits; an outage longer than that history window can omit older turns. Permission waits that disappear between reads are not replayed.
+On first start, record the report cutoff. Skip waits already present on first contact: OpenCode 2.6.7 permission records have no timestamp.
+Reconcile idle markers and pending permission IDs. Ignore worker sidecar turns.
+Keep one pending notice and its cursor in the host worker record, independent of resolution.
+Recheck owner, container and session before delivery.
 
-The [OpenCode V2 API](https://opencode.ai/docs/build/api) accepts caller-supplied message IDs for idempotent synthetic admissions. Use a stable ID per worker, session, owner and event with `delivery: "steer"`. Keep the notice pending until it leaves the native inbox. If a restart leaves a steer pending in an idle session, a duplicate admission returns the item without waking it in 2.6.7. Cancel only that exact undelivered item and re-admit the same ID. If it arrived during recovery, cancellation is a no-op and re-admission deduplicates. This never interrupts a run or queues a user prompt.
+Buffer at most 4 MiB of JSON per worker API response, with a five-second timeout for each read.
+Try up to 64 recent messages and shrink oversized pages to 16, 4, 2 or 1 message.
+Keep the smaller limit for a minute before retrying a wider page. If one message still exceeds the cap, look for the newest idle marker by itself.
+For a turn that began before the page, look back up to 16 user messages and 32 idle markers to find its opening prompt.
+Turns outside the resulting window can be missed, as can successful replies whose final text will not fit.
+Track up to 32 simultaneous permission waits. A wait that clears between scans is not replayed.
 
-Tag automatic answers with the same ID in the worker service so a repeated tool call cannot submit twice. An automatic answer's completion is reportable, but cannot trigger another automatic answer. Include the worker, session and branch in both text and metadata; quote only a short reply and omit permission resources and raw errors.
+The [OpenCode V2 API](https://opencode.ai/docs/build/api) accepts caller-supplied IDs for idempotent synthetic admissions.
+Use a stable ID per worker, session, owner and event with `delivery: "steer"`. Keep the notice pending until it leaves the native inbox.
+In 2.6.7, a retry returns an already-pending steer without waking an idle session.
+Cancel only that undelivered item and re-admit the same ID. If it arrived during recovery, cancellation is a no-op and re-admission deduplicates.
 
-The API has no conditional-agent field for synthetic admission. Recheck the registered restricted Coordinator and selected agent just before admission. The [server context hook](https://opencode.ai/docs/build/plugins/server#model-requests) aborts report-only requests if an agent switch raced admission; a human turn in another agent continues without the report text. A raced admission can still appear in the original session transcript. No report wakes a new or custom Coordinator session that has never used ocfleet's restricted agent. The private server test checks actual provider calls, inbox delivery, tool replies and retries against OpenCode 2.6.7.
+Use the report ID for answers during report-only Coordinator turns. Their completion can be reported, but cannot trigger another automatic answer.
+Human-directed turns keep ordinary follow-up IDs and metadata, even when a report arrives mid-turn.
+Include the worker, session and branch in both text and metadata. Quote up to 1,600 characters of the reply. Omit permission resources and raw errors.
+
+The API has no conditional-agent field for synthetic admission. Recheck the registered restricted Coordinator and selected agent before admission.
+If an agent switch races admission, the [server context hook](https://opencode.ai/docs/build/plugins/server#model-requests) aborts a report-only request.
+A human turn in another agent continues without the report text. A raced admission can still appear in the original session transcript.
+No report wakes a session that has never used ocfleet's restricted Coordinator agent.
+The private server tests exercise provider calls, delivery, follow-ups and retries against OpenCode 2.6.7.

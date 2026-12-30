@@ -1,3 +1,4 @@
+// Read trusted worker bindings and store report state on the host.
 import { lstat, readFile, rename, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"

@@ -9,7 +9,11 @@ done
 bash test-image.sh
 bash test-guards.sh
 bash test-workspace.sh
+node_typescript=false
 if command -v node >/dev/null && node -p 'process.features.typescript' | grep -Eq 'strip|transform'; then
+  node_typescript=true
+fi
+if "$node_typescript"; then
   bash test-backup.sh
 else
   echo 'skip: the offline Git proxy test needs Node with TypeScript support'
@@ -17,8 +21,10 @@ fi
 bash test-monitor.sh
 bash test-messages.sh
 bash test-review.sh
-if command -v opencode >/dev/null && command -v node >/dev/null; then
+if command -v opencode >/dev/null && "$node_typescript"; then
   node --test coordinator-server.mjs
+else
+  echo 'skip: the private server tests need OpenCode and Node with TypeScript support'
 fi
 if command -v tmux >/dev/null && command -v opencode >/dev/null; then
   bash test-tui.sh

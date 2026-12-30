@@ -129,8 +129,8 @@ export async function registerCoordinator(ctx: Plugin.Context, launcher = launch
     isCoordinator,
     async answerID(call: ToolContext, target: Target) {
       if (!isCoordinator(call.agent)) return
-      const { reports } = await activeReports(ctx, call.sessionID)
-      return replyTo(reports, target)?.id
+      const { reports, human } = await activeReports(ctx, call.sessionID)
+      if (!human) return replyTo(reports, target)?.id
     },
   }
 }

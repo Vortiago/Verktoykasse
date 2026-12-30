@@ -1,3 +1,4 @@
+// Use the local OpenCode CLI for host service discovery and authentication.
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 

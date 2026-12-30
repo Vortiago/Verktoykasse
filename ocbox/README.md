@@ -54,8 +54,9 @@ A follow-up reopens the assignment when the thread accepts it.
 
 ## Receive reports with the terminal closed
 
-On the host, opt in by running `bash "$launcher" reports` with Node.js 24 or later and the ocfleet plugin installed globally in OpenCode.
-Keep that process running. Use `Ctrl+C` or send it `SIGTERM` to stop it; to survive terminal closure, start it with `nohup` and save its PID:
+On the host, opt in with `bash "$launcher" reports`.
+It requires Node.js 24 or later and the ocfleet plugin installed globally in OpenCode.
+Use `Ctrl+C` to stop it in the foreground. To keep it running after terminal closure, use `nohup` and save its PID:
 
 ```bash
 nohup bash "$launcher" reports >"$HOME/ocfleet-reports.log" 2>&1 </dev/null &
@@ -63,9 +64,10 @@ reports_pid=$!
 # To stop it: kill "$reports_pid"
 ```
 
-The process reports new finished, failed or interrupted turns and pending permission waits to the original session when it is using **Coordinator**.
-Coordinator can answer a thread's question. Permission decisions still require a person, and reports leave assignments open.
-The first run skips old replies and baselines existing permission waits. Restarting resumes from the saved cursors.
+The process reports new turn outcomes and pending permission waits to the thread's original **Coordinator**.
+Coordinator can answer a thread's question. Permission decisions still require a person. Reports leave assignments open.
+The first run skips old replies and existing waits. Restarting resumes from the saved cursors.
+Recovery scans up to 64 recent messages per thread and narrows the page when logs are large.
 
 ## Launcher commands
 

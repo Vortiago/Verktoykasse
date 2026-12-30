@@ -1,3 +1,4 @@
+// Admit reports only to the worker's original restricted Coordinator.
 import type { Plugin } from "@opencode/plugin"
 import { Rpc } from "@opencode/plugin/rpc"
 import { hostAPI } from "./host.ts"
