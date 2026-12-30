@@ -660,19 +660,21 @@ send_automatic_answer() {
 }
 
 send_question_submission() {
-  local id=$1 body last
+  local id=$1 request admission meta
   [[ -n ${OPENCODE_SESSION_ID:-} && -n ${OCBOX_SESSION:-} ]] || fail 'expected an owned thread'
   endpoint=$(worker_endpoint)
-  last=$(jq -ce 'select(.resolvedAt == null) | .lastResolvedAt // 0' "$record/metadata.json") ||
-    fail 'the assignment is resolved'
-  body=$(jq -ce --arg id "$id" --arg owner "$owner" --arg session "$session" --arg container "$container" --argjson last "$last" '
+  meta=$(jq -c '{resolvedAt, last:(.lastResolvedAt // .resolvedAt // 0)}' "$record/metadata.json")
+  request=$(jq -ce --arg id "$id" --arg owner "$owner" --arg session "$session" --arg container "$container" --argjson meta "$meta" '
     select(.thread.owner == $owner and .thread.session == $session and .thread.container == $container)
-    | .deliveries[$id] | select(.at > $last and .body.id == $id) | .body
+    | .deliveries[$id] | select(.at > $meta.last and .body.id == $id and ($meta.resolvedAt == null or .reopen == true))
   ' "$record/questions.json") || fail 'no current submission for that question'
   if [[ -f $record/route.json ]]; then activate_proxy; fi
   same_thread
-  api "session/$session/prompt" --json @- <<<"$body" |
-    jq -ec --arg id "$id" --arg session "$session" '.data | select(.id == $id and .sessionID == $session) | {id,sessionID}'
+  admission=$(jq -c .body <<<"$request" | api "session/$session/prompt" --json @- |
+    jq -ec --arg id "$id" --arg session "$session" '.data | select(.id == $id and .sessionID == $session) | {id,sessionID}') ||
+    fail 'could not confirm thread submission'
+  if jq -e '.reopen == true' <<<"$request" >/dev/null; then reopen_thread; fi
+  echo "$admission"
 }
 
 # shellcheck source=coordinator/review.sh

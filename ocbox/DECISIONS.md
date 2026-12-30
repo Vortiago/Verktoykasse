@@ -165,16 +165,21 @@ The private server tests exercise provider calls, delivery, follow-ups and retri
 ## Question cards
 
 Use the trusted host's `/threads` conversation and the OpenCode Coordinator composer.
-The [TUI plugin](https://opencode.ai/docs/build/plugins/cli) renders cards above the native composer. It does not replace it.
+The [TUI plugin](https://opencode.ai/docs/build/plugins/cli) shows one line per card above the native composer. It does not replace it.
+While open, refresh up to eight worker records per scan through the existing loopback API. This reads questions without waking a model.
+Keep saved cards available when a worker is unreachable. Hold earlier reports ahead of newer questions.
 The worker's `ask_question` returns ordinary tool output. It does not use a form, ask for permission, or access a new host endpoint.
 The host reconciles that output from the already-bound worker session. Native worker prompts provide no trusted human authorship.
 
 The host binds the record to the owner, worker and original session. Lock the same record as launcher resolution before accepting a choice.
 The first eligible choice wins. Record its author and admit its worker submission with a stable ID, so retries do not resume twice.
 Send the complete human instruction with the choice, without asking for the text again or replacing the original Coordinator prompt.
-Clear option phrases and unambiguous “yes to all” are supported. Ambiguous instructions leave cards open.
+Only an admitted Coordinator user prompt can answer through implicit chat. The pre-admission hook marks a candidate without sending anything.
+Use a subject or named card, and require explicit codes for bulk Coordinator replies. A trusted thread draft keeps the card group visible when typing began.
+Keep ambiguous instructions in the original conversation. A Coordinator tool cannot resend an input already forwarded by the host.
 
-Coordinator answers cite a stored user instruction, an agreed plan or the host-verified branch. A question whose origin is uncertain needs the user.
+A Coordinator answer cites a complete relevant user instruction or the host-verified branch. Free-form plans, missing history and later conflicts do not authorise a choice.
+Store the evidence in the host record; do not send it to the worker. A question whose origin is uncertain needs the user.
 A new question after a Coordinator answer also needs the user; previously open independent cards keep their own state.
 An explicit resolution retires open cards. Reopening does not revive them. Pending worker submissions cannot cross a later resolution.
 

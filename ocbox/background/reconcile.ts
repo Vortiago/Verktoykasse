@@ -137,12 +137,13 @@ export async function reconcile(
     delete cursor.pending
   }
 
-  const { created, messages, hasOlder, requests, previousUser, pageHint, gapAfter } =
+  const { created, title, messages, hasOlder, requests, previousUser, pageHint, gapAfter } =
     await readWorker(thread, signal, cursor.pageHint, cursor.turn?.at ?? since)
+  let firstNew = queue.length
   const sawQuestion = messages.some(message => message.content?.some(part => part.name === "ask_question"))
   if (sawQuestion || existsSync(join(state, thread.worker, "questions.json"))) {
     const earlier = sawQuestion && hasOlder && messages.length ? await previousUser(messages.at(-1)!.time.created) : undefined
-    await observeQuestions(thread, messages, earlier ?? undefined)
+    await observeQuestions(thread, messages, earlier ?? undefined, title)
     if (existsSync(join(state, thread.worker, "questions.json"))) {
       await retrySubmissions(thread, signal)
       const cards = await cardsFor(thread)
@@ -151,6 +152,7 @@ export async function reconcile(
         const item = queue[i]
         if (item.kind === "question" && !open.some(card => card.id === item.card.id)) queue.splice(i, 1)
       }
+      firstNew = queue.length
       const seen = cursor.questions = (cursor.questions ?? []).filter(id => cards.some(card => card.id === id))
       let outstanding = queue.filter(notice => notice.kind === "question").length
       for (const card of open) {
@@ -217,6 +219,11 @@ export async function reconcile(
   }
   if (waitOverflow) flagOverflow("permission", waitOverflow)
   else if (requests) delete overflow.permission
+  // Order only this scan's observations. Never reorder an earlier or in-flight batch.
+  const added = queue.splice(firstNew)
+  const time = (notice: Notice) => notice.kind === "turn" ? notice.turn.at :
+    notice.kind === "question" ? notice.card.openedAt : notice.kind === "gap" ? 0 : Number.MAX_SAFE_INTEGER
+  queue.push(...added.sort((a, b) => time(a) - time(b)))
   signal.throwIfAborted()
   if (!sameBinding(await binding(thread.worker), thread)) return "stale"
   if (JSON.stringify(cursor) !== saved) await save(path, cursor)

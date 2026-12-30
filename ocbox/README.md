@@ -76,8 +76,9 @@ Recovery scans up to three pages of 64 recent messages per thread and narrows pa
 An owned thread can ask a question with options and keep working. Answer on its card or in the Coordinator's normal chat.
 To chat directly with the thread, open `/threads`, then **Open conversation** (`o`). This is the trusted host view.
 For example, “Use JSON for the export and add a test” answers an unambiguous JSON choice and sends the full instruction once.
+In Coordinator chat, name the subject or include the question code. For bulk replies, list the codes: `Yes to all: #12ab34cd, #56ef78ab`.
 Raw worker API prompts do not settle cards. Permission requests still use the permission controls.
-Open the thread conversation to discover cards manually, or use the existing reports process for unattended delivery.
+The open Coordinator terminal discovers cards on refresh. Use `/threads` for full cards or the existing reports process for unattended delivery.
 Rebuild the project image before launching new profiled threads with `ask_question`.
 
 ## Launcher commands

@@ -53,3 +53,13 @@ page=$(jq -cn '{data:[{type:"user",text:("a"*14000)},{type:"assistant",content:[
 conversation ocbox-12345678 | jq -e '
   [.data[].text | length] == [12000,12000] and .data[0].truncated and (.data[1] | has("truncated") | not)' >/dev/null
 echo 'ok: Coordinator conversation pages omit tool logs and flag shortened messages'
+
+page=$(jq -ec --argjson limit 5 -f ../messages.jq <<'JSON'
+{"data":[{"id":"msg_answer","type":"user","text":"Accepted option",
+  "metadata":{"source":"ocfleet.question-answer","author":"unverified","evidence":"private"}}]}
+JSON
+)
+conversation ocbox-12345678 | jq -e '
+  .data == [{id:"msg_answer",type:"synthetic",text:"Accepted option",source:"ocfleet.question-answer"}]
+' >/dev/null
+echo 'ok: forwarded answers are not passed off as ordinary human prompts'

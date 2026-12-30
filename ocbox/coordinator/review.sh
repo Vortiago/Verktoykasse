@@ -22,6 +22,7 @@ coordinator_overview() {
   projects=$(approved_projects | jq -cs .)
   monitor "$1" | jq -cs --argjson projects "$projects" '
     {$projects,threads:map({worker,session,title,headline,status,activity,queued,lastOutcome,resolvedAt,model,branch,allowWork,
+      needsAnswer:(.needsAnswer // 0),
       completed:([.tasks[] | select(.status == "completed")]|length),total:(.tasks|length)})}'
 }
 
@@ -29,8 +30,9 @@ conversation() {
   # The dashboard needs tool logs. The coordinator needs only the exchange with the thread.
   messages "$1" "${OPENCODE_SESSION_ID:-}" "${OCBOX_SESSION:-}" "${@:2}" | jq -ec --argjson size "$review_page_size" '
     .data |= [
-      .[] | select(.type == "assistant" or (.type == "user" and .metadata.source == null))
+      .[] | select(.type == "assistant" or (.type == "user" and .metadata.source != "tasklist-sidecar"))
       | {id,type,text:(.text // ([.content[]? | select(.type == "text") | .text] | join("\n")))}
+        + if .metadata.source != null then {type:"synthetic", source:.metadata.source} else {} end
       | select(.text != "")
     ]
     | if ([.data[].text | length] | add) > $size then

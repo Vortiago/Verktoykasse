@@ -5,8 +5,8 @@ import type { MouseEvent, TextareaRenderable } from "@opentui/core"
 import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js"
 import { isResolved, progress, resolutionAction, taskLabels, threadTitle, watchWorkers, type Worker } from "./sidebar.ts"
 import { setResolution, type Target } from "./threads.ts"
-import { coordinatorCards, draftID, threadChat, threadView, userChoice } from "./questions/host.ts"
-import type { CardView } from "./questions/state.ts"
+import { coordinatorCards, draftID, refreshCoordinatorCards, threadChat, threadView, userChoice, visibleQuestionLimit } from "./questions/host.ts"
+import { questionCode, type CardView } from "./questions/state.ts"
 
 const panelName = "ocbox.workers"
 
@@ -42,7 +42,9 @@ function Status(props: { worker: Worker }) {
     if (props.worker.tasks.some(task => task.status === "blocked")) return text.feedback.warning.base
     return text.muted
   }
-  return <text selectable={false} fg={colour()} wrapMode="none" truncate>{progress(props.worker)}</text>
+  return <text selectable={false} fg={colour()} wrapMode="none" truncate>
+    {props.worker.needsAnswer ? `Needs answer · ${progress(props.worker)}` : progress(props.worker)}
+  </text>
 }
 
 function QuestionCard(props: { card: CardView, choose: (option: string) => Promise<void> }) {
@@ -57,7 +59,7 @@ function QuestionCard(props: { card: CardView, choose: (option: string) => Promi
   }
   return (
     <box flexShrink={0}>
-      <text>{props.card.text}</text>
+      <text>{questionCode(props.card)} {props.card.text}</text>
       <Show when={props.card.state === "open"}>
         <box flexDirection="row" flexWrap="wrap" gap={1}>
           <text fg={context.theme.text.feedback.warning.base}>Needs your answer</text>
@@ -78,35 +80,65 @@ function QuestionCard(props: { card: CardView, choose: (option: string) => Promi
 function CoordinatorCards(props: { owner: string }) {
   const context = usePlugin()
   const [cards, setCards] = createSignal<Awaited<ReturnType<typeof coordinatorCards>>>([])
-  async function refresh() {
-    const owner = props.owner
-    const result = await coordinatorCards(owner).catch(() => [])
-    if (props.owner === owner) setCards(result)
-  }
+  let refreshNow = async () => {}
   createEffect(() => {
     const owner = props.owner
+    const stop = new AbortController()
+    let offset = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let refreshing = false
     setCards([])
+    async function refresh() {
+      if (refreshing || stop.signal.aborted) return
+      refreshing = true
+      clearTimeout(timer)
+      try {
+        const result = await refreshCoordinatorCards(owner, stop.signal, offset)
+        if (!stop.signal.aborted) {
+          offset = result.next
+          setCards(result.cards)
+        }
+      } catch { /* Leave the last good display available. */ }
+      finally { refreshing = false }
+      if (!stop.signal.aborted) timer = setTimeout(() => void refresh(), 5_000)
+    }
+    refreshNow = refresh
     void refresh()
-    const timer = setInterval(() => { if (props.owner === owner) void refresh() }, 5_000)
-    onCleanup(() => clearInterval(timer))
+    onCleanup(() => { stop.abort(); clearTimeout(timer) })
   })
   async function answer(target: Target, id: string, option: string) {
     const route = context.ui.router.current()
     if (route.type !== "session" || route.sessionID !== props.owner) return
-    try { await userChoice(route.sessionID, target, id, option) } finally { await refresh() }
+    try { await userChoice(route.sessionID, target, id, option) } finally { await refreshNow() }
   }
   const pending = () => cards().filter(item => item.card.state === "open")
-  const visible = () => [...pending().slice(0, 4), ...cards().filter(item => item.card.state !== "open").slice(-1)]
+  const visible = () => pending().length ? pending().slice(0, visibleQuestionLimit) : cards().filter(item => item.card.state !== "open").slice(-1)
   return (
-    <box>
+    <Show when={visible().length}>
+    <box height={visible().length} flexShrink={0} overflow="hidden">
       <For each={visible()}>{item => (
-        <box>
-          <text fg={context.theme.text.muted}>{item.target.worker} · /threads</text>
-          <QuestionCard card={item.card} choose={option => answer(item.target, item.card.id, option)} />
+        <box height={1} flexShrink={0} flexDirection="row" overflow="hidden">
+          <text flexGrow={1} flexShrink={1} minWidth={0} wrapMode="none" truncate
+            fg={context.theme.text.muted}>{questionCode(item.card)} {item.title} · {item.card.text}</text>
+          <Show when={item.card.state === "open"} fallback={<text wrapMode="none" truncate>
+            {item.card.answer ? `${item.card.answer.option} · ${item.card.answer.author === "coordinator" ? "Coordinator" : "User"}` : "Retired"}
+          </text>}>
+            <text selectable={false} onMouseUp={click(() => void (async () => {
+              const route = context.ui.router.current()
+              if (route.type !== "session" || route.sessionID !== props.owner) return
+              const option = await context.ui.dialog.select({ title: item.card.text,
+                options: item.card.options.map(value => ({ title: value, value })) })
+              if (option && route.sessionID === props.owner) {
+                try { await answer(item.target, item.card.id, option) }
+                catch (error) { context.ui.toast.show({ variant: "error", message: error instanceof Error ? error.message : "Could not answer" }) }
+              }
+            })())}>[Options]</text>
+          </Show>
+          <text fg={context.theme.text.muted} wrapMode="none"> · /threads</text>
         </box>
       )}</For>
-      <Show when={pending().length > 4}><text>{pending().length - 4} more in /threads</text></Show>
     </box>
+    </Show>
   )
 }
 
@@ -117,15 +149,23 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void }) 
   const controller = new AbortController()
   let editor: TextareaRenderable | undefined
   let draft: { id: string, text: string, cards: string[] } | undefined
+  let draftCards: string[] | undefined
+  let refreshing = false
+  function rememberCards() {
+    if (!editor?.plainText.trim()) draftCards = undefined
+    else draftCards ??= contents()?.cards.filter(card => card.state === "open").map(card => card.id) ?? []
+  }
   function selected() {
     return !controller.signal.aborted && context.ui.panel.current()?.sessionID === props.owner
   }
   async function refresh() {
-    if (!selected()) return
+    if (!selected() || refreshing) return
+    refreshing = true
     try {
       const view = await threadView(props.owner, props.thread, controller.signal)
       if (selected()) setContents(previous => ({ ...view, conversation: view.connected ? view.conversation : previous?.conversation ?? [] }))
     } catch { /* Keep the last readable conversation during a reconnect. */ }
+    finally { refreshing = false }
   }
   const timer = setInterval(() => void refresh(), 5_000)
   onCleanup(() => { clearInterval(timer); controller.abort() })
@@ -133,8 +173,7 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void }) 
   async function send() {
     const text = editor?.plainText
     if (!selected() || sending() || !text?.trim()) return
-    if (draft?.text !== text) draft = { id: draftID(), text,
-      cards: contents()?.cards.filter(card => card.state === "open").map(card => card.id) ?? [] }
+    if (draft?.text !== text) draft = { id: draftID(), text, cards: draftCards ?? [] }
     setSending(true)
     try {
       await threadChat(props.owner, props.thread, draft.id, text, draft.cards)
@@ -152,13 +191,13 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void }) 
     <box flexGrow={1} paddingX={1}>
       <text selectable={false} onMouseUp={click(props.back)}>Back · {threadTitle(props.thread)} · {props.thread.worker}</text>
       <Show when={contents()?.connected === false}><text>Worker unavailable · showing saved cards</text></Show>
-      <scrollbox flexGrow={1}>
-        <For each={contents()?.conversation}>{message => <text>{message.role === "user" ? "Input" : "Thread"}: {message.text}</text>}</For>
+      <scrollbox flexGrow={1} flexShrink={1} minHeight={0}>
+        <For each={contents()?.conversation}>{message => <text>{message.role}: {message.text}</text>}</For>
         <For each={contents()?.cards}>{card => <QuestionCard card={card} choose={async option => {
           if (selected()) try { await userChoice(props.owner, props.thread, card.id, option) } finally { await refresh() }
         }} />}</For>
       </scrollbox>
-      <textarea ref={node => { editor = node }} height={3} focused
+      <textarea ref={node => { editor = node }} height={3} flexShrink={0} focused onContentChange={rememberCards}
         placeholder="Message this thread · Enter to send"
         keyBindings={[
           { name: "return", action: "submit" },

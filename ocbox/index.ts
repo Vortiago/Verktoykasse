@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url"
 import { Plugin, Skill } from "@opencode/plugin"
 import { registerDelivery } from "./background/delivery.ts"
 import { registerCoordinator } from "./coordinator/agent.ts"
-import { coordinatorChat } from "./questions/host.ts"
+import { chatCandidateKey } from "./questions/host.ts"
+import { coordinatorCandidate } from "./questions/state.ts"
 import { launcherPath, registerThreads } from "./threads.ts"
 
 export default Plugin.define({
@@ -16,7 +17,14 @@ export default Plugin.define({
     await registerThreads(ctx, launcherPath, answerID)
     await registerDelivery(ctx, isCoordinator)
     await ctx.session.hook("prompt", async event => {
-      if (!event.metadata?.source) await coordinatorChat(event.sessionID, event.messageID, event.prompt.text)
+      // The prompt hook runs before admission. Mark a candidate; only the model
+      // context of the admitted native user message may settle or dispatch it.
+      if (event.metadata) delete event.metadata[chatCandidateKey]
+      if (event.metadata?.source || !coordinatorCandidate(event.prompt.text)) return
+      const session = await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined)
+      if (session?.agent && isCoordinator(session.agent) && !session.time.archived) {
+        event.metadata = { ...event.metadata, [chatCandidateKey]: event.messageID }
+      }
     })
     await ctx.skill.transform(editor => {
       if (editor.get("ocfleet")) return

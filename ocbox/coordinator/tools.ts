@@ -3,7 +3,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { assertPermission, checkTarget, invoke, thread, type Target } from "../threads.ts"
 import { deliverSubmission } from "../questions/host.ts"
-import { cardsFor, ownedThread, submit } from "../questions/state.ts"
+import { cardsFor, instructionEvidence, ownedThread, submit, type Evidence } from "../questions/state.ts"
 
 export const coordinatorTools = new Set(["list_threads", "thread_messages", "thread_review", "coordinator_plan", "answer_question"])
 const maxPlanLength = 32_000
@@ -22,7 +22,7 @@ export async function registerCoordinatorTools(ctx: Plugin.Context, launcher: st
   await ctx.tool.transform(editor => {
     editor.add({
       name: "answer_question",
-      description: "Answer one open question from its sending thread as Coordinator. Cite an exact excerpt of a user instruction or agreed plan, or the verified fact 'Thread branch: ocfleet/…'. Leave uncertain decisions to the user.",
+      description: "Answer one open question from its sending thread as Coordinator. Quote the full relevant user instruction, or the verified fact 'Thread branch: ocfleet/…'. Leave uncertain decisions to the user.",
       options: { codemode: false },
       input: {
         type: "object", additionalProperties: false, required: ["worker", "session", "card", "option", "evidence"],
@@ -39,15 +39,19 @@ export async function registerCoordinatorTools(ctx: Plugin.Context, launcher: st
           throw new Error("That question requires the user or is no longer open")
         }
         const excerpt = evidence?.trim()
-        if (!excerpt || excerpt.length > 480 || !excerpt.toLowerCase().includes(option.toLowerCase()) ||
-            /\b(?:not|or|instead of)\b/i.test(excerpt)) throw new Error("Quote the instruction that settles this choice")
-        const history = await ctx.session.context({ sessionID: call.sessionID })
-        const plan = await ctx.storage.get(`plan:${call.sessionID}`)
-        const verified = history.some(message => message.type === "user" && !message.metadata?.source && message.text.includes(excerpt)) ||
-          typeof plan === "string" && plan.includes(excerpt) ||
-          (excerpt === `Thread branch: ocfleet/${owned.worker.slice(6)}` && option === `ocfleet/${owned.worker.slice(6)}`)
-        if (!verified) throw new Error("No matching instruction or agreed plan was found")
-        const id = await submit(owned, { key: `automatic:${card}`, choices: [{ id: card, option }], author: "coordinator" })
+        if (!excerpt || excerpt.length > 480) throw new Error("Quote the instruction that settles this choice")
+        const branch = `ocfleet/${owned.worker.slice(6)}`
+        let verified: Evidence | undefined
+        if (excerpt === `Thread branch: ${branch}` && option === branch && /\bbranch\b/i.test(question.text)) {
+          verified = { kind: "branch", text: excerpt }
+        } else {
+          const history = await ctx.session.context({ sessionID: call.sessionID })
+          const recent = history.slice(history.findLastIndex(message => message.type === "compaction") + 1)
+          verified = instructionEvidence(question, option, excerpt, recent.flatMap(message =>
+            message.type === "user" && !message.metadata?.source ? [{ id: message.id, text: message.text }] : []))
+        }
+        if (!verified) throw new Error("No current, unambiguous instruction supports that choice")
+        const id = await submit(owned, { key: `automatic:${card}`, choices: [{ id: card, option }], author: "coordinator", evidence: verified })
         if (id) await deliverSubmission(owned, id, call.signal)
         return result({ card, option, author: "coordinator" })
       },

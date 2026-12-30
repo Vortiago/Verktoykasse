@@ -58,7 +58,7 @@ export async function readWorker(thread: Binding, signal: AbortSignal, hint: Pag
       }
     }
   }
-  const { data } = await get<{ data: { id: string, location: { directory: string }, time: { created: number } } }>()
+  const { data } = await get<{ data: { id: string, title?: string, location: { directory: string }, time: { created: number } } }>()
   if (data.id !== thread.session || data.location.directory !== "/workspace") throw new Error("Worker session binding changed")
   const now = Date.now()
   const remembered = hint && hint.retryAt > now && pageSizes.includes(hint.size) ? hint : undefined
@@ -87,7 +87,7 @@ export async function readWorker(thread: Binding, signal: AbortSignal, hint: Pag
   let markers: Promise<{ data: Message[] }> | undefined
   const idleMarkers = () => markers ??= get<{ data: Message[] }>("/message?type=idle&order=desc&limit=32")
   return {
-    created: data.time.created, messages, hasOlder: !page || !!next, pageHint,
+    created: data.time.created, title: typeof data.title === "string" ? data.title : undefined, messages, hasOlder: !page || !!next, pageHint,
     requests: Array.isArray(requests) ? requests.filter(request => request?.sessionID === thread.session) : undefined,
     async gapAfter(after: number, before: number) {
       const result = await idleMarkers().catch(() => undefined)

@@ -707,15 +707,18 @@ exec "${cli}" "$@"
     const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", `
       const [module, method, input] = process.argv.slice(1)
       const values = JSON.parse(input)
-      if (method === "threadView") values.push(AbortSignal.timeout(8000))
+      if (method === "threadView" || method === "refreshCoordinatorCards") values.push(AbortSignal.timeout(8000))
       console.log(JSON.stringify(await (await import(module))[method](...values) ?? null))
     `, hostView, method, JSON.stringify(args)], { env: launcherEnv })
     return JSON.parse(stdout)
   }
-  async function ask(server, model, thread, ...questions) {
+  async function raise(server, model, thread, ...questions) {
     for (const question of questions) model.queueCall("ask_question", question)
     await server.api(`session/${thread.session}/prompt`, { text: "Work independently and ask about the choice." })
     await idle(server, thread.session)
+  }
+  async function ask(server, model, thread, ...questions) {
+    await raise(server, model, thread, ...questions)
     return (await trustedUI("threadView", owner, thread)).cards
   }
   await host.api(`session/${owner}/agent`, { agent: "coordinator" })
@@ -723,9 +726,18 @@ exec "${cli}" "$@"
   await idle(host, owner)
   await host.api(`session/${owner}/agent`, { agent: "plan" })
   const format = { text: "What format should the export use?", options: ["JSON", "CSV"] }
-  const [aFormat, archiveFormat] = await ask(first, firstModel, a, format,
+  await raise(first, firstModel, a, format,
     { text: "What format should the archival export use?", options: format.options })
-  const [bFormat] = await ask(second, secondModel, b, format)
+  await raise(second, secondModel, b, format)
+  const beforeDiscovery = hostModel.requests.length
+  await rm(a.portFile)
+  const discovered = await trustedUI("refreshCoordinatorCards", owner)
+  const [bFormat] = discovered.cards.filter(item => item.target.worker === b.worker).map(item => item.card)
+  assert.equal(discovered.cards.find(item => item.card.id === bFormat.id).title, "Fixture assignment")
+  await a.connect()
+  const [aFormat, archiveFormat] = (await trustedUI("refreshCoordinatorCards", owner)).cards
+    .filter(item => item.target.worker === a.worker).map(item => item.card)
+  assert.equal(hostModel.requests.length, beforeDiscovery)
   assert.ok(aFormat && bFormat && aFormat.id !== bFormat.id)
   assert.equal(displayed().needsAnswer, 1)
   await assert.rejects(trustedUI("userChoice", watcher, b, bFormat.id, "JSON"), /does not belong/)
@@ -743,13 +755,20 @@ exec "${cli}" "$@"
   }
   await host.api(`session/${owner}/agent`, { agent: "coordinator" })
   await startReport(a)
-  await report(a, new RegExp(aFormat.id))
+  const questionReport = await report(a, new RegExp(aFormat.id))
+  assert.ok(questionReport.text.indexOf("STALE_REPORT_MARKER") >= 0 &&
+    questionReport.text.indexOf("STALE_REPORT_MARKER") < questionReport.text.indexOf(aFormat.id))
   await idle(host, owner)
   await eventually("Coordinator answer and automatic follow-up", async () =>
     (await trustedUI("threadView", owner, a)).cards.length === 3)
   const [aAnswer, archivedAnswer, automaticFollowUp] = (await trustedUI("threadView", owner, a)).cards
   assert.equal(aAnswer.answer.author, "coordinator")
   assert.equal(archivedAnswer.answer.author, "coordinator")
+  assert.equal((await trustedUI("threadView", owner, a)).conversation
+    .find(message => message.id === aAnswer.answer.promptID).role, "Coordinator")
+  const audit = JSON.parse(await readFile(join(a.path, "questions.json"))).evidence[aAnswer.id]
+  assert.equal(audit.text, "Use JSON for the export.")
+  assert.match(audit.messageID, /^msg_/)
   assert.equal(automaticFollowUp.needsUser, true)
   await idle(first, a.session)
 
@@ -775,12 +794,34 @@ exec "${cli}" "$@"
   assert.equal((await trustedUI("threadView", owner, b)).cards.filter(card => card.state === "open").length, 2)
   await second.api(`session/${b.session}/permission`, { action: "read", resources: ["/workspace/CONTEXT.md"] })
   const unrelatedPermission = (await second.api(`session/${b.session}/permission`)).data[0]
-  await host.api(`session/${owner}/agent`, { agent: "build" })
+  const group = `Yes to all: ${repeated.filter(card => card.state === "open").map(card => `#${card.id.slice(-8)}`).join(", ")}`
+  for (const agent of ["build", "plan"]) {
+    await host.api(`session/${owner}/agent`, { agent })
+    await host.api(`session/${owner}/prompt`, { text: group })
+    await idle(host, owner)
+    assert.equal((await trustedUI("threadView", owner, b)).cards.filter(card => card.state === "open").length, 2)
+  }
+  await host.api(`session/${owner}/agent`, { agent: "coordinator" })
   await host.api(`session/${owner}/prompt`, { text: "yes to all" })
+  await idle(host, owner)
+  assert.equal((await trustedUI("threadView", owner, b)).cards.filter(card => card.state === "open").length, 2)
+  const unprocessed = (await host.api(`session/${owner}/prompt`, { text: group, resume: false })).data
+  assert.equal((await trustedUI("threadView", owner, b)).cards.filter(card => card.state === "open").length, 2)
+  await ask(second, secondModel, b, { text: "Add an appendix?", options: yesNo },
+    { text: "Add diagrams?", options: yesNo }, { text: "Include a glossary?", options: yesNo })
+  await host.api(`session/${owner}/inbox/${unprocessed.id}`, undefined, "DELETE")
+  const oversizedGroup = `Yes to all: ${(await trustedUI("threadView", owner, b)).cards
+    .filter(card => card.state === "open").map(card => `#${card.id.slice(-8)}`).join(", ")}`
+  await host.api(`session/${owner}/prompt`, { text: oversizedGroup })
+  await idle(host, owner)
+  assert.equal((await trustedUI("threadView", owner, b)).cards.filter(card => card.state === "open").length, 5)
+  hostModel.queueCall("send_thread", { worker: b.worker, session: b.session, text: group })
+  await host.api(`session/${owner}/prompt`, { text: group })
   await idle(host, owner)
   await idle(second, b.session)
   assert.equal((await trustedUI("threadView", owner, b)).cards.filter(card => card.answer?.option === "Yes").length, 2)
-  assert.equal((await messages(second, b.session, "user")).filter(message => message.text === "yes to all").length, 1)
+  assert.equal((await trustedUI("threadView", owner, b)).cards.filter(card => card.state === "open").length, 3)
+  assert.equal((await messages(second, b.session, "user")).filter(message => message.text === group).length, 1)
   assert.equal((await second.api(`session/${b.session}/permission`)).data[0].id, unrelatedPermission.id)
   await second.api(`session/${b.session}/permission/${unrelatedPermission.id}/reply`, { decision: "reject" })
 
@@ -799,6 +840,10 @@ exec "${cli}" "$@"
   assert.equal(offline.connected, false)
   assert.deepEqual(offline.cards.at(-1).answer, accepted)
   await b.connect()
+  command("resolve", b.worker)
+  await trustedUI("threadChat", owner, b, "ordinary-reopen", "Continue with the checks.")
+  await idle(second, b.session)
+  assert.equal(JSON.parse(await readFile(join(b.path, "metadata.json"))).resolvedAt, null)
   await host.api(`debug/location?${locationQuery}`, undefined, "DELETE")
   assert.deepEqual((await trustedUI("coordinatorCards", owner)).find(item => item.card.id === last.id).card.answer, accepted)
 })

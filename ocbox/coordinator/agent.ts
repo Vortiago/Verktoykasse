@@ -4,6 +4,7 @@ import { Agent, type Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { reportSource } from "../background/records.ts"
+import { alreadyForwarded, chatCandidateKey, coordinatorChat } from "../questions/host.ts"
 import { launcherPath, type Target } from "../threads.ts"
 import { coordinatorTools, registerCoordinatorTools } from "./tools.ts"
 
@@ -15,15 +16,21 @@ async function activeReports(ctx: Plugin.Context, sessionID: ToolContext["sessio
   const history = await ctx.session.context({ sessionID })
   const reports = []
   let human = false
+  let prompt: { id: string, text: string, at: number } | undefined
   let afterSwitch = true
   for (let i = history.length - 1; i >= 0; i--) {
     const message = history[i]
     if (message.type === "idle") break
     if (message.type === "agent-switched") afterSwitch = false
-    if (afterSwitch && message.type === "user" && !message.metadata?.source) human = true
+    if (afterSwitch && message.type === "user" && !message.metadata?.source && !human) {
+      human = true
+      if (message.metadata?.[chatCandidateKey] === message.id && message.time) {
+        prompt = { id: message.id, text: message.text, at: message.time.created }
+      }
+    }
     if (message.type === "synthetic" && message.metadata?.source === reportSource) reports.push(message)
   }
-  return { reports, human }
+  return { reports, human, prompt }
 }
 
 function replyTo(reports: Awaited<ReturnType<typeof activeReports>>["reports"], target: Partial<Target>) {
@@ -86,11 +93,23 @@ export async function registerCoordinator(ctx: Plugin.Context, launcher = launch
 
   // Switching to Build must not give an automatic update the tools of a new human turn.
   const automatic = new Set<string>()
+  const forwarded = new Map<string, Promise<Set<string>>>()
   await ctx.session.hook("context", async event => {
     const { sessionID, tools } = event
-    const turn = event.messages.some(message => message.metadata?.source === reportSource)
+    const candidate = isCoordinator(event.agent) && event.messages.findLast(message => message.role === "user")?.metadata?.[chatCandidateKey]
+    const turn = candidate || event.messages.some(message => message.metadata?.source === reportSource)
       ? await activeReports(ctx, sessionID) : undefined
     if (isCoordinator(event.agent)) {
+      const prompt = turn?.prompt
+      if (candidate && candidate === prompt?.id) {
+        if (!forwarded.has(prompt.id)) {
+          if (forwarded.size >= 128) forwarded.delete(forwarded.keys().next().value!)
+          forwarded.set(prompt.id, coordinatorChat(sessionID, prompt.id, prompt.text, prompt.at).catch(() => new Set<string>()))
+        }
+        const targets = await forwarded.get(prompt.id)
+        if (targets?.size) event.system.push({ type: "text",
+          text: `The host already forwarded this human answer to ${[...targets].join(", ")}. Do not resend it.` })
+      }
       const reportOnly = turn?.reports.length && !turn.human
       const canAnswer = turn?.reports.some(message => message.metadata?.reply === true)
       const hasCards = turn?.reports.some(message => Array.isArray(message.metadata?.cards) && message.metadata.cards.length)
@@ -120,6 +139,14 @@ export async function registerCoordinator(ctx: Plugin.Context, launcher = launch
     if (isCoordinator(event.agent)) {
       if (!allowed.has(event.tool)) throw new Error(`Coordinator cannot use ${event.tool}`)
       const turn = await activeReports(ctx, event.sessionID)
+      if (event.tool === "send_thread" && turn.prompt) {
+        const targets = await forwarded.get(turn.prompt.id)
+        const target = event.input as Partial<Target> | undefined
+        if (target?.worker && target.session && (targets ? targets.has(target.worker) :
+            await alreadyForwarded(event.sessionID, { worker: target.worker, session: target.session }, turn.prompt.id))) {
+          throw new Error("The host already forwarded this human answer")
+        }
+      }
       if (!turn.human && event.tool === "answer_question") {
         const input = event.input as Partial<Target & { card: string }> | undefined
         const sent = turn.reports.some(message =>
