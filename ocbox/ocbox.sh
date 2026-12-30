@@ -413,35 +413,54 @@ launch_worker() (
   cat "$record/metadata.json"
 )
 
-select_worker() {
-  [[ $1 =~ ^ocbox-[[:alnum:]]{8}$ ]] || fail "invalid worker name: $1"
+read_worker() {
+  [[ $1 =~ ^ocbox-[a-zA-Z0-9]{8}$ ]] || return 1
   record="$state/$1"
-  [[ ! -L $record && -f $record/metadata.json ]] || fail "unknown worker: $1"
-  container=$(<"$record/container")
-  session=$(jq -er --arg worker "$1" 'select(.worker == $worker) | .session' "$record/metadata.json") ||
-    fail 'worker record does not match'
-  [[ $session =~ ^ses_[a-zA-Z0-9]+$ ]] || fail 'invalid worker session'
-  model=$(jq -r .model "$record/metadata.json")
+  [[ ! -L $record && -f $record/metadata.json && ! -L $record/metadata.json &&
+     -f $record/container && ! -L $record/container ]] || return 1
+  container=$(<"$record/container") || return 1
+  [[ $container =~ ^[a-f0-9]{64}$ ]] || return 1
+  meta=$(<"$record/metadata.json") || return 1
+  session=$(jq -er --arg worker "$1" 'select(.worker == $worker) | .session' <<<"$meta") || return 1
+  [[ $session =~ ^ses_[a-zA-Z0-9]+$ ]] || return 1
+  owner=$(coordinator_id "$record")
+  model=$(jq -r .model <<<"$meta")
 }
 
-select_owned_worker() {
-  select_worker "$1"
-  if [[ -n ${OPENCODE_SESSION_ID:-} && $(coordinator_id "$record") != "$OPENCODE_SESSION_ID" ]]; then
+select_worker() {
+  read_worker "$1" || fail 'unknown or invalid worker record'
+}
+
+match_thread() {
+  if [[ -n $1 && $owner != "$1" ]]; then
     fail 'worker belongs to a different coordinator'
   fi
-  if [[ -n ${OCBOX_SESSION:-} && $session != "$OCBOX_SESSION" ]]; then
+  if [[ -n $2 && $session != "$2" ]]; then
     fail 'worker session does not match'
   fi
 }
 
+select_owned_worker() {
+  select_worker "$1"
+  match_thread "${OPENCODE_SESSION_ID:-}" "${OCBOX_SESSION:-}"
+}
+
+same_thread() (
+  local prior="$container/$owner/$session"
+  select_worker "${record##*/}"
+  [[ $prior == "$container/$owner/$session" ]] || fail 'worker binding changed'
+)
+
 requests() {
   activity_api "session/$session/permission" |
-    jq -ec --arg session "$session" '.data | arrays | [.[] | select(.sessionID == $session) | {id,action,resources}]'
+    jq -ecs --arg session "$session" '
+      select(length == 1) | .[0].data | arrays | [.[] | select(.sessionID == $session) | {id,action,resources}]'
 }
 
 reply() {
   [[ $1 =~ ^per_[a-zA-Z0-9]+$ && ( $2 == once || $2 == reject ) ]] || fail 'expected REQUEST_ID and once or reject'
   if [[ $2 == once && -f $record/route.json ]]; then activate_proxy; fi
+  same_thread
   api "session/$session/permission/$1/reply" --json "$(jq -cn --arg decision "$2" '{$decision}')"
 }
 
@@ -457,11 +476,11 @@ container_status() {
 }
 
 list_workers() {
-  local file status
-  for file in "$state"/ocbox-*/metadata.json; do
-    [[ -f $file ]] || continue
-    status=$(container_status "$(<"${file%/*}/container")")
-    jq -c --arg status "$status" '. + {$status}' "$file"
+  local dir status record meta session owner container model
+  for dir in "$state"/ocbox-*; do
+    read_worker "${dir##*/}" 2>/dev/null || continue
+    status=$(container_status "$container")
+    jq -c --arg status "$status" '. + {$status}' <<<"$meta"
   done
 }
 
@@ -486,23 +505,18 @@ coordinator_id() {
 }
 
 monitor() {
-  local dir owner container meta session status checked=0 record endpoint live
+  local dir owner container meta session model status checked=0 record endpoint live
   local -a fields folders=(tasklist-sidecar/sessions tasklist-sidecar)
   if [[ $1 != --threads ]]; then folders+=(summary-sidecar); fi
   for dir in "$state"/ocbox-*; do
-    [[ ! -L $dir && -f $dir/metadata.json ]] || continue
-    owner=$(coordinator_id "$dir")
+    read_worker "${dir##*/}" 2>/dev/null || continue
     [[ $1 == --threads || $owner == "$1" ]] || continue
     if (( ! checked )); then require_rootless; checked=1; fi
-    record=$dir
-    container=$(<"$dir/container") || continue
-    [[ $container =~ ^[a-f0-9]{64}$ ]] || continue
-    meta=$(<"$dir/metadata.json") || continue
-    session=$(jq -er '.session | select(test("^ses_[a-zA-Z0-9]+$"))' <<<"$meta") || continue
     status=$(container_status "$container")
     endpoint=
     if [[ $status == running ]]; then endpoint=$(worker_endpoint 2>/dev/null) || endpoint=; fi
-    live=$(thread_activity)
+    live=$(thread_activity | jq -c 'del(.requests)')
+    same_thread 2>/dev/null || continue
     fields=(--argjson meta "$meta" --arg status "$status")
     if [[ $1 == --threads ]]; then fields+=(--arg coordinator "$owner"); fi
     jq -Rsc "${fields[@]}" --argjson live "$live" -f "$here/monitor.jq" \
@@ -513,30 +527,37 @@ monitor() {
 messages() {
   # Match the dashboard's page size for host sessions.
   local limit=24
-  local page=order=desc
+  local page=order=desc output
   select_worker "$1"
-  [[ -n $2 && $(coordinator_id "$record") == "$2" && $session == "$3" && $session =~ ^ses_[a-zA-Z0-9]+$ ]] ||
-    fail 'worker does not match the selected coordinator and session'
+  [[ -n $2 && -n $3 ]] || fail 'expected a coordinator and worker session'
+  match_thread "$2" "$3"
+  match_thread "${OPENCODE_SESSION_ID:-}" "${OCBOX_SESSION:-}"
   endpoint=$(worker_endpoint)
+  same_thread
   # OpenCode accepts either the initial order or the cursor from the previous page.
   if [[ $# == 4 ]]; then page="cursor=$4"; fi
-  api "session/$session/message" --get --data "limit=$limit" --data-urlencode "$page" |
-    jq -ec --argjson limit "$limit" -f "$here/messages.jq"
+  output=$(api "session/$session/message" --get --data "limit=$limit" --data-urlencode "$page" |
+    jq -ec --argjson limit "$limit" -f "$here/messages.jq") || return
+  same_thread
+  echo "$output"
 }
 
 result() {
+  local reply=null
   if thread_activity | jq -e '.activity == "idle" or .activity == "failed" or .activity == "interrupted"' >/dev/null; then
-    last_thread_reply
-  else
-    echo null
+    reply=$(last_thread_reply fresh | jq -c .reply)
   fi
+  same_thread
+  echo "$reply"
 }
 
 thread_result() {
-  local live reply
+  local live reply resolved_at
   live=$(thread_activity)
-  reply=$(last_thread_reply)
-  jq -c --argjson live "$live" --argjson reply "$reply" '{resolvedAt,$reply} + $live' "$record/metadata.json"
+  reply=$(last_thread_reply cached)
+  same_thread
+  resolved_at=$(jq -c .resolvedAt "$record/metadata.json")
+  printf '%s\n' "$live" "$reply" "$resolved_at" | jq -cs '.[0] + .[1] + {resolvedAt:.[2]}'
 }
 
 save_resolution() {
@@ -557,6 +578,7 @@ resolve_thread() {
   endpoint=$(worker_endpoint)
   thread_activity | jq -e '.activity == "idle" or .activity == "failed" or .activity == "interrupted"' >/dev/null ||
     fail 'expected a verified finished turn with no queued messages or pending permissions'
+  same_thread
   save_resolution "$(date +%s%3N)"
 }
 
@@ -568,6 +590,7 @@ send_follow_up() {
   local prompt
   endpoint=$(worker_endpoint)
   if [[ -f $record/route.json ]]; then activate_proxy; fi
+  same_thread
   prompt=$(send_task "$1" "${2:-}") || fail 'could not confirm follow-up admission'
   reopen_thread
   echo "$prompt"
@@ -581,6 +604,12 @@ source "$here/activity.sh"
 case ${1:-} in
   ''|-h|--help) usage; exit 0 ;;
   build|spawn) ;;
+  binding)
+    [[ $# == 2 ]] || fail 'expected binding WORKER'
+    select_worker "$2"
+    jq -cn --arg worker "$2" --arg session "$session" --arg owner "$owner" --arg container "$container" \
+      '{$worker,$session,$owner,$container}'
+    exit 0 ;;
   list)
     if [[ $# == 2 && $2 == --threads ]]; then
       monitor --threads
@@ -645,12 +674,14 @@ case $action in
   send|resolve|reopen)
     select_owned_worker "$1"
     lock_thread
+    same_thread
     if [[ $action == send ]]; then send_follow_up "$2" "${4:-}"; exit 0; fi
     if [[ $action == resolve ]]; then resolve_thread; else reopen_thread; fi
     jq -c '{worker,session,resolvedAt}' "$record/metadata.json" ;;
   result|requests|reply|rename|sync-work)
     select_owned_worker "$1"
     endpoint=$(worker_endpoint) || { [[ $action == result ]] || exit 1; endpoint=; }
+    same_thread
     case $action in
       result)
         if [[ ${2:-} == --thread ]]; then thread_result; else result; fi ;;

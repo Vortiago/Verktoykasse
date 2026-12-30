@@ -50,6 +50,7 @@ It has no host shell, general file tools or subagents. In Build, use `@ocfleet` 
 Open **Threads** or type `/threads` to see thread titles, progress and permission waits. `/workers` remains an alias.
 Threads without an assigned title use the summary headline, current task or project name.
 **Queued** means OpenCode accepted a prompt that has yet to start. The queued count stays visible while working or waiting for permission.
+**Idle** means a turn ended. **Resolved** is an explicit assignment decision.
 Press `r` to **Resolve** or **Reopen** an assignment. Resolution requires a fresh check for finished work.
 A follow-up reopens the assignment when the thread accepts it.
 

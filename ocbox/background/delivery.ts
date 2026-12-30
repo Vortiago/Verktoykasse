@@ -46,7 +46,7 @@ export async function registerDelivery(ctx: Plugin.Context, isCoordinator: (agen
           return latest.id === owner && latest.location.directory === target.location.directory &&
             !latest.time.archived && !latest.revert && !!latest.agent && isCoordinator(latest.agent)
         }
-        const status = await reconcile(thread, async (body, retry) => {
+        const status = await reconcile(thread, eligible, async (body, retry) => {
           if (!await eligible()) return false
           // The context guard also checks the actual dispatch agent: a switch may race this read.
           const message = { ...body, sessionID: owner, resume: true }

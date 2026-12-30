@@ -68,14 +68,20 @@ export async function readWorker(thread: Binding, signal: AbortSignal, hint?: Pa
   const size = page?.size ?? 1
   const pageHint = size === pageSizes[0] ? undefined :
     (remembered?.size === size ? remembered : { size, retryAt: now + probeAfter })
+  let markers: Promise<{ data: Message[] }> | undefined
+  const idleMarkers = () => markers ??= get<{ data: Message[] }>("/message?type=idle&order=desc&limit=32")
   return {
     created: data.time.created, messages: history?.messages ?? [], hasOlder: !page || page.hasOlder, pageHint,
     requests: requests.filter(request => request.sessionID === thread.session),
+    async gapAfter(after: number, before: number) {
+      const { data } = await idleMarkers()
+      return data.some(message => message.time.created > after && message.time.created < before)
+    },
     async previousUser(before: number) {
       // A long turn can push its opening prompt out of the mixed message page.
       const [users, { data: markers }] = await Promise.all([
         messagePage([16, 4, 2, 1], "user"),
-        get<{ data: Message[] }>("/message?type=idle&order=desc&limit=32"),
+        idleMarkers(),
       ])
       const boundary = markers.find(message => message.time.created < before)?.time.created ?? 0
       return users?.messages.find(message => message.time.created > boundary && message.time.created < before)

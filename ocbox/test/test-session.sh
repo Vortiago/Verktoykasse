@@ -136,7 +136,8 @@ ocbox list --threads | jq -es --arg worker "$worker" --argjson at "$resolved_at"
 ocbox monitor "$OPENCODE_SESSION_ID" | jq -es --arg worker "$worker" --argjson at "$resolved_at" '
   any(.[]; .worker == $worker and .activity == "idle" and .resolvedAt == $at)' >/dev/null
 ocbox result "$worker" --thread | jq -e --argjson at "$resolved_at" '
-  . == {activity:"idle",resolvedAt:$at,reply:{text:"received blue-607", error:null},requests:[]}' >/dev/null
+  . == {activity:"idle",queued:0,lastOutcome:"succeeded",resolvedAt:$at,
+       reply:{text:"received blue-607", error:null},requests:[]}' >/dev/null
 ocbox reopen "$worker" | jq -e 'has("resolvedAt") and .resolvedAt == null' >/dev/null
 ocbox reopen "$worker" | jq -e '.resolvedAt == null' >/dev/null
 echo 'ok: explicit resolution is idempotent, survives launcher calls and belongs to one thread'

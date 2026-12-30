@@ -37,6 +37,8 @@ Keep the container status, thread activity, checklist and assignment resolution 
 Use OpenCode's execution, inbox and permission APIs for current activity. A sidecar can be stale even when it still has a useful title or checklist.
 Count only admitted user prompts in the inbox; permission waits take precedence over active or queued work.
 Missing live evidence gives Unknown. Keep the last reply separately and recheck live evidence under the launcher lock before resolving.
+Stream inbox and permission data privately and reduce them before listing threads. Label cached replies as stale in `thread_result`.
+The plain `result` command returns null if it cannot extract the current finished turn.
 A verified failed or interrupted turn can be resolved explicitly without changing its outcome.
 
 The host saves `resolvedAt` in the worker's record. The timestamp is in Unix milliseconds. A missing or null value leaves the assignment open.
@@ -129,8 +131,10 @@ Each scan can reload an evicted Coordinator location. The worker's loopback Open
 
 On first start, record the report cutoff. Skip waits already present on first contact: OpenCode 2.6.7 permission records have no timestamp.
 Reconcile idle markers and pending permission IDs. Ignore worker sidecar turns.
-Keep one pending notice and its cursor in the host worker record, independent of resolution.
-Recheck owner, container and session before delivery.
+Keep up to 32 observed reports and the scan cursor in the host worker record, independent of resolution.
+Hold reports while another agent is selected. Return up to four at a time, preserving order within the thread.
+Use the launcher's worker record for owner, container and session checks. Recheck the binding before delivery.
+Report a history gap when native idle markers show a missed turn outside the readable window.
 
 Buffer at most 4 MiB of JSON per worker API response, with a five-second timeout for each read.
 Try up to 64 recent messages and shrink oversized pages to 16, 4, 2 or 1 message.

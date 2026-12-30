@@ -1,6 +1,6 @@
 // A private OpenCode service exercises the installed tool policy against a loopback model.
 import assert from "node:assert/strict"
-import { execFileSync, spawn } from "node:child_process"
+import { execFile, execFileSync, spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { once } from "node:events"
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
@@ -11,6 +11,7 @@ import { createInterface } from "node:readline"
 import { test } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
 import { reportBody } from "../background/reconcile.ts"
 import { parseWorkers, resolutionAction } from "../sidebar.ts"
 
@@ -287,6 +288,7 @@ exec "${cli}" "$@"
   const launcher = fileURLToPath(new URL("../ocbox.sh", import.meta.url))
   const launcherEnv = { ...env, HOME: host.home, OPENCODE_SESSION_ID: owner }
   const command = (...args) => execFileSync("bash", [launcher, ...args], { env: launcherEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+  const proxyCommand = async (...args) => (await promisify(execFile)("bash", [launcher, ...args], { env: launcherEnv })).stdout
   const displayed = (thread = b) => parseWorkers(command("monitor", owner)).find(worker => worker.worker === thread.worker)
   async function sync({ worker, session, owner }, query = locationQuery) {
     const result = await host.api(`rpc/ocfleet-reports/reconcile?${query}`, { input: { worker, session, owner } })
@@ -359,12 +361,17 @@ exec "${cli}" "$@"
   await idle(second, b.session)
   // Model a large tool log just behind the newest idle marker and final reply.
   const pageAttempts = []
+  let unreadableActivity = false
   const limitedWorker = createServer(async (req, res) => {
     const url = new URL(req.url, second.url)
+    if (unreadableActivity === "permission" && url.pathname.endsWith("/permission")) {
+      res.end('{"data":[false]}')
+      return
+    }
     if (url.pathname.endsWith("/message") && !url.searchParams.has("type")) {
       const limit = Number(url.searchParams.get("limit"))
       pageAttempts.push(limit)
-      if (limit >= 4) {
+      if (unreadableActivity || limit >= 4) {
         res.end(Buffer.alloc(4 * 1024 * 1024 + 1, " "))
         return
       }
@@ -442,9 +449,10 @@ exec "${cli}" "$@"
   await a.connect()
   // A private server can strand a previously admitted steer in the inbox across a restart.
   const journal = JSON.parse(uncertain)
-  const parked = reportBody(journal.thread, journal.pending)
+  const parked = reportBody(journal.thread, journal.queue[0])
   await host.api(`session/${owner}/synthetic`, { ...parked, resume: false })
   assert.ok((await host.api(`session/${owner}/inbox`)).data.some(item => item.id === parked.id))
+  await startReport(a)
   await startReport(a)
   assert.equal((await report(a, /failed turn/)).metadata.reply, false)
   await idle(host, owner)
@@ -513,7 +521,9 @@ exec "${cli}" "$@"
   // An idle sidecar can lag behind OpenCode's durable admission of a follow-up.
   assert.equal(resolutionAction(displayed()), "resolve")
   const previousReply = JSON.parse(command("result", b.worker, "--thread")).reply
-  const queued = (await second.api(`session/${b.session}/prompt`, { text: "A queued follow-up.", delivery: "queue", resume: false })).data
+  const queued = (await second.api(`session/${b.session}/prompt`, {
+    text: "x".repeat(150_000), delivery: "queue", resume: false,
+  })).data
   assert.throws(() => command("resolve", b.worker), /no queued messages/)
   assert.equal(resolutionAction(displayed()), undefined, "the Threads panel should agree with the launcher")
   assert.equal(displayed().activity, "queued")
@@ -531,6 +541,23 @@ exec "${cli}" "$@"
   const synthetic = (await second.api(`session/${b.session}/synthetic`, { text: "A pending report.", resume: false })).data
   assert.equal(displayed().queued, 0)
   await second.api(`session/${b.session}/inbox/${synthetic.id}`, undefined, "DELETE")
+  secondModel.reply("A newer final reply.")
+  await second.api(`session/${b.session}/prompt`, { text: "Finish newer work." })
+  await idle(second, b.session)
+  unreadableActivity = "reply"
+  await writeFile(b.portFile, `127.0.0.1:${limitedWorker.address().port}`)
+  const staleReply = JSON.parse(await proxyCommand("result", b.worker, "--thread"))
+  assert.equal(staleReply.activity, "idle")
+  assert.equal(staleReply.replyStale, true)
+  assert.deepEqual(staleReply.reply, previousReply)
+  assert.equal((await proxyCommand("result", b.worker)).trim(), "null")
+  unreadableActivity = "permission"
+  const malformed = JSON.parse(await proxyCommand("result", b.worker, "--thread"))
+  assert.equal(malformed.activity, "unknown")
+  assert.equal(malformed.requests, null)
+  assert.equal(parseWorkers(await proxyCommand("monitor", owner)).length, 2)
+  await b.connect()
+  assert.equal(JSON.parse(command("result", b.worker)).text, "A newer final reply.")
 
   const releaseActivity = secondModel.hold()
   const workerStart = secondModel.requests.length
@@ -557,5 +584,59 @@ exec "${cli}" "$@"
   for (const thread of [a, b]) {
     assert.equal(JSON.parse(await readFile(join(thread.path, "metadata.json"))).resolvedAt, null)
   }
+  assert.equal((await messages(host, watcher, "synthetic")).length, 0)
+
+  await eventually("all earlier reports to settle", async () => await sync(a) === "current")
+  await idle(host, owner)
+  const awayStart = hostModel.requests.length
+  for (const [agent, text] of [["build", "HELD_FIRST"], ["plan", "HELD_SECOND"]]) {
+    await host.api(`session/${owner}/agent`, { agent })
+    firstModel.reply(text)
+    await first.api(`session/${a.session}/prompt`, { text: `Check ${text}.` })
+    await idle(first, a.session)
+    assert.equal(await sync(a), "deferred")
+  }
+  firstModel.reply("MISSED_TURN")
+  await first.api(`session/${a.session}/prompt`, { text: "An unobserved turn." })
+  await idle(first, a.session)
+  await Promise.all(Array.from({ length: 65 }, (_, index) =>
+    first.api(`session/${a.session}/synthetic`, { text: `Fixture history ${index}`, resume: false })))
+  firstModel.reply("HELD_NEWEST")
+  await first.api(`session/${a.session}/prompt`, { text: "Finish the latest check." })
+  await idle(first, a.session)
+  assert.equal(await sync(a), "deferred")
+  assert.equal(hostModel.requests.length, awayStart)
+  await host.api(`session/${owner}/agent`, { agent: "coordinator" })
+  await startReport(a)
+  const batch = await report(a, /HELD_FIRST/)
+  assert.match(batch.text, /HELD_FIRST[\s\S]*HELD_SECOND[\s\S]*HELD_NEWEST/)
+  assert.match(batch.text, /history/i)
+  await idle(host, owner)
+  await confirmReport(a)
+  assert.equal(await sync(a), "current")
+  assert.equal(hostModel.requests.length, awayStart + 1)
+
+  // Replace the recorded worker session after the report RPC has selected it.
+  firstModel.reply("STALE_REPORT_MARKER")
+  await first.api(`session/${a.session}/prompt`, { text: "Finish before the binding changes." })
+  await idle(first, a.session)
+  const replacement = await session(first, { location: { directory: "/workspace" } })
+  const metadata = join(a.path, "metadata.json")
+  const original = JSON.parse(await readFile(metadata))
+  const changingWorker = createServer(async (req, res) => {
+    const upstream = await fetch(new URL(req.url, first.url), { headers: { authorization: req.headers.authorization } })
+    if (req.url.includes("/message?")) await writeFile(metadata, JSON.stringify({ ...original, session: replacement }))
+    res.writeHead(upstream.status)
+    res.end(Buffer.from(await upstream.arrayBuffer()))
+  })
+  changingWorker.listen(0, "127.0.0.1")
+  t.after(() => changingWorker.close())
+  await once(changingWorker, "listening")
+  await writeFile(a.portFile, `127.0.0.1:${changingWorker.address().port}`)
+  const beforeReplacement = await reportCount()
+  assert.equal(await sync(a), "stale")
+  assert.equal(await sync({ ...a, session: replacement }), "stale")
+  assert.equal(await sync({ ...a, session: replacement, owner: watcher }), "stale")
+  assert.equal(await reportCount(), beforeReplacement)
   assert.equal((await messages(host, watcher, "synthetic")).length, 0)
 })

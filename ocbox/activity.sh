@@ -6,18 +6,22 @@ activity_api() {
 }
 
 thread_activity() {
-  local session_info=null inbox=null pending=null execution=null
+  local session_info=null queued=null pending=null execution=null
   if [[ -n $endpoint ]]; then
-    session_info=$(activity_api "session/$session" 2>/dev/null | jq -c '.data | objects') || session_info=null
-    inbox=$(activity_api "session/$session/inbox" 2>/dev/null | jq -c '.data | arrays') || inbox=null
+    session_info=$(activity_api "session/$session" 2>/dev/null |
+      jq -ecs 'select(length == 1) | .[0].data | objects | {id,outcome,idle:.time.idle}') || session_info=null
+    queued=$(activity_api "session/$session/inbox" 2>/dev/null |
+      jq -ecs 'select(length == 1) | .[0].data | arrays | select(all(.[]; (.type | type) == "string"))
+        | [ .[] | select(.type == "user") ] | length' 2>/dev/null) || queued=null
     pending=$(requests 2>/dev/null) || pending=null
     # Read execution last so a prompt moving out of the inbox is still seen as work.
-    execution=$(activity_api session/active 2>/dev/null | jq -c --arg session "$session" '.data | objects | has($session)') ||
+    execution=$(activity_api session/active 2>/dev/null |
+      jq -cs --arg session "$session" 'select(length == 1) | .[0].data | objects | has($session)') ||
       execution=null
   fi
-  jq -cn --arg session "$session" --argjson info "${session_info:-null}" --argjson inbox "${inbox:-null}" \
-    --argjson requests "${pending:-null}" --argjson running "${execution:-null}" '
-    (if $inbox == null then null else [$inbox[] | select(.type == "user")] | length end) as $queued
+  printf '%s\n' "${session_info:-null}" "${queued:-null}" "${pending:-null}" "${execution:-null}" |
+    jq -cs --arg session "$session" '
+    . as [$info,$queued,$requests,$running]
     | (if $info.id == $session then $info.outcome else null end) as $outcome
     | {queued:$queued,requests:$requests,lastOutcome:$outcome,
        activity:(if $info.id != $session then "unknown"
@@ -25,7 +29,7 @@ thread_activity() {
        elif $requests == null or $queued == null or $running == null then "unknown"
        elif $running then "busy"
        elif $queued > 0 then "queued"
-       elif ($info.time.idle | type) != "number" then "unknown"
+       elif ($info.idle | type) != "number" then "unknown"
        elif $outcome == "failed" or $outcome == "interrupted" then $outcome
        else "idle" end)}'
 }
@@ -36,21 +40,23 @@ last_thread_reply() {
   if [[ -n $endpoint ]] &&
      page=$(activity_api "session/$session/message?order=desc&limit=12" 2>/dev/null ||
             activity_api "session/$session/message?order=desc&limit=2" 2>/dev/null); then
-    reply=$(jq -c '
-      .data as $messages | ($messages | map(.type) | index("idle")) as $at
-      | select($at != null) | $messages[$at] as $end | $messages[$at + 1] as $reply
+    reply=$(jq -cs --arg mode "$1" '
+      select(length == 1) | .[0].data as $messages | ($messages | map(.type) | index("idle")) as $at
+      | select($at != null and ($mode != "fresh" or $at == 0))
+      | $messages[$at] as $end | $messages[$at + 1] as $reply
       | select($reply != null)
       | {text:([ $reply.content[]? | select(.type == "text") | .text ] | join("\n") | .[:24000]),
          error:($end.error // $reply.error)}' <<<"$page") || reply=
     if [[ -n $reply ]]; then
       # A cached reply survives temporarily unavailable history without asserting idleness.
       if tmp=$(mktemp "$record/last-reply.XXXXXXXX"); then
-        jq -cn --arg session "$session" --argjson reply "$reply" '{$session,$reply}' >"$tmp" &&
+        jq -c --arg session "$session" '{$session,reply:.}' <<<"$reply" >"$tmp" &&
           mv "$tmp" "$record/last-reply.json"
       fi
-      echo "$reply"
+      jq -c '{reply:.}' <<<"$reply"
       return
     fi
   fi
-  echo "${cached:-null}"
+  if [[ $1 == fresh ]]; then echo '{"reply":null}'; return; fi
+  jq -c '{reply:.} + if . != null then {replyStale:true} else {} end' <<<"${cached:-null}"
 }

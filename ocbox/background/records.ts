@@ -1,7 +1,12 @@
 // Read trusted worker bindings and store report state on the host.
-import { lstat, readFile, rename, writeFile } from "node:fs/promises"
+import { execFile } from "node:child_process"
+import { rename, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { promisify } from "node:util"
+import { launcherPath } from "../threads.ts"
+
+const run = promisify(execFile)
 
 export const state = join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "ocbox")
 export const reportSource = "ocfleet.thread-report"
@@ -21,18 +26,13 @@ export async function optional<T>(read: Promise<T>) {
 
 export async function binding(worker: string): Promise<Binding | undefined> {
   if (!workerID.test(worker)) return
-  const record = join(state, worker)
-  if (!(await optional(lstat(record)))?.isDirectory()) return
-  const files = await Promise.all(["metadata.json", "coordinator", "container"].map(async name => {
-    const file = join(record, name)
-    if ((await optional(lstat(file)))?.isFile()) return optional(readFile(file, "utf8"))
-  }))
-  const [metadata, owner, container] = files
-  if (!metadata || !owner || !container) return
-  const { worker: savedWorker, session } = JSON.parse(metadata)
-  if (savedWorker !== worker || typeof session !== "string" || !sessionID.test(session) ||
-      !sessionID.test(owner.trim()) || !/^[a-f0-9]{64}$/.test(container.trim())) return
-  return { worker, session, owner: owner.trim(), container: container.trim() }
+  try {
+    const { stdout } = await run("bash", [launcherPath, "binding", worker], { timeout: 2_000, maxBuffer: 4096 })
+    const thread: Binding = JSON.parse(stdout)
+    if (thread.owner) return thread
+  } catch {
+    // A record can vanish during discovery.
+  }
 }
 
 export function sameBinding(current: Binding | undefined, expected: Binding) {
