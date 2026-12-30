@@ -14,7 +14,7 @@ export interface PullRequest {
   state: PullRequestState
 }
 
-export type GitHubEvent = { id: string; kind: "review" } | FailedCheck
+export type GitHubEvent = { id: string; kind: "review" | "merged" | "abandoned" } | FailedCheck
 
 export interface FailedCheck {
   id: string

@@ -139,8 +139,10 @@ export function createMonitor({ load, change, saveFile, notify, update, gh }: Mo
 
   async function notice(url: string, events: GitHubEvent[], stop: AbortSignal) {
     const failures = events.filter(event => event.kind === "ci")
-    const reviews = events.length - failures.length
+    const reviews = events.filter(event => event.kind === "review").length
     const lines = [`Automatic GitHub update for ${url}:`]
+    if (events.some(event => event.kind === "merged")) lines.push("- It was merged.")
+    if (events.some(event => event.kind === "abandoned")) lines.push("- It was closed without a merge.")
     if (reviews) lines.push(`- ${reviews} new review or discussion ${reviews === 1 ? "update" : "updates"}.`)
     if (failures.length) {
       lines.push(`- ${failures.length} new failing CI ${failures.length === 1 ? "check" : "checks"}:`)
@@ -175,5 +177,8 @@ function collect(before: Entry, observed: Awaited<ReturnType<typeof readPullRequ
   for (const event of observed.events) {
     if (!notified.has(event.id)) pending.set(event.id, event)
   }
+  const { state } = observed.pullRequest
+  // Only a change is news. With one ID, a later state replaces one that still waits.
+  if (state !== before.pullRequest.state && (state === "merged" || state === "abandoned")) pending.set("state", { id: "state", kind: state })
   return { pullRequest: observed.pullRequest, notified: before.notified, pending: [...pending.values()] }
 }
