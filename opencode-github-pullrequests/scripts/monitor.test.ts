@@ -29,7 +29,7 @@ function fixture() {
       reads.push(url)
       if (!observation) throw new Error("GitHub offline")
       const { state, events } = observation
-      return { pullRequest: { url, state, title: "PR title" }, events, createdAt: 0 }
+      return { pullRequest: { url, state, title: "PR title" }, events, createdAt: 0, incomplete: false }
     },
   }
   return {
@@ -91,7 +91,7 @@ test("dropping a session stops its in-flight poll before it can notify", async (
   await f.track("session")
   const polling = monitor.poll("session")
   monitor.forget("session")
-  result.resolve({ pullRequest: { url, state: "open", title: "PR" }, events: [review], createdAt: 0 })
+  result.resolve({ pullRequest: { url, state: "open", title: "PR" }, events: [review], createdAt: 0, incomplete: false })
   await polling
   assert.deepEqual(f.notices, [])
   assert.equal(f.host.load("session")[url].pullRequest, undefined)
@@ -111,7 +111,7 @@ test("a pull request tracked during a poll is kept", async () => {
   await f.track("session")
   const polling = monitor.poll("session")
   await f.track("session", [other])
-  result.resolve({ pullRequest: { url, state: "open", title: "PR" }, events: [review], createdAt: 0 })
+  result.resolve({ pullRequest: { url, state: "open", title: "PR" }, events: [review], createdAt: 0, incomplete: false })
   await polling
   assert.deepEqual(Object.keys(f.host.load("session")), [url, other])
   assert.deepEqual(f.host.load("session")[url].notified, ["inline:1"])
@@ -129,4 +129,13 @@ test("a merged pull request is final, so it is read no more", async () => {
   assert.equal(f.notices.length, 1)
   await monitor.poll("session")
   assert.equal(f.reads.length, 2)
+})
+
+test("an incomplete read updates the pull request and shows the problem", async () => {
+  const f = fixture()
+  await f.track("session")
+  const read = async () => ({ pullRequest: { url, state: "open" as const, title: "PR" }, events: [review], createdAt: 0, incomplete: true })
+  await createMonitor({ ...f.host, read }, new AbortController().signal).poll("session")
+  assert.equal(f.notices.length, 1)
+  assert.match(f.problems.at(-1) ?? "", /gh access/)
 })

@@ -42,7 +42,18 @@ test("one gh command reads the state, the reviews and the failed checks", async 
       { id: `check:${head}:gate/lint:now`, kind: "ci" },
       { id: `check:${head}:deploy:now`, kind: "ci" },
     ],
+    incomplete: false,
   })
+})
+
+test("a login that cannot read checks still gets the state and the reviews", async () => {
+  const result = await readPullRequest(url, undefined, async args => {
+    if (args.at(-1)!.includes("statusCheckRollup")) throw new Error("Resource not accessible by integration")
+    return JSON.stringify({ ...fixture, statusCheckRollup: undefined })
+  })
+  assert.equal(result.incomplete, true)
+  assert.equal(result.pullRequest.state, "draft")
+  assert.deepEqual(result.events.map(({ kind }) => kind), ["review", "review", "review"])
 })
 
 test("maps all PR states", async () => {

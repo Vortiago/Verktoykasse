@@ -120,6 +120,28 @@ test("a link waits while GitHub is away, also over a reload, but not forever", a
   assert.deepEqual(before.view, { requests: {}, candidates: {} })
 })
 
+test("a waiting link keeps the time of the first call that held it", async () => {
+  const app = session()
+  await app.start()
+  app.isOffline = true
+  app.createdAt = Date.now() - 5 * MINUTE
+  await app.tool({ text: url }, app.createdAt)
+  await app.tool({ text: url })
+  app.isOffline = false
+  await app.minute()
+  assert.deepEqual(app.tracked(), [url])
+})
+
+test("a rewind right after a tool result leaves nothing behind", async () => {
+  const app = session()
+  await app.start()
+  app.follower.toolReturned({ text: url } as never, Date.now())
+  app.view = { requests: {}, candidates: {} }
+  app.follower.rewound()
+  await settle()
+  assert.deepEqual(app.view, { requests: {}, candidates: {} })
+})
+
 test("review activity reaches the main model once, also during a turn", async () => {
   const app = session()
   await app.start()

@@ -55,6 +55,7 @@ export function createMonitor({ load, change, notify, update, read }: MonitorHos
       let observed
       try {
         observed = await read(url, stop)
+        if (observed.incomplete) problem ??= READ_PROBLEM
       } catch {
         problem ??= READ_PROBLEM
       }

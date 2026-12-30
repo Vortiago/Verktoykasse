@@ -1,6 +1,7 @@
 import { pullRequestRef } from "../jobs/pullrequests.ts"
 
-const FIELDS = "title,state,isDraft,createdAt,headRefOid,comments,reviews,statusCheckRollup"
+const FIELDS = "title,state,isDraft,createdAt,headRefOid,comments,reviews"
+const CHECKS = "statusCheckRollup"
 const FAILED = new Set(["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"])
 
 export type PullRequestState = "open" | "draft" | "merged" | "abandoned"
@@ -29,7 +30,7 @@ interface Details {
   comments: { url: string }[]
   reviews: { id: string; submittedAt: string | null }[]
   /** A check run has a name and a conclusion. A commit status has a context and a state. */
-  statusCheckRollup: ({ workflowName?: string; name: string; conclusion: string; completedAt: string } |
+  statusCheckRollup?: ({ workflowName?: string; name: string; conclusion: string; completedAt: string } |
     { context: string; state: string; startedAt: string })[] | null
 }
 
@@ -37,7 +38,14 @@ interface Details {
 export async function readPullRequest(url: string, signal: AbortSignal | undefined, command: GitHubCommand) {
   const ref = pullRequestRef(url)
   if (!ref) throw new Error("Invalid GitHub pull request URL")
-  const details: Details = JSON.parse(await command(["pr", "view", ref.url, "--json", FIELDS], signal))
+  const view = (fields: string) => command(["pr", "view", ref.url, "--json", fields], signal)
+  let incomplete = false
+  // A login without access to the checks fails the whole command, but it can still read the rest.
+  const details: Details = JSON.parse(await view(`${FIELDS},${CHECKS}`).catch(() => {
+    signal?.throwIfAborted()
+    incomplete = true
+    return view(FIELDS)
+  }))
   const { title, state, isDraft } = details
   const createdAt = Date.parse(details.createdAt)
   if (typeof title !== "string" || !["OPEN", "CLOSED", "MERGED"].includes(state) || Number.isNaN(createdAt)) {
@@ -48,7 +56,7 @@ export async function readPullRequest(url: string, signal: AbortSignal | undefin
     title: title.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, " ").trim(),
     state: state === "MERGED" ? "merged" : state === "CLOSED" ? "abandoned" : isDraft ? "draft" : "open",
   }
-  return { pullRequest, createdAt, events: [...reviewEvents(details), ...failedChecks(details)] }
+  return { pullRequest, createdAt, events: [...reviewEvents(details), ...failedChecks(details)], incomplete }
 }
 
 /** Inline comments have no list of their own here. Each one arrives with a review, which can have no body. */

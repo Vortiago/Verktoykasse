@@ -89,11 +89,16 @@ export function attachPullRequests($: EngineInterface, follower: PullRequestFoll
   const check = () => void confirmCandidates().then(() => monitor.poll(SESSION)).catch(() => {})
 
   async function add(urls: string[], startedAt: number) {
-    const { requests } = await load()
-    const added = urls.filter(url => !requests[url]).map(url => [url, { startedAt, returnedAt: Date.now() }])
-    if (!added.length) return
-    await change(view => ({ ...view, candidates: { ...view.candidates, ...Object.fromEntries(added) } }))
-    check()
+    let isNew = false
+    await change(view => {
+      // A link that already waits keeps the time of its first call.
+      const added = urls.filter(url => !view.requests[url] && !view.candidates[url])
+      isNew = added.length > 0
+      if (!isNew) return view
+      const times = { startedAt, returnedAt: Date.now() }
+      return { ...view, candidates: { ...view.candidates, ...Object.fromEntries(added.map(url => [url, times])) } }
+    })
+    if (isNew) check()
   }
 
   const timer = $.clock.every(POLL_MS, check)
