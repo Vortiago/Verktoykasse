@@ -5,8 +5,20 @@ export XDG_CONFIG_HOME="$tmp/config"
 export test_remote="$here/remote.ts" upstream="$tmp/upstream.git"
 git clone --bare -q . "$upstream"
 mkdir -p "$XDG_CONFIG_HOME/ocbox/projects"
-jq -n --arg directory "$PWD" '{$directory,model:"openai/gpt-6.2-sol#medium",repository:"example/project",draftPR:true}' \
+jq -n --arg directory "$PWD" '{$directory,model:"openai/fixture#medium",repository:"example/project",draftPR:true}' \
   >"$XDG_CONFIG_HOME/ocbox/projects/backup.json"
+
+# Advertise a local fixture model in the seed before copying it into the container.
+podman() {
+  if [[ $1 == cp && -f ${2:-}/opencode.json ]]; then
+    local config="$2/opencode.json"
+    jq '.providers.openai.models.fixture = {name:"Offline fixture",capabilities:{tools:true},variants:[{id:"medium"}]}' \
+      "$config" >"$config.tmp"
+    mv "$config.tmp" "$config"
+  fi
+  command podman "$@"
+}
+export -f podman
 
 # The launcher calls this in a child shell instead of contacting the signed-in service.
 # shellcheck disable=SC2329
@@ -62,8 +74,12 @@ previous=$(jq -nc '{permissions:(
   + (["glob","grep","edit","shell","external_directory"] | map({action:.,resource:"*",effect:"allow"}))
 )}')
 worker_api '' --request PATCH --json "$previous"
+worker_api /permission --json '{"action":"skill","resources":["opencode"]}' | jq -e '.data.effect == "ask"' >/dev/null
+pending=$(ocbox requests "$worker" | jq -er '.[0].id')
 ocbox sync-work "$worker" | jq -e --arg id "$session" '.session == $id and .allowWork' >/dev/null
 [[ $(worker_api '' | jq -ec '.data.permissions') == "$original" ]]
+ocbox requests "$worker" | jq -e --arg id "$pending" '.[0].id == $id' >/dev/null
+ocbox reply "$worker" "$pending" reject >/dev/null
 ocbox sync-work "$worker" >/dev/null
 worker_api '' --request PATCH --json '{"permissions":[{"action":"skill","resource":"*","effect":"deny"}]}'
 if ocbox sync-work "$worker" >"$tmp/out" 2>"$tmp/error"; then exit 1; fi

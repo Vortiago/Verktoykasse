@@ -105,6 +105,7 @@ Approved restricted project workers run routine sandbox work unattended by defau
 OpenCode allows local file operations, shell commands, skills and `execute` in that thread.
 It refuses unsupported tools immediately. Use `ask_question` for choices and plain text for other blockers.
 After human approval, run `OPENCODE_SESSION_ID=ses_owner OCBOX_SESSION=ses_thread bash "$launcher" allow-work WORKER` on the host to upgrade an existing owned ask-only worker. Only the standard policy can be upgraded; custom rules are preserved. `sync-work WORKER` still refreshes legacy work policies.
+Policy changes apply to new checks only. Each already-pending permission still needs its own human decision.
 
 - With `repository`, Git can fetch branches. Each commit triggers a push to the assigned `ocfleet/…` branch. Check push failures before removing the worker.
 - With `draftPR: true`, host `gh` and separate human approval at launch (`--allow-draft-pr`), `ocfleet-web draft TITLE < BODY_FILE` opens one draft for that branch.

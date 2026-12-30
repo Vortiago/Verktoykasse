@@ -16,7 +16,7 @@ The [instructions](coordinator/instructions.md) give investigation and delivery 
 
 OpenCode 2.6.7 gives new agents broad [permissions](https://opencode.ai/docs/permissions). The last matching rule wins.
 Deny all actions first. Allow questions, the four thread tools and the four [Coordinator tools](coordinator/tools.ts).
-Approved restricted launches default to unattended sandbox work. Honour host permission rules. Filter the model's tools and check each call before execution.
+Approved restricted launches default to unattended sandbox work. Launches require a human prompt in the current turn and still honour host permission rules. Filter the model's tools and check each call before execution.
 Keep the plan and decisions in plugin storage under the session ID. The model cannot choose a host path.
 
 The [review commands](coordinator/review.sh) check the owner and thread session. Conversation pages omit tool logs and mark shortened messages.
@@ -100,7 +100,7 @@ The worker image reports “Unrecognized flag” for `opencode serve --auto`, `-
 Use [session permissions](https://opencode.ai/docs/build/plugins/server/#permissions) for the default work policy in approved restricted threads. `allowWork:false` (`--ask-work`) opts out. Retrying a request preserves its original work policy.
 Allow reads, searches, edits, shell commands, container directories, skills and `execute`. OpenCode checks nested tools separately.
 Refuse unsupported tools immediately. Use `ask_question` for structured choices, plain text for other blockers, and the host proxy for approved network operations.
-Keep the host, other workers and dedicated provider sessions outside the permission change. The human-only `allow-work` action can replace an owned thread's standard ask-only policy in place; it preserves custom rules and the relay route.
+Keep the host, other workers and dedicated provider sessions outside the permission change. The human-only `allow-work` action can replace an owned thread's standard ask-only policy in place; it preserves custom rules and the relay route. Policy changes affect new checks only; pending requests still need individual human decisions.
 The opt-in live smoke test `bash test/test-sol.sh` checks the default and fails on a single permission request.
 
 The non-root worker owns `/tmp/opencode` inside each container. OpenCode 2.6.7 ships the directory under root ownership.

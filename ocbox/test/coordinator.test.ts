@@ -89,6 +89,7 @@ test("Coordinator is a primary agent with a closed set of tools and no host impl
   assert.match(app.agent.system, /delegate/i)
   assert.match(app.agent.system, /same thread/i)
   assert.deepEqual(app.agent.permissions[0], { action: "*", resource: "*", effect: "deny" })
+  app.messages.push({ type: "user" })
   assert.deepEqual(await app.modelTools("coordinator"), [
     "answer_question", "coordinator_plan", "list_threads", "question", "send_thread", "set_thread_resolution",
     "spawn_thread", "thread_messages", "thread_result", "thread_review",
@@ -97,6 +98,7 @@ test("Coordinator is a primary agent with a closed set of tools and no host impl
     await assert.rejects(app.guard(name), /Coordinator/)
   }
   await app.guard("question")
+  app.messages.push({ type: "idle" })
   await assert.rejects(app.guard("send_thread"), /automatic/)
   app.messages.push({ type: "user" })
   await app.guard("send_thread")
@@ -104,11 +106,29 @@ test("Coordinator is a primary agent with a closed set of tools and no host impl
 
 test("Build keeps its tools and cannot invoke Coordinator-only tools", async t => {
   const app = await setup(t)
+  app.messages.push({ type: "user" })
   const tools = await app.modelTools("build")
   assert.ok(tools.includes("shell") && tools.includes("spawn_thread"))
   assert.ok(!tools.includes("coordinator_plan") && !tools.includes("thread_review"))
   await app.guard("shell", "build")
   await assert.rejects(app.guard("thread_review", "build"), /Coordinator/)
+})
+
+test("launch requires current human input even for automatic updates outside the reporting path", async t => {
+  for (const agent of ["coordinator", "build"]) {
+    const app = await setup(t)
+    app.messages.push({ type: "user" }, { type: "idle" }, { type: "synthetic" })
+    assert.ok(!(await app.modelTools(agent)).includes("spawn_thread"))
+    await assert.rejects(app.guard("spawn_thread", agent), /current turn|automatic/i)
+
+    app.messages.push({ type: "user" }, { type: "synthetic" })
+    assert.ok((await app.modelTools(agent)).includes("spawn_thread"))
+    await app.guard("spawn_thread", agent)
+
+    app.messages.push({ type: "agent-switched" }, { type: "user", metadata: { source: "sidecar" } })
+    assert.ok(!(await app.modelTools(agent)).includes("spawn_thread"))
+    await assert.rejects(app.guard("spawn_thread", agent), /current turn|automatic/i)
+  }
 })
 
 test("an existing coordinator agent keeps its instructions and tools", async t => {

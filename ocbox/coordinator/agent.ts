@@ -109,8 +109,9 @@ export async function registerCoordinator(ctx: Plugin.Context, launcher = launch
     const { sessionID, tools } = event
     const candidate = isCoordinator(event.agent) &&
       event.messages.some(message => message.role === "user" && message.metadata?.[chatCandidateKey])
-    const turn = candidate || event.messages.some(message => message.metadata?.source === reportSource)
+    const turn = candidate || Object.hasOwn(tools, "spawn_thread") || event.messages.some(message => message.metadata?.source === reportSource)
       ? await activeReports(ctx, sessionID) : undefined
+    if (!turn?.human) delete tools.spawn_thread
     if (isCoordinator(event.agent)) {
       if (candidate && turn?.prompts.length) {
         let cache = forwarded.get(sessionID)
@@ -154,6 +155,10 @@ export async function registerCoordinator(ctx: Plugin.Context, launcher = launch
   })
   await ctx.tool.hook("execute.before", async event => {
     if (automatic.has(event.sessionID)) throw new Error("An automatic update cannot use tools after leaving Coordinator")
+    if (event.tool === "spawn_thread") {
+      if (!(await activeReports(ctx, event.sessionID)).human) throw new Error("Launching a thread requires a user prompt in the current turn")
+      return // spawn_thread still checks the host's permission rules before launch.
+    }
     if (isCoordinator(event.agent)) {
       if (!allowed.has(event.tool)) throw new Error(`Coordinator cannot use ${event.tool}`)
       const turn = await activeReports(ctx, event.sessionID)

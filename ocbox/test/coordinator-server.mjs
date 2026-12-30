@@ -170,6 +170,7 @@ test("a private session switches agents, restricts tools and protects automatic 
     "answer_question", "coordinator_plan", "list_threads", "question", "send_thread", "set_thread_resolution",
     "spawn_thread", "thread_messages", "thread_result", "thread_review",
   ])
+  assert.ok(!(await turn("synthetic", "UNLABELLED_AUTOMATIC_UPDATE")).includes("spawn_thread"))
   assert.match(JSON.stringify(requests[0].messages), /You are the Coordinator/)
   assert.match(await callTool("list_threads", {}), /"threads":\[\]/)
   assert.match(await callTool("coordinator_plan", { text: "Verify the assignment" }), /"saved":true/)
