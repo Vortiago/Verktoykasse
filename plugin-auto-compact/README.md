@@ -8,8 +8,13 @@ at a better time:
 - **When you take a break**, just before the prompt cache expires. You come back
   to a small context, and do not pay full price for the old one.
 
-It also brings a better [compaction prompt](prompt.md). The agent keeps what you
-asked for, what you corrected, and where it stopped.
+The [compaction prompt](prompt.md) asks the agent to keep unfinished requests,
+technical decisions and the reasons behind them.
+
+The plugin keeps a [limited record](opencode/checkpoints.md) of your messages
+and selected answers alongside the summary. Short replies can include the
+preceding assistant text. These quotes grant no permission. The plugin stores
+them on the OpenCode server and removes them when you delete the session.
 
 ## Install
 
@@ -17,7 +22,15 @@ asked for, what you corrected, and where it stopped.
 opencode plugin add 'github:Vortiago/Verktoykasse#main::path:plugin-auto-compact'
 ```
 
-It works without any settings.
+The plugin works without configuration. We recommend two optional OpenCode
+settings. Merge each into the top level of its file:
+
+- **Fresher summaries:** In `~/.config/opencode/opencode.jsonc`, set
+  `"compaction": { "background": false }`. OpenCode waits until compaction
+  is due to write the summary. This can add a pause but lets it include recent work.
+- **Fold compactions:** In `~/.config/opencode/cli.json`, set
+  `"experimental": { "compaction_fold": true }`. Click **Compaction** in the
+  transcript to expand or collapse a summary. This only changes the display.
 
 ## Settings
 
