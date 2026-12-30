@@ -1,19 +1,12 @@
 // Only the visible conversation and short excerpts of completed commands can supply evidence.
 import type { SessionMessageInfo } from "@opencode/client"
+import { RESULT_CHARS } from "../../jobs/summary/prompt.ts"
 import { isSidecarPrompt } from "../../sidecar-core/reminder.ts"
 import type { Message } from "../../sidecar-core/sidecar.js"
-import { shorten } from "../../sidecar-core/transcript.js"
+import { MESSAGE_CHARS, shorten } from "../../sidecar-core/transcript.js"
 
-const MESSAGE_CHARS = 6_000
-const RESULT_CHARS = 1_500
-
-function isUserRequest(info: SessionMessageInfo) {
+export function isUserRequest(info: SessionMessageInfo) {
   return info.type === "user" && !isSidecarPrompt(info) && Boolean(info.text.trim())
-}
-
-export function atDelivery(infos: readonly SessionMessageInfo[], inboxID: string) {
-  const index = infos.findIndex(info => info.id === inboxID && isUserRequest(info))
-  if (index !== -1) return toMessages(infos.slice(0, index + 1))
 }
 
 export function atTurnEnd(infos: readonly SessionMessageInfo[], endedAt = Infinity) {

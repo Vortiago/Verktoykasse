@@ -1,6 +1,6 @@
 # sidecar-core
 
-The code that the [OpenCode](https://opencode.ai) plugins in this repo share.
+The code that the [OpenCode](https://opencode.ai) and Claude Code sidecars in this repo share.
 Fix a problem here, run one command, and every plugin carries the fix.
 
 You do not install this directory. Each plugin installs from its own Git
@@ -23,6 +23,7 @@ from this directory.
 | File | Use it for |
 | --- | --- |
 | `sidecar.js` | the loop: when to look at a conversation, what is new, retries, timeouts and reminders |
+| `pace.js` | at most one automatic check per interval |
 | `transcript.js`, `json-reply.js` | the text in a prompt, and the JSON in a reply |
 | `settings.js` | the `model` and `effort` options, and how the sidebar shows them |
 | `generate.ts` | one prompt to the sidecar's model |
@@ -32,6 +33,14 @@ from this directory.
 | `reminder.ts` | a mark on a prompt that a sidecar sends, so no plugin takes it for the user's words |
 | `watch.ts`, `use-watch.tsx` | terminal state that follows the server, without late or stale reads |
 | `click.ts`, `dialog.ts`, `dialog-frame.tsx` | clicks, and a large dialog with a header and a scrolling body |
+
+`claude-code/` holds the same for Claude Code:
+
+| File | Use it for |
+| --- | --- |
+| `follow-session.ts` | the whole session: hooks, model calls, saved view, retries, reminders |
+| `transcript.ts` | which rows are the person's words, a notice or a tool result |
+| `pane.tsx` | the one pane that holds the card of every sidecar |
 
 `sidecar.js` knows nothing about OpenCode. It takes a `Job`, which holds the
 prompt and reads the reply, and a `Host`, which connects it to a tool. The
@@ -71,6 +80,30 @@ file defines both types.
 5. Write the terminal half with `useWatch`, `watchSession`, `click` and `openDialog`.
 6. Run `node sidecar-core/tools/vendor.mjs`, then the gate. CI finds the plugin by
    its import of the core.
+
+## Add the Claude Code half
+
+1. Add `.claude-plugin/plugin.json` and `hooks/hooks.json` like those of
+   `summary-sidecar`. Name the plugin after its directory.
+2. Declare the saved view in `adapters/claude-code/types.d.ts`. Claude Code
+   reads that file alone, so it cannot import types.
+3. Write `adapters/claude-code/register.tsx`:
+
+   ```ts
+   const follower = createFollower({ self: "mylist-sidecar", job, model, effort: "low", timeout, readTool })
+   followSession(on, follower)
+   drawSidecarPane(on, { command: "mylist", title: "My list" })
+   ```
+
+   In `session.start`, call `attachSession` with access to the saved view, and
+   register the command.
+   Then answer `ui.render` for the component `card`.
+4. Add the card and the command to `claude-code/pane.tsx`. Name the plugin `<command>-sidecar`.
+5. Run `node sidecar-core/tools/vendor.mjs`, then the gate.
+6. Run `claude plugin validate <plugin>`. CI has no Claude Code, so it does not run this check.
+
+Start Claude Code with `--plugin-dir <plugin>` to try it. Claude Code then writes
+its types into the plugin, and `tsc -p <plugin>/adapters/claude-code` checks them.
 
 ## Licence
 

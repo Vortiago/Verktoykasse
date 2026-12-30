@@ -1,7 +1,10 @@
-// canonical source: sidecar-core/transcript.js@21c1fbe sha256:a57cafeec5ec29a12abc315aeff8ddf625d48f39e5d821370047971f95f740dd - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/transcript.js@3fb74e0 sha256:3bb85c62b64de8c502fde5956faffcc8355e785566b5a0a925504375d220b5b1 - @generated vendored copy, do not edit here
 // The text a sidecar reads: which messages are new, and how they look in a prompt.
 
 /** @typedef {import("./sidecar.js").Message} Message */
+
+/** How much of one message a job reads. */
+export const MESSAGE_CHARS = 6_000;
 
 const GAP = " … ";
 

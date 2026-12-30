@@ -6,16 +6,9 @@ import { click } from "../../sidecar-core/click.ts"
 import { modelLabel } from "../../sidecar-core/settings.js"
 import { useWatch } from "../../sidecar-core/use-watch.tsx"
 import { watchSession } from "../../sidecar-core/watch.ts"
+import { groupTasks, MARKS, olderLabel } from "../../jobs/tasklist/display.js"
 import { TasklistSidecar, type WireList, type WireTask } from "./rpc.ts"
-import { sidebarTasks, taskListKey } from "./sidebar.ts"
-
-const MARK: Record<WireTask["status"], string> = {
-  pending: "⬜",
-  in_progress: "🔄",
-  blocked: "🚫",
-  waiting: "⏳",
-  completed: "✅",
-}
+import { taskListKey } from "./sidebar.ts"
 
 function TaskRows(props: { tasks: WireTask[] }) {
   const context = usePlugin()
@@ -23,7 +16,7 @@ function TaskRows(props: { tasks: WireTask[] }) {
     <For each={props.tasks}>
       {(task) => (
         <text fg={task.status === "completed" ? context.theme.text.muted : context.theme.text.base} wrapMode="none">
-          {MARK[task.status] ?? "·"} {task.subject}
+          {MARKS[task.status] ?? "·"} {task.subject}
         </text>
       )}
     </For>
@@ -55,7 +48,7 @@ function OlderTasks(props: { tasks: WireTask[] }) {
         onMouseOut={() => setHovered(false)}
         onMouse={click(toggle)}
       >
-        {expanded() ? "▾" : "▸"} {props.tasks.length} older completed {props.tasks.length === 1 ? "task" : "tasks"}
+        {olderLabel(props.tasks.length, expanded())}
       </text>
       <Show when={expanded()}>
         <TaskRows tasks={props.tasks} />
@@ -86,7 +79,7 @@ function Tasks(props: { readonly sessionID: string }) {
   })
 
   const muted = () => context.theme.text.muted
-  const groups = createMemo(() => sidebarTasks(list()?.tasks ?? []))
+  const groups = createMemo(() => groupTasks(list()?.tasks ?? []))
   const listKey = createMemo(on(list, taskListKey))
 
   return (

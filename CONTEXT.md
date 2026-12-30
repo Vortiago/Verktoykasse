@@ -10,7 +10,7 @@ copying, never by packaging.
 
 **Canon**:
 The single authoritative copy of a shared file. For the web toolkit it lives in
-`vanilla-web`, for the OpenCode plugins it lives in `sidecar-core`, and every
+`vanilla-web`, for the OpenCode and Claude Code sidecars it lives in `sidecar-core`, and every
 other copy is derived from it.
 _Avoid_: master copy, upstream, source of truth
 

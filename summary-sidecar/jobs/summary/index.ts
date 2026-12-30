@@ -3,6 +3,9 @@ import type { Job } from "../../sidecar-core/sidecar.js"
 import { readPitch, visiblePitch } from "./pitch.ts"
 import { buildPrompt, evidence } from "./prompt.ts"
 
+/** Many short turns share one check. A manual refresh does not wait. */
+export const CHECK_INTERVAL_MS = 5 * 60_000
+
 export interface Results {
   scope?: string
   columns: string[]
@@ -18,33 +21,14 @@ export interface Summary {
 
 const MAX_METRICS = 4
 
-function line(value: unknown, max: number): string {
-  if (typeof value !== "string") throw new Error("Expected plain text")
+function plainLine(value: unknown, max: number) {
+  if (typeof value !== "string") return
   const text = value.replace(/[\s\p{Cc}]+/gu, " ").trim()
-  if (!text || text.length > max) throw new Error(`Expected 1 to ${max} characters, got ${text.length}`)
-  return text
+  return text && text.length <= max ? text : undefined
 }
 
-function plainSummary(summary: Summary | null, latest: ReturnType<typeof readPitch>) {
-  if (!summary?.markdown) return summary
-  const pitch = summary.pitch === latest.pitch ? latest.text : visiblePitch(summary.pitch)
-  return { ...summary, pitch }
-}
-
-function readResults(value: unknown): Results {
-  if (!value || typeof value !== "object") throw new Error("Expected a results table")
-  const { scope, columns, rows } = value as Record<string, unknown>
-  if (!Array.isArray(columns) || columns.length < 1 || columns.length > 2) throw new Error("Expected one or two columns")
-  if (!Array.isArray(rows) || rows.length < 1 || rows.length > MAX_METRICS) throw new Error("Expected one to four rows")
-  return {
-    ...(scope == null ? {} : { scope: line(scope, 64) }),
-    columns: columns.map(name => line(name, 32)),
-    rows: rows.map(row => {
-      if (!Array.isArray(row) || row.length !== columns.length + 1) throw new Error("Expected a label and one value per column")
-      return row.map(cell => line(cell, 40))
-    }),
-  }
-}
+const plainSummary = (summary: Summary | null) =>
+  summary?.markdown ? { ...summary, pitch: visiblePitch(summary.pitch) } : summary
 
 const figures = (text: string) => text.match(/[+\-−]?\d+(?:[.,]\d+)*%?/g) ?? []
 
@@ -55,19 +39,31 @@ function copiedMeasurement(text: string, value: string) {
   return new RegExp(`(?<![\\p{L}\\d.+−-])${literal}(?![\\p{L}\\d%/]|[.,]\\d)`, "u").test(text)
 }
 
-function checkFigures(summary: Summary, source: string) {
+const hasKnownFigures = (value: unknown, source: string) => {
   const known = new Set(figures(source))
-  for (const figure of figures(JSON.stringify(summary))) {
-    if (!known.has(figure)) throw new Error("Unsupported figure in the pitch or measurements")
-  }
-  if (!summary.results) return
-  const text = source.replace(/\s+/g, " ")
-  for (const [, ...values] of summary.results.rows) {
-    for (const value of values) {
-      if (!copiedMeasurement(text, value)) throw new Error("Expected a measurement copied with its unit")
-    }
-  }
+  return figures(JSON.stringify(value)).every(figure => known.has(figure))
 }
+
+/** The table is an extra. What is malformed or not confirmed by the conversation is left out, and the pitch stays. */
+function confirmedResults(value: unknown, source: string): Results | undefined {
+  const { scope, columns, rows } = (value ?? {}) as Record<string, unknown>
+  if (!Array.isArray(columns) || columns.length < 1 || columns.length > 2) return
+  if (!Array.isArray(rows) || rows.length > MAX_METRICS) return
+  const heading = [...columns.map(name => plainLine(name, 32)), ...(scope == null ? [] : [plainLine(scope, 64)])]
+  if (!isComplete(heading) || !hasKnownFigures(heading, source)) return
+
+  const text = source.replace(/\s+/g, " ")
+  const confirmed = rows.flatMap(row => {
+    const cells = Array.isArray(row) ? row.map(cell => plainLine(cell, 40)) : []
+    if (cells.length !== columns.length + 1 || !isComplete(cells)) return []
+    const [label, ...values] = cells
+    return hasKnownFigures(label, source) && values.every(cell => copiedMeasurement(text, cell)) ? [cells] : []
+  })
+  if (!confirmed.length) return
+  return { ...(scope == null ? {} : { scope: heading[columns.length] }), columns: heading.slice(0, columns.length), rows: confirmed }
+}
+
+const isComplete = (lines: (string | undefined)[]): lines is string[] => !lines.includes(undefined)
 
 export const summaryJob: Job<Summary | null> = {
   // The prompt selects the newest evidence. Replaying old batches would cost extra calls per turn.
@@ -80,14 +76,13 @@ export const summaryJob: Job<Summary | null> = {
       if (!previous) throw new Error("No previous summary to keep")
       return { data: previous, report: "unchanged", reminder: null }
     }
-    const parsed = readPitch(reply.pitch)
-    const { text, ...pitch } = parsed
-    const data: Summary = {
-      headline: line(reply.headline, 72),
-      ...pitch,
-      ...(reply.results == null ? {} : { results: readResults(reply.results) }),
-    }
-    checkFigures({ ...data, pitch: text }, evidence(plainSummary(previous, parsed), look))
+    const { text, ...pitch } = readPitch(reply.pitch)
+    const headline = plainLine(reply.headline, 72)
+    if (!headline) throw new Error("Expected a headline of 1 to 72 characters")
+    const source = evidence(plainSummary(previous), look)
+    if (!hasKnownFigures([headline, text], source)) throw new Error("Unsupported figure in the headline or pitch")
+    const results = confirmedResults(reply.results, source)
+    const data: Summary = { headline, ...pitch, ...(results ? { results } : {}) }
     return { data, report: "updated", reminder: null }
   },
 }

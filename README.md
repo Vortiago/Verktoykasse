@@ -142,15 +142,15 @@ A directory is a skill when it holds a `SKILL.md`.
   [README](opencode-auto-mode/README.md).
 
 - **[tasklist-sidecar](tasklist-sidecar/README.md)**: a small model that follows
-  an OpenCode 2 session, keeps its task list in the TUI sidebar, and reminds the
+  an OpenCode 2 or Claude Code session, keeps its task list beside it, and reminds the
   main model of what is open. The main model has no task tools. The model and
   its effort are plugin options. Install it with
   `opencode plugin add` from the path in its
   [README](tasklist-sidecar/README.md).
 
-- **[summary-sidecar](summary-sidecar/README.md)**: one line in the OpenCode 2
-  sidebar describes the current work. Click it for an elevator pitch and any
-  measured results. The summary updates after your message and at the end of
+- **[summary-sidecar](summary-sidecar/README.md)**: a headline, a
+  short pitch and any measured results describe the current work, in a Claude Code
+  pane or behind one line in the OpenCode 2 sidebar. The summary updates after your message and at the end of
   the turn. Click **Refresh** for an update during a long turn.
 
 - **[opencode-github-pullrequests](opencode-github-pullrequests/README.md)**:
@@ -158,7 +158,7 @@ A directory is a skill when it holds a `SKILL.md`.
   sidebar, and get review and CI updates in the session.
 
 - **[sidecar-core](sidecar-core/README.md)**: the code that the OpenCode
-  plugins share, and the steps to add a new sidecar. Not a plugin itself: each
+  and Claude Code sidecars share, and the steps to add a new sidecar. Not a plugin itself: each
   plugin carries a vendored copy of the files it uses
   ([ADR 0009](docs/adr/0009-opencode-plugins-vendor-a-sidecar-core.md)).
 

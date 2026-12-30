@@ -54,15 +54,14 @@ function assertPitchAtLimit(pitch: string) {
   assert.throws(() => apply({ ...summary, pitch: `${pitch} extra` }), /long/)
 }
 
-test("a 150-word pitch preserves bold text and paragraph breaks", () => {
-  const paragraph = "evidence ".repeat(50).trim()
-  assertPitchAtLimit(`**${paragraph}**\n\n${paragraph}\n\n${paragraph}`)
+test("a 250-word pitch preserves bold text and paragraph breaks", () => {
+  const paragraph = "evidence ".repeat(83).trim()
+  assertPitchAtLimit(`**${paragraph} evidence**\n\n${paragraph}\n\n${paragraph}`)
 })
 
 test("the prompt asks for a fuller pitch without padding a short request", () => {
   const prompt = summaryJob.buildPrompt(null, { earlier: [], unread: look.earlier, hasTurnEnded: false })
   assert.match(prompt, /80 to 120 words/)
-  assert.match(prompt, /two or three short paragraphs/i)
   assert.match(prompt, /blank line/i)
   assert.match(prompt, /shorter.*evidence/i)
   assert.match(prompt, /goal.*without claiming/i)
@@ -70,7 +69,7 @@ test("the prompt asks for a fuller pitch without padding a short request", () =>
 
 test("an investigation describes the symptom and what is still unknown", () => {
   const prompt = summaryJob.buildPrompt(null, look)
-  assert.match(prompt, /headline.*feature, problem or outcome/i)
+  assert.match(prompt, /headline is the title of the session.*specific subject/i)
   assert.match(prompt, /symptom.*unknown/i)
 })
 
@@ -113,12 +112,12 @@ test("the final instructions keep the assistant's voice out of the headline and 
   assert.match(instructions, /omit.*assistant.*promises.*next turn/i)
 })
 
-test("the prompt highlights the main point and uses lists beyond comparisons", () => {
+test("the prompt highlights the main point and lists each piece of work", () => {
   const prompt = summaryJob.buildPrompt(null, look)
   assert.match(prompt, /Markdown.*only.*pitch/i)
   assert.match(prompt, /headline.*results.*plain text/i)
   assert.match(prompt, /lead with.*\*\*bold\*\*.*finding or decision/i)
-  assert.match(prompt, /bullets.*findings, changes or comparisons/i)
+  assert.match(prompt, /bullet for each main piece of work, oldest first/i)
   for (const style of ["italics", "inline code"]) assert.ok(prompt.includes(style))
   assert.doesNotMatch(prompt, /write plain prose|sparingly/i)
 })
@@ -129,7 +128,7 @@ test("the example is a valid pitch with separate paragraphs and bullets in the t
   assert.ok(example)
   const pitch = apply(JSON.parse(example)).data?.pitch
   assert.ok(pitch)
-  assert.match(pitch, /^\*\*.+?\*\*.*\n\n.+\n\n- .+\n- /)
+  assert.match(pitch, /^\*\*.+?\*\*.*\n\n- .+\n- [^]*\n\nNow: /)
   assert.match(pitch, /(?<!\*)\*[^*\n]+\*(?!\*)/)
   const text = visiblePitch(pitch)
   assert.doesNotMatch(text, /\b(I|we|my|our)\b/i)
@@ -164,8 +163,8 @@ test("the pitch keeps separate bullets, emphasis and inline code alongside a pla
   })
 })
 
-test("bullet markers leave room for all 150 words without lifting the limit", () => {
-  const item = "word ".repeat(75).trim()
+test("bullet markers leave room for all 250 words without lifting the limit", () => {
+  const item = "word ".repeat(125).trim()
   assertPitchAtLimit(`- ${item}\n- ${item}`)
 })
 
@@ -190,7 +189,7 @@ test("literal underscores and spaces in commands keep their meaning", () => {
 })
 
 test("the word limit counts what is visible inside inline code", () => {
-  assertPitchAtLimit("word ".repeat(149) + "` foo `")
+  assertPitchAtLimit("word ".repeat(249) + "` foo `")
 })
 
 test("the pitch cannot add another results table, links or HTML to the dialog", () => {
@@ -207,27 +206,41 @@ test("existing plain text keeps its literal punctuation when the model keeps the
 
 test("empty, oversized and malformed replies cannot replace a good summary", () => {
   for (const invalid of [
-    { pitch: " " }, { pitch: "word ".repeat(151) }, { headline: 42 }, { headline: "" },
-    { pitch: "x".repeat(1501) }, { results: { ...results, rows: [] } },
-    { results: { ...results, rows: [["Median", "2.4 s"]] } },
-    { results: { ...results, scope: false } },
-    { results: { ...results, rows: Array(5).fill(results.rows[0]) } },
-    { results: { ...results, columns: ["Sol", "Luna", "Third"] } },
+    { pitch: " " }, { pitch: "word ".repeat(251) }, { headline: 42 }, { headline: "" },
+    { pitch: "x".repeat(2501) },
   ]) assert.throws(() => apply({ ...summary, ...invalid }, summary))
 })
 
-test("invented figures in prose, sample sizes or values are rejected", () => {
-  for (const reply of [
-    { ...summary, pitch: "Luna is 95% faster." },
-    { ...summary, results: { ...results, scope: "1101 cases" } },
-    { ...summary, results: { ...results, rows: [["Median", "2.4 s", "4.3 s"]] } },
-  ]) assert.throws(() => apply(reply, summary), /figure/)
+test("an unusable table is left out and does not cost the pitch", () => {
+  for (const invalid of [
+    { rows: [] }, { rows: [["Median", "2.4 s"]] }, { rows: Array(5).fill(results.rows[0]) },
+    { scope: false }, { scope: "x".repeat(65) }, { scope: "1101 cases" },
+    { columns: ["Sol", "Luna", "Third"] }, { columns: ["Sol", "Luna 9"] },
+  ]) assert.deepEqual(apply({ ...summary, results: { ...results, ...invalid } }).data, summary, JSON.stringify(invalid))
+})
+
+test("a malformed row or one with an invented figure is left out, and the other rows stay", () => {
+  const [median, denials] = results.rows
+  for (const invented of [["Median", "2.4 s", "4.3 s"], ["Median of 99", "2.4 s", "4.2 s"]]) {
+    assert.deepEqual(apply({ ...summary, results: { ...results, rows: [invented, denials] } }).data,
+      { ...summary, results: { ...results, rows: [denials] } })
+  }
+  assert.deepEqual(apply({ ...summary, results: { ...results, rows: [median] } }).data?.results?.rows, [median])
+  for (const malformed of [["Median", "2.4 s"], ["Median", "2.4 s", 4.2], ["x".repeat(41), "2.4 s", "4.2 s"], "Median"]) {
+    assert.deepEqual(apply({ ...summary, results: { ...results, rows: [malformed, denials] } }).data?.results?.rows, [denials])
+  }
+})
+
+test("an invented figure in the headline or pitch rejects the reply", () => {
+  for (const invalid of [{ pitch: "Luna is 95% faster." }, { headline: "Luna is 95% faster" }]) {
+    assert.throws(() => apply({ ...summary, ...invalid }, summary), /figure/)
+  }
 })
 
 test("changing the unit or sign does not turn a known number into a measurement", () => {
   for (const value of ["2.4 ms", "2.4 seconds", "-2.4 s", "6%", "faster", "unknown"]) {
     const table = { columns: ["Sol"], rows: [["Median", value]] }
-    assert.throws(() => apply({ ...summary, results: table }), /measurement/, value)
+    assert.deepEqual(apply({ ...summary, results: table }).data, summary, value)
   }
   assert.throws(() => apply({ ...summary, pitch: "Sol was 6% faster." }), /figure/)
 })
@@ -242,8 +255,9 @@ test("a value cannot drop the minus sign or abbreviate its unit", () => {
   for (const [reported, invented] of [["-2.4 s", "2.4 s"], ["2.4 ms", "2.4 m"], ["-2.4 s and 2.4 ms", "2.4 s"]]) {
     const input = { ...look, unread: [{ ...look.unread[0], text: `Change: ${reported}.` }] }
     const value = (cell: string) => ({ ...summary, results: { columns: ["Sol"], rows: [["Change", cell]] } })
-    assert.throws(() => summaryJob.applyReply(null, value(invented), input), /measurement/, reported)
-    assert.doesNotThrow(() => summaryJob.applyReply(null, value(reported.split(" and ")[0]), input))
+    const rows = (cell: string) => summaryJob.applyReply(null, value(cell), input).data?.results?.rows.length
+    assert.equal(rows(invented), undefined, reported)
+    assert.equal(rows(reported.split(" and ")[0]), 1)
   }
 })
 
@@ -277,4 +291,19 @@ test("the model sees the previous summary, the user request and the latest resul
   assert.match(prompt, /unchanged/)
   assert.match(prompt, /150 words/)
   assert.match(prompt, /preliminary/i)
+})
+
+test("a new request revises the summary of the whole session instead of replacing it", () => {
+  const prompt = summaryJob.buildPrompt(summary, look)
+  assert.match(prompt, /whole work session/i)
+  assert.match(prompt, /keep a bullet for every main piece of work/i)
+  assert.match(prompt, /new request adds to the session.*never replaces/i)
+  assert.match(prompt, /bold sentence describes all the bullets.*never only the newest/i)
+})
+
+test("the headline stays unless the user moves the session to another subject", () => {
+  const prompt = summaryJob.buildPrompt(summary, look)
+  assert.match(prompt, /copy the current headline word for word/i)
+  assert.match(prompt, /new one only when the user has moved the session to another subject/i)
+  assert.doesNotMatch(summaryJob.buildPrompt(null, look), /current headline/i)
 })

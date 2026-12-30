@@ -1,0 +1,19 @@
+{
+  "name": "verktoykasse",
+  "owner": {
+    "name": "Vortiago"
+  },
+  "description": "Tools from Verktøykasse that install as Claude Code plugins.",
+  "plugins": [
+    {
+      "name": "tasklist-sidecar",
+      "source": "./tasklist-sidecar",
+      "description": "A small model that follows the conversation, keeps the task list, and reminds the main model of what is open."
+    },
+    {
+      "name": "summary-sidecar",
+      "source": "./summary-sidecar",
+      "description": "A headline, a short pitch and measured results for the session, kept up to date by a small model."
+    }
+  ]
+}

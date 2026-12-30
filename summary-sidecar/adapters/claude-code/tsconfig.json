@@ -1,0 +1,7 @@
+{
+  "//": "Claude Code writes its types into .claude-plugin/types when it loads this folder as a plugin.",
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "jsx": "react", "jsxFactory": "h", "jsxFragmentFactory": "Fragment", "jsxImportSource": null },
+  "include": [".", "../../.claude-plugin/types/claude-code/index.d.ts"],
+  "exclude": []
+}

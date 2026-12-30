@@ -9,7 +9,7 @@ import { useWatch } from "../../sidecar-core/use-watch.tsx"
 import { modelLabel } from "../../sidecar-core/settings.js"
 import type { Status } from "./rpc.ts"
 import { watchSummary } from "./sidebar.ts"
-import { watchTimestamp } from "./timestamp.ts"
+import { watchTimestamp } from "./watch-timestamp.ts"
 
 function Measurements(props: { results: Results }) {
   const context = usePlugin()
