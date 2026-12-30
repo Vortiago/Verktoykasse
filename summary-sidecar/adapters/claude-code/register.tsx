@@ -1,7 +1,7 @@
 // The Claude Code half of the summary sidecar: what the job reads, and the card it fills.
 import { atom, read, update } from "claude-code"
 import type { Register } from "claude-code"
-import { summaryJob } from "../../jobs/summary/index.ts"
+import { CHECK_INTERVAL_MS, summaryJob } from "../../jobs/summary/index.ts"
 import { summaryTimestamp } from "../../jobs/summary/timestamp.ts"
 import { attachSession, createFollower, followSession } from "../../sidecar-core/claude-code/follow-session.ts"
 import { drawSidecarPane, openSidecarPane } from "../../sidecar-core/claude-code/pane.tsx"
@@ -21,6 +21,7 @@ export const register: Register = (on, options) => {
     effort: "low",
     timeout: timeoutAfter(5, "Summary update"),
     retryDelaysMs: [],
+    intervalMs: CHECK_INTERVAL_MS,
     readTool: readEvidence,
   })
   followSession(on, follower)

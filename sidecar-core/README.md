@@ -23,6 +23,7 @@ from this directory.
 | File | Use it for |
 | --- | --- |
 | `sidecar.js` | the loop: when to look at a conversation, what is new, retries, timeouts and reminders |
+| `pace.js` | at most one automatic check per interval |
 | `transcript.js`, `json-reply.js` | the text in a prompt, and the JSON in a reply |
 | `settings.js` | the `model` and `effort` options, and how the sidebar shows them |
 | `generate.ts` | one prompt to the sidecar's model |

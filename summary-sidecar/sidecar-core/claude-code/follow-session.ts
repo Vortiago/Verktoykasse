@@ -1,7 +1,8 @@
-// canonical source: sidecar-core/claude-code/follow-session.ts@e5bbf2b sha256:71bc0ed04cdea0d78dfc7221299de48595e4e814c43560fd2eab5e0536754818 - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/claude-code/follow-session.ts@34cd087 sha256:4820b61c77bca3409d179470bbbd777e34b036ca8788177c7f7adcdb0e097dc6 - @generated vendored copy, do not edit here
 // Connects a job to one Claude Code session. A plugin says what to read and where its view is kept.
 // The hooks, the model calls, the retries and the reminders stay in here.
 import type { EngineInterface, On } from "claude-code"
+import { createPace } from "../pace.js"
 import { createSidecar, type Host, type Job, type Message } from "../sidecar.js"
 import { readRow, sinceCompaction, type Reading, type Row } from "./transcript.ts"
 
@@ -30,6 +31,8 @@ export interface Parts<Data> {
   effort: "low" | "medium" | "high"
   timeout: { ms: number, problem: string }
   retryDelaysMs?: readonly number[]
+  /** Only the end of a turn starts a look, at most once in this time. Such a sidecar sends no reminders. */
+  intervalMs?: number
   readTool: Reading["readTool"]
 }
 
@@ -126,7 +129,7 @@ export function followSession<Data>(on: On, follower: Follower<Data>) {
 /** Call it in `session.start`, which also runs again after a reload. */
 export function attachSession<Data>($: EngineInterface, follower: Follower<Data>, start: { isInteractive: boolean }, saved: Saved<Data>) {
   if (!start.isInteractive) return
-  const { self, job, model, effort, timeout, retryDelaysMs, readTool } = follower.parts
+  const { self, job, model, effort, timeout, retryDelaysMs, intervalMs, readTool } = follower.parts
   const seen = new Set<string>()
   let delivered: { after: string | undefined, message: Message }[] = []
   /** Every message of the last read, in order. */
@@ -204,6 +207,11 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
     },
   }
   const sidecar = createSidecar({ job, host, retryDelaysMs, timeout })
+  const pace = intervalMs && createPace({
+    intervalMs,
+    checkedAt: async () => (await written, await saved.load())?.checkedAt,
+    sleep: ms => $.clock.sleep(ms),
+  })
 
   follower.live = {
     waitsForOthers: false,
@@ -212,17 +220,18 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
       isRunning = true
       sidecar.turnStarted(SESSION)
       // A turn that starts drops the looks before it, so the look at its prompt comes after.
-      if (prompt) look(() => sidecar.promptDelivered(SESSION, prompt))
+      if (prompt && !pace) look(() => sidecar.promptDelivered(SESSION, prompt))
     },
     turnEnded(isAnswer) {
       isRunning = false
-      look(() => isAnswer ? sidecar.turnEnded(SESSION) : sidecar.turnStopped(SESSION))
+      if (pace) void pace(SESSION, () => look(() => sidecar.turnStopped(SESSION)))
+      else look(() => isAnswer ? sidecar.turnEnded(SESSION) : sidecar.turnStopped(SESSION))
     },
     keepBeforeCompaction: () => sidecar.beforeCompaction(SESSION).catch(() => {}),
     deliver(message) {
       void readRows(1).then(rows => {
         delivered.push({ after: rows.at(-1)?.uuid, message })
-        look(() => sidecar.promptDelivered(SESSION, message.id))
+        if (!pace) look(() => sidecar.promptDelivered(SESSION, message.id))
       })
     },
     // The same process goes on with another conversation, or with an earlier point of this one.

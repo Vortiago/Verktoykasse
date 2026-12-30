@@ -19,11 +19,12 @@ const job: Job<string[]> = {
   openItems: data => data.some(text => text.includes("open")) ? "open" : "",
 }
 
-function session({ isInteractive = true, saved = null as View<string[]> | null } = {}) {
+function session({ isInteractive = true, saved = null as View<string[]> | null, intervalMs = undefined as number | undefined } = {}) {
   const hooks = new Map<string, Hook[]>()
   const rows: Row[] = []
   const reminders: string[] = []
   const models: Record<string, unknown>[] = []
+  const waits: (() => void)[] = []
   const app = {
     rows, reminders, models,
     view: saved,
@@ -33,13 +34,15 @@ function session({ isInteractive = true, saved = null as View<string[]> | null }
     session: { messages: async () => [...rows] },
     model: { complete: (input: { prompt: string }) => { models.push(input); return app.reply(input.prompt) } },
     prompt: { submit: async ({ text }: { text: string }) => { reminders.push(text); return { text } } },
-    clock: { sleep: (ms: number, { signal }: { signal: AbortSignal }) => ms > 1_000
+    clock: { sleep: (ms: number, { signal }: { signal?: AbortSignal } = {}) => !signal
+      ? new Promise<void>(resolve => waits.push(resolve))
+      : ms > 1_000
       ? new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))))
       : Promise.resolve() },
   }
   const on = (event: string, ...rest: unknown[]) => { hooks.set(event, [...hooks.get(event) ?? [], rest.at(-1) as Hook]) }
   const follower = createFollower({
-    self: "demo", job, model: "haiku", effort: "low", retryDelaysMs: [0],
+    self: "demo", job, model: "haiku", effort: "low", retryDelaysMs: [0], intervalMs,
     timeout: { ms: 60_000, problem: "Timed out." }, readTool: use => use.text,
   })
   followSession(on as never, follower)
@@ -59,6 +62,11 @@ function session({ isInteractive = true, saved = null as View<string[]> | null }
   }
   return Object.assign(app, {
     follower, emit, start,
+    /** The interval is over for every look that waits. */
+    async wake() {
+      for (const resolve of waits.splice(0)) resolve()
+      await settle()
+    },
     async prompt(uuid: string, text: string) {
       // Claude Code reports the turn right after its prompt.
       await raise("session.append", { door: "prompt", uuid, origin: { kind: "composer" }, message: { content: text } }, () => rows.push({ uuid, role: "user", text }))
@@ -174,6 +182,36 @@ test("a skill the person starts is read at once, like a typed request", async ()
   await app.emit("session.append", { door: "command", uuid: "1", origin: { kind: "composer" }, message: { content: text } })
   await app.emit("turn.start", { turnId: "1" })
   assert.deepEqual(app.view?.data, ["user: /review"])
+})
+
+test("with an interval, only the end of a turn starts a look, and later turns share the next one", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 })
+  const app = session({ intervalMs: 300_000 })
+  await app.start()
+  await app.prompt("1", "Fix the build")
+  await app.deliver("9", "composer", "And the title")
+  assert.equal(app.models.length, 0)
+  await app.finish("2", "Fixed both")
+  assert.deepEqual(app.view?.data, ["user: Fix the build", "user: And the title", "assistant: Fixed both"])
+  await app.prompt("3", "Now the notes")
+  await app.finish("4", "Written")
+  await app.prompt("5", "And the date")
+  await app.finish("6", "Added")
+  assert.equal(app.models.length, 1)
+  t.mock.timers.setTime(1_300_000)
+  await app.wake()
+  assert.equal(app.models.length, 2)
+  assert.deepEqual(app.view?.data.slice(3), ["user: Now the notes", "assistant: Written", "user: And the date", "assistant: Added"])
+})
+
+test("with an interval, a refresh looks at once", async () => {
+  const app = session({ intervalMs: 300_000 })
+  await app.start()
+  await app.prompt("1", "Fix the build")
+  await app.finish("2", "Fixed")
+  app.follower.refresh()
+  await settle()
+  assert.equal(app.models.length, 2)
 })
 
 test("open work gets a reminder once the model stops, but not while something else will wake it", async () => {

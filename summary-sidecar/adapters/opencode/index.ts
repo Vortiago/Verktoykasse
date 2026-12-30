@@ -1,22 +1,23 @@
-// The server follows user messages and turn endings. Reading the sidebar never calls the model.
+// The server follows turn endings. Reading the sidebar never calls the model.
 import { homedir } from "node:os"
 import { join } from "node:path"
+import timers from "node:timers/promises"
 import { isDeepStrictEqual } from "node:util"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { createFileStore } from "../../sidecar-core/file-store.js"
 import { textGenerator } from "../../sidecar-core/generate.ts"
 import { claimLocation } from "../../sidecar-core/ownership.ts"
+import { createPace } from "../../sidecar-core/pace.js"
 import { isOwnRootSession } from "../../sidecar-core/session.ts"
 import { describeSettings, readSettings } from "../../sidecar-core/settings.js"
 import { createSidecar, timeoutAfter, type Host, type Message } from "../../sidecar-core/sidecar.js"
-import { summaryJob, type Summary } from "../../jobs/summary/index.ts"
-import { atDelivery, atTurnEnd, toMessages } from "./messages.ts"
+import { CHECK_INTERVAL_MS, summaryJob, type Summary } from "../../jobs/summary/index.ts"
+import { atTurnEnd, toMessages } from "./messages.ts"
 import type { SummaryTimes } from "../../jobs/summary/timestamp.ts"
 import { SummarySidecar } from "./rpc.ts"
 
 const EVENTS = [
-  "session.inbox.delivered",
   "session.execution.succeeded",
   "session.execution.failed",
   "session.execution.interrupted",
@@ -94,7 +95,8 @@ export default Plugin.define({
     const store = createFileStore(join(homedir(), ".opencode", "summary-sidecar"))
     const active = new Map<string, Promise<void>>()
     const problems = new Map<string, string>()
-    const pending = new Map<string, { messages: Message[], hasRequest: boolean }>()
+    /** The conversation at the end of the last turn, until a check reads it. */
+    const pending = new Map<string, Message[]>()
 
     function setProblem(sessionID: string, problem: unknown) {
       // The parser can quote the model reply. Only show messages from the sidecar.
@@ -111,7 +113,7 @@ export default Plugin.define({
       async readMessages(sessionID, stop = signal) {
         const next = pending.get(sessionID)
         pending.delete(sessionID)
-        if (next) return next.messages
+        if (next) return next
         return runRequest(stop, PROBLEMS.read, async () => {
           const infos = await ctx.session.context({ sessionID }, { signal: stop })
           stop.throwIfAborted()
@@ -119,8 +121,6 @@ export default Plugin.define({
         })
       },
       save(sessionID, state) {
-        // A new user request can change the goal while the model is still writing the old pitch.
-        if (pending.get(sessionID)?.hasRequest) return
         const previous = cachedSummary(store.load(sessionID))
         const checkedAt = Date.now()
         const updatedAt = isDeepStrictEqual(previous?.summary, state.data) ? previous?.updatedAt : checkedAt
@@ -141,6 +141,11 @@ export default Plugin.define({
       },
     }
     const sidecar = createSidecar({ job: summaryJob, host, signal, retryDelaysMs: [], timeout })
+    const pace = createPace({
+      intervalMs: CHECK_INTERVAL_MS,
+      checkedAt: sessionID => cachedSummary(store.load(sessionID))?.checkedAt,
+      sleep: ms => timers.setTimeout(ms, undefined, { signal, ref: false }),
+    })
     const rpc = await ctx.rpc.register(SummarySidecar, {
       async get(input) {
         const { sessionID } = input as { sessionID: string }
@@ -154,6 +159,7 @@ export default Plugin.define({
       async refresh(input) {
         const { sessionID } = input as { sessionID: string }
         if (await follows(ctx, sessionID) && !signal.aborted && !active.has(sessionID)) {
+          pending.delete(sessionID)
           track(sessionID, sidecar.refresh(sessionID))
         }
         return {}
@@ -167,11 +173,11 @@ export default Plugin.define({
     function forget(sessionID: string) {
       sidecar.forget(sessionID)
       active.delete(sessionID)
-      pending.delete(sessionID)
     }
 
     function invalidate(sessionID: string, event: string) {
       forget(sessionID)
+      pending.delete(sessionID)
       problems.delete(sessionID)
       if (event === "session.deleted" || event === "session.revert.committed") {
         try {
@@ -210,12 +216,11 @@ export default Plugin.define({
           continue
         }
         if (!(await follows(ctx, sessionID)) || signal.aborted) continue
-        const delivered = event.type === "session.inbox.delivered"
         let messages
         try {
           const infos = await ctx.session.context({ sessionID })
           if (signal.aborted) return
-          messages = delivered ? atDelivery(infos, event.data.inboxID) : atTurnEnd(infos, event.created)
+          messages = atTurnEnd(infos, event.created)
         } catch {
           if (signal.aborted) return
           forget(sessionID)
@@ -224,15 +229,10 @@ export default Plugin.define({
           continue
         }
         if (!messages) continue
-        const hasRequest = delivered || pending.get(sessionID)?.hasRequest === true
-        pending.set(sessionID, { messages, hasRequest })
-        if (delivered) {
-          track(sessionID, sidecar.promptDelivered(sessionID))
-        } else if (event.type === "session.execution.succeeded") {
-          track(sessionID, sidecar.turnEnded(sessionID))
-        } else {
-          track(sessionID, sidecar.turnStopped(sessionID))
-        }
+        pending.set(sessionID, messages)
+        void pace(sessionID, () => {
+          if (pending.has(sessionID)) track(sessionID, sidecar.turnStopped(sessionID))
+        })
       }
     }
 

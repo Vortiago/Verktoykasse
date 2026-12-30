@@ -3,6 +3,9 @@ import type { Job } from "../../sidecar-core/sidecar.js"
 import { readPitch, visiblePitch } from "./pitch.ts"
 import { buildPrompt, evidence } from "./prompt.ts"
 
+/** Many short turns share one check. A manual refresh does not wait. */
+export const CHECK_INTERVAL_MS = 5 * 60_000
+
 export interface Results {
   scope?: string
   columns: string[]

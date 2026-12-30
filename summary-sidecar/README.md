@@ -1,21 +1,21 @@
 # summary-sidecar
 
-A small model describes the current work in one line and a short pitch.
+A small model describes the whole session in one line and a short pitch.
 
 - **Claude Code** shows both in a pane beside the conversation.
 - **[OpenCode](https://opencode.ai)** shows the line in the sidebar. Click it to open **Elevator pitch**.
 
-The pitch leads with the main
-finding, decision or goal in **bold**. It explains why the work matters,
-how it works and what changed. Confirmed outcomes replace earlier plans.
+The pitch leads with the main finding, decision or goal of the session in
+**bold**. One bullet follows for each main piece of work, oldest first.
+A last line that starts with "Now:" names the work that is still open.
+Confirmed outcomes replace earlier plans.
 
 The headline and pitch describe the work in a neutral voice. An investigation
 describes the symptom and what remains unknown. A proposal explains what
 would change. A request for status keeps the focus on the underlying work.
 
-The model aims for 80 to 120 words in two or three short paragraphs.
-The pitch can be shorter when little is known. The limit is 150 words.
-Short lists separate distinct findings, changes or comparisons.
+The model aims for 80 to 120 words. The pitch can be shorter when little is
+known. The sidecar rejects a pitch of more than 250 words.
 The pitch uses *italics* for caveats and `inline code` for technical names.
 OpenCode renders this Markdown in the dialog with your current theme.
 The sidebar headline and the **Results** table use plain text.
@@ -92,15 +92,17 @@ Each plugin also works alone.
 
 ## When it updates
 
-The sidecar checks the summary at two points:
+The sidecar checks the summary when a turn ends, at most once every five
+minutes. A turn is everything between a message and the end of the answer.
+Turns that end sooner share the next check. An interrupted or failed turn
+counts too.
 
-- **When OpenCode delivers your message**, it checks the goal and approach.
-- **When the turn ends**, it checks the findings and conclusion. This includes
-  completed work from an interrupted or failed turn.
-
-Click **Refresh** in the dialog for a fresh check, even during a long turn.
-Opening the dialog reads the saved summary. Press **Esc** or click **Close**
+Click **Refresh** for a check at once, even during a long turn. In OpenCode,
+opening the dialog reads the saved summary. Press **Esc** or click **Close**
 to return to the session.
+
+Each check revises the previous summary with what happened since. The summary
+covers the whole session, not only the last turn.
 
 **Updated** shows when the summary last changed, in your local time.
 If a later check confirms the same summary, **Checked** shows how long ago.
@@ -108,8 +110,8 @@ The age changes while the dialog is open. A failed check leaves both times
 unchanged. Older summaries show **Update time unknown** until the next
 successful check.
 
-Tool calls, timers, compaction, task reminders and opening a session do
-not trigger checks. In Claude Code, opening a session with unread messages
+Your messages, tool calls, compaction, task reminders and opening a session
+do not trigger checks. In Claude Code, opening a session with unread messages
 does trigger one. Subagents have no summary. Each session runs one check
 at a time and combines changes that arrive during a check.
 

@@ -11,11 +11,6 @@ function isUserRequest(info: SessionMessageInfo) {
   return info.type === "user" && !isSidecarPrompt(info) && Boolean(info.text.trim())
 }
 
-export function atDelivery(infos: readonly SessionMessageInfo[], inboxID: string) {
-  const index = infos.findIndex(info => info.id === inboxID && isUserRequest(info))
-  if (index !== -1) return toMessages(infos.slice(0, index + 1))
-}
-
 export function atTurnEnd(infos: readonly SessionMessageInfo[], endedAt = Infinity) {
   // A queued request can reach the transcript before the previous turn's event reaches us.
   const end = infos.findLastIndex(info => info.type !== "user" && (info.time?.created ?? 0) <= endedAt)

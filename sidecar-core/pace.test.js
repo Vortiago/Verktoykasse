@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createPace } from "./pace.js";
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+/** @param {import("node:test").TestContext} t */
+function paced(t) {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  /** @type {Record<string, number | undefined>} */
+  const checked = {};
+  /** @type {{ ms: number, end: () => void, stop: () => void }[]} */
+  const sleeps = [];
+  const pace = createPace({
+    intervalMs: 300,
+    checkedAt: (id) => checked[id],
+    sleep: (ms) => new Promise((resolve, reject) => { sleeps.push({ ms, end: () => resolve(undefined), stop: () => reject(new Error("stopped")) }); }),
+  });
+  /** @type {string[]} */
+  const checks = [];
+  return {
+    checked, sleeps, checks,
+    /** @param {string} id */
+    async turn(id) {
+      void pace(id, () => { checks.push(id); });
+      await settle();
+    },
+    /** @param {number} now */
+    async at(now) {
+      t.mock.timers.setTime(now);
+      for (const { end } of sleeps.splice(0)) end();
+      await settle();
+    },
+  };
+}
+
+test("the first check runs at once, and turns within the interval share the next one", async (t) => {
+  const app = paced(t);
+  await app.turn("a");
+  assert.deepEqual(app.checks, ["a"]);
+  app.checked.a = 1_000;
+  await app.turn("a");
+  await app.turn("a");
+  await app.turn("b");
+  assert.deepEqual(app.checks, ["a", "b"]);
+  assert.deepEqual(app.sleeps.map(({ ms }) => ms), [300]);
+  await app.at(1_300);
+  assert.deepEqual(app.checks, ["a", "b", "a"]);
+});
+
+test("a manual check starts a new interval", async (t) => {
+  const app = paced(t);
+  app.checked.a = 1_000;
+  await app.turn("a");
+  app.checked.a = 1_200;
+  await app.at(1_300);
+  assert.deepEqual(app.checks, []);
+  assert.equal(app.sleeps[0].ms, 200);
+  await app.at(1_500);
+  assert.deepEqual(app.checks, ["a"]);
+});
+
+test("a cleared session does not wait for the interval of the conversation before it", async (t) => {
+  const app = paced(t);
+  app.checked.a = 1_000;
+  await app.turn("a");
+  delete app.checked.a;
+  await app.turn("a");
+  assert.deepEqual(app.checks, ["a"]);
+});
+
+test("a clock that was set back waits one interval, and a host that stops runs nothing", async (t) => {
+  const app = paced(t);
+  app.checked.a = 9_000;
+  await app.turn("a");
+  assert.equal(app.sleeps[0].ms, 300);
+  app.sleeps[0].stop();
+  await settle();
+  assert.deepEqual(app.checks, []);
+});
