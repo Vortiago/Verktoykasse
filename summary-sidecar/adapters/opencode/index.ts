@@ -10,7 +10,7 @@ import { textGenerator } from "../../sidecar-core/generate.ts"
 import { claimLocation } from "../../sidecar-core/ownership.ts"
 import { createPace } from "../../sidecar-core/pace.js"
 import { isOwnRootSession } from "../../sidecar-core/session.ts"
-import { describeSettings, readSettings } from "../../sidecar-core/settings.js"
+import { describeStatus, readSettings } from "../../sidecar-core/settings.js"
 import { createSidecar, timeoutAfter, type Host, type Message } from "../../sidecar-core/sidecar.js"
 import { CHECK_INTERVAL_MS, summaryJob, type Summary } from "../../jobs/summary/index.ts"
 import { atTurnEnd, isUserRequest, toMessages } from "./messages.ts"
@@ -93,6 +93,7 @@ export default Plugin.define({
     const generateText = textGenerator(ctx, settings)
     const { signal, takeOver, release } = claimLocation("summary-sidecar", ctx.location)
     const store = createFileStore(join(homedir(), ".opencode", "summary-sidecar"))
+    const savedSummary = (sessionID: string) => cachedSummary(store.load(sessionID))
     const active = new Map<string, Promise<void>>()
     const problems = new Map<string, string>()
     /** The conversation at the end of the last turn, until a check reads it. */
@@ -106,22 +107,14 @@ export default Plugin.define({
 
     const host: Host = {
       ...store,
-      load(sessionID) {
-        const saved = store.load(sessionID)
-        return saved && !Array.isArray(saved.seen) ? { ...saved, seen: [] } : saved
-      },
       async readMessages(sessionID, stop = signal) {
         const next = pending.get(sessionID)
         pending.delete(sessionID)
         if (next) return next
-        return runRequest(stop, PROBLEMS.read, async () => {
-          const infos = await ctx.session.context({ sessionID }, { signal: stop })
-          stop.throwIfAborted()
-          return toMessages(infos)
-        })
+        return runRequest(stop, PROBLEMS.read, async () => toMessages(await ctx.session.context({ sessionID }, { signal: stop })))
       },
       save(sessionID, state) {
-        const previous = cachedSummary(store.load(sessionID))
+        const previous = savedSummary(sessionID)
         const checkedAt = Date.now()
         const updatedAt = isDeepStrictEqual(previous?.summary, state.data) ? previous?.updatedAt : checkedAt
         // Only data goes into the model prompt. Dates must never count as evidence for measurements.
@@ -132,7 +125,8 @@ export default Plugin.define({
           throw new Error(PROBLEMS.save, { cause })
         }
       },
-      generate(prompt, signal) {
+      generate(prompt, signal, sessionID) {
+        pace.modelCalled(sessionID)
         return runRequest(signal, PROBLEMS.model, () => generateText(prompt, signal))
       },
       log(sessionID, entry) {
@@ -143,18 +137,14 @@ export default Plugin.define({
     const sidecar = createSidecar({ job: summaryJob, host, signal, retryDelaysMs: [], timeout })
     const pace = createPace({
       intervalMs: CHECK_INTERVAL_MS,
-      checkedAt: sessionID => cachedSummary(store.load(sessionID))?.checkedAt,
+      checkedAt: sessionID => savedSummary(sessionID)?.checkedAt,
       sleep: ms => timers.setTimeout(ms, undefined, { signal, ref: false }),
     })
     const rpc = await ctx.rpc.register(SummarySidecar, {
       async get(input) {
         const { sessionID } = input as { sessionID: string }
         if (!(await follows(ctx, sessionID))) return {}
-        const problem = problems.get(sessionID)
-        return {
-          busy: active.has(sessionID), ...describeSettings(settings), ...cachedSummary(store.load(sessionID)),
-          ...(problem ? { problem } : {}),
-        }
+        return { busy: active.has(sessionID), ...describeStatus(settings, problems.get(sessionID)), ...savedSummary(sessionID) }
       },
       async refresh(input) {
         const { sessionID } = input as { sessionID: string }
@@ -177,6 +167,7 @@ export default Plugin.define({
 
     function invalidate(sessionID: string, event: string) {
       forget(sessionID)
+      pace.forget(sessionID)
       pending.delete(sessionID)
       problems.delete(sessionID)
       if (event === "session.deleted" || event === "session.revert.committed") {
@@ -210,8 +201,7 @@ export default Plugin.define({
         const location = event.location
         if (location && (location.workspaceID !== ctx.location.workspaceID || location.directory !== ctx.location.directory)) continue
         const { sessionID } = event.data
-        if (event.type === "session.deleted" || event.type === "session.archived" ||
-            event.type === "session.moved" || event.type === "session.revert.committed") {
+        if (!event.type.startsWith("session.execution.")) {
           invalidate(sessionID, event.type)
           continue
         }
@@ -232,7 +222,7 @@ export default Plugin.define({
         }
         if (!messages) continue
         pending.set(sessionID, messages)
-        void pace(sessionID, () => {
+        void pace.whenDue(sessionID, () => {
           if (pending.has(sessionID)) track(sessionID, sidecar.turnStopped(sessionID))
         }, spokeAt)
       }

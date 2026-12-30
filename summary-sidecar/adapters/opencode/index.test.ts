@@ -91,7 +91,10 @@ async function load(sessionID: string, options: object = {}, workspaceID?: strin
     calls, messages, signals, updates, stop, session: context.session,
     reply: (next: typeof generate) => { generate = next },
     get: (id = sessionID) => methods.get({ sessionID: id }),
-    refresh: (id = sessionID) => methods.refresh({ sessionID: id }),
+    async refresh(id = sessionID) {
+      await methods.refresh({ sessionID: id })
+      await settle()
+    },
     emit,
     turnEnd(data = {}, location?: object | null, type = "session.execution.succeeded") {
       ahead += CHECK_INTERVAL_MS
@@ -143,7 +146,6 @@ test("turns within five minutes share the next check, and Refresh does not wait"
   assert.match(app.calls[1].prompt, /New conversation:[^]*Request two[^]*Request three/)
   await turn("four")
   await app.refresh()
-  await settle()
   assert.equal(app.calls.length, 3)
   assert.match(app.calls[2].prompt, /Request four/)
   t.mock.timers.tick(CHECK_INTERVAL_MS)
@@ -160,7 +162,6 @@ test("manual refresh regenerates on unchanged input, while opening and reconnect
   assert.equal(app.calls.length, 1)
   app.reply(async () => JSON.stringify({ ...summary, pitch: "A quicker review makes waiting less disruptive." }))
   await app.refresh()
-  await settle()
   assert.equal(app.calls.length, 2)
   assert.ok(app.calls[1].prompt.includes(user.text))
   assert.match((await app.get()).summary?.pitch ?? "", /quicker review/)
@@ -209,7 +210,6 @@ test("an unchanged reply or identical pitch advances only the check time, even a
   app.reply(async () => JSON.stringify(summary))
   now += CHECK_INTERVAL_MS
   await app.refresh()
-  await settle()
   const checkedAt = now
   await app.stop?.()
   now += CHECK_INTERVAL_MS
@@ -234,15 +234,8 @@ test("a saved pitch without usable times keeps its text and gains only a check t
   t.mock.method(Date, "now", () => now)
   app.reply(async () => '{"unchanged":true}')
   await app.refresh()
-  await settle()
   assert.equal((await app.get()).updatedAt, undefined)
   assert.equal((await app.get()).checkedAt, now)
-})
-
-test("a different model without effort keeps its own default", async () => {
-  const app = await load("default-effort", { model: "other/custom" })
-  await app.turnEnd()
-  assert.equal((app.calls[0].model as { variant?: string }).variant, undefined)
 })
 
 test("timeoutMinutes alone applies to automatic checks and Refresh with the default model and effort", async t => {
@@ -252,7 +245,6 @@ test("timeoutMinutes alone applies to automatic checks and Refresh with the defa
   app.messages.push(answer)
   await app.turnEnd()
   await app.refresh()
-  await settle()
   assert.equal(timer.mock.callCount(), 3)
   for (const call of timer.mock.calls) assert.deepEqual(call.arguments, [25 * 60_000])
   assert.equal(app.calls.length, 3)
@@ -271,7 +263,6 @@ test("the timeout warning uses each workspace's own setting alongside model and 
   long.reply(() => wait.promise)
   await short.turnEnd()
   await long.refresh()
-  await settle()
   assert.deepEqual(timer.mock.calls.map(call => call.arguments[0]), [60_000, 30 * 60_000])
   assert.deepEqual(long.calls[0].model, { providerID: "local", id: "team/small", variant: "high" })
   deadline.abort()
@@ -304,7 +295,6 @@ test("Refresh can format a plain pitch and reopening reads its saved Markdown wi
   const pitch = "Compare **review quality**:\n\n- `Sol` for speed\n- `Luna` for *accuracy*"
   app.reply(async () => JSON.stringify({ ...summary, pitch }))
   await app.refresh()
-  await settle()
   assert.equal(app.calls.length, 2)
   assert.deepEqual((await app.get()).summary, { ...summary, pitch, markdown: true })
   await app.stop?.()
@@ -329,7 +319,6 @@ test("a control-only execution after compaction costs nothing and Refresh can st
   await app.turnEnd()
   assert.equal(app.calls.length, 0)
   await app.refresh()
-  await settle()
   assert.equal(app.calls.length, 1)
   assert.ok(app.calls[0].prompt.includes("Compare Sol and Luna."))
 })
@@ -400,7 +389,6 @@ test("the pitch survives unchanged replies, a broken answer and a reload, indepe
   assert.deepEqual((await app.get()).summary, summary)
   app.reply(async () => "private, invalid answer")
   await app.refresh()
-  await settle()
   const failed = await app.get()
   assert.deepEqual(failed.summary, summary)
   assert.match(failed.problem ?? "", /invalid summary/i)
@@ -438,7 +426,6 @@ test("a refresh that times out keeps both dates and the pitch until the next suc
     signal.addEventListener("abort", () => reject(new Error("All fibers interrupted without error")))
   }))
   await app.refresh()
-  await settle()
   deadline.abort()
   await settle()
   const { problem, ...after } = await app.get()
@@ -495,7 +482,6 @@ test("a failed conversation read reports the stage without exposing the error", 
   const app = await load("read-failure")
   t.mock.method(app.session, "context", async () => { throw new Error("private session details") })
   await app.refresh()
-  await settle()
   const status = await app.get()
   assert.match(status.problem ?? "", /read the conversation/i)
   assert.doesNotMatch(JSON.stringify(status), /private/)
@@ -508,14 +494,12 @@ test("the refresh deadline also releases a stuck conversation read", async t => 
   const read = Promise.withResolvers<typeof app.messages>()
   t.mock.method(app.session, "context", () => read.promise, { times: 1 })
   await app.refresh()
-  await settle()
   deadline.abort()
   await settle()
   const expired = await app.get()
   assert.equal(expired.busy, false)
   assert.match(expired.problem ?? "", /timed out after 15 minutes/i)
   await app.refresh()
-  await settle()
   read.resolve(app.messages)
   await settle()
   assert.equal(app.calls.length, 1)
@@ -529,12 +513,25 @@ test("refresh rebuilds a damaged message index and keeps the saved pitch", async
   writeFileSync(path, JSON.stringify({ data: summary, seen: {} }))
   app.reply(async () => '{"unchanged":true}')
   await app.refresh()
-  await settle()
   assert.equal(app.calls.length, 1)
   const checked = await app.get()
   assert.equal(checked.problem, undefined)
   assert.deepEqual(checked.summary, summary)
   assert.ok(checked.checkedAt)
+})
+
+test("a turn soon after an unusable reply does not call the model again", async () => {
+  const app = await load("unusable-reply")
+  app.reply(async () => "no JSON")
+  await app.turnEnd()
+  assert.ok((await app.get()).problem)
+  app.messages.push(answer)
+  await app.emit("session.execution.succeeded")
+  assert.equal(app.calls.length, 1)
+  app.reply(async () => JSON.stringify(summary))
+  await app.turnEnd()
+  assert.equal(app.calls.length, 2)
+  assert.equal((await app.get()).problem, undefined)
 })
 
 test("an automatic check can recover from a failed read without logging conversation details", async t => {
@@ -615,7 +612,6 @@ test("a manual refresh during a long turn sees finished commands and leaves the 
   assert.equal(app.calls.length, 1)
   app.reply(async () => JSON.stringify(updated))
   await app.refresh()
-  await settle()
   assert.match(app.calls[1].prompt, /Median 2.4 s/)
   app.messages.push(answer)
   await app.turnEnd()

@@ -19,10 +19,10 @@ function paced(t) {
   /** @type {string[]} */
   const checks = [];
   return {
-    checked, sleeps, checks,
+    checked, sleeps, checks, pace,
     /** @param {string} id @param {number} [spokeAt] */
     async turn(id, spokeAt) {
-      void pace(id, () => { checks.push(id); }, spokeAt);
+      void pace.whenDue(id, () => { checks.push(id); }, spokeAt);
       await settle();
     },
     /** @param {number} now */
@@ -77,11 +77,22 @@ test("the wait doubles while the person is away, and their next message ends tha
   assert.deepEqual(app.checks, ["a", "a"]);
 });
 
-test("a cleared session does not wait for the interval of the conversation before it", async (t) => {
+test("a model call starts an interval, also when nothing was saved", async (t) => {
   const app = paced(t);
-  app.checked.a = 1_000;
+  app.pace.modelCalled("a");
   await app.turn("a");
-  delete app.checked.a;
+  assert.equal(app.sleeps[0].ms, 300);
+  await app.at(1_300);
+  assert.deepEqual(app.checks, ["a"]);
+});
+
+test("a forgotten session drops the check that waits, and does not wait for the interval before it", async (t) => {
+  const app = paced(t);
+  app.pace.modelCalled("a");
+  await app.turn("a");
+  app.pace.forget("a");
+  await app.at(1_300);
+  assert.deepEqual(app.checks, []);
   await app.turn("a");
   assert.deepEqual(app.checks, ["a"]);
 });

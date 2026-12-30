@@ -3,11 +3,9 @@ import type { SessionMessageInfo } from "@opencode/client"
 import { formatToolCall } from "../../jobs/tasklist/prompt.js"
 import { isSidecarPrompt, reminderMetadata } from "../../sidecar-core/reminder.ts"
 import type { Message } from "../../sidecar-core/sidecar.js"
-import { shorten } from "../../sidecar-core/transcript.js"
+import { MESSAGE_CHARS, shorten } from "../../sidecar-core/transcript.js"
 
 export const REMINDER_METADATA = reminderMetadata("tasklist-sidecar")
-
-const MAX_MESSAGE_CHARS = 6_000
 
 type AssistantMessage = Extract<SessionMessageInfo, { type: "assistant" }>
 type ToolPart = Extract<AssistantMessage["content"][number], { type: "tool" }>
@@ -35,7 +33,7 @@ function promptRole(info: Extract<SessionMessageInfo, { type: "user" }>): Messag
 }
 
 function message(id: string, role: Message["role"], text: string): Message {
-  return { id, role, text: shorten(text, MAX_MESSAGE_CHARS), isComplete: true }
+  return { id, role, text: shorten(text, MESSAGE_CHARS), isComplete: true }
 }
 
 // One message per part, because the assistant's own words can ask for work and a tool's output cannot.

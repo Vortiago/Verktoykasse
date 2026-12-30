@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/file-store.js@e5bbf2b sha256:1a04c674aafb83e9d02608b3baa6c4fba07bfef9aae68c0cd9c67fae0702ee66 - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/file-store.js@3fb74e0 sha256:8370b7305d9ef4e13ccec0e08514f7dc80b411b5720d16da96835dd37be85617 - @generated vendored copy, do not edit here
 // Two files per session: `<id>.json` holds the current state, and `<id>.log.jsonl` holds every
 // decision, so a person can measure what the sidecar got right.
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
@@ -16,7 +16,8 @@ export function createFileStore(directory) {
     /** @param {string} sessionID @returns {SavedState | undefined} */
     load(sessionID) {
       try {
-        return JSON.parse(readFileSync(statePath(sessionID), "utf8"));
+        const saved = JSON.parse(readFileSync(statePath(sessionID), "utf8"));
+        return saved && { ...saved, seen: Array.isArray(saved.seen) ? saved.seen : [] };
       } catch {
         return undefined; // No file yet, or a damaged one. The next look starts afresh.
       }

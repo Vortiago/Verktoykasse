@@ -5,7 +5,8 @@ export interface SummaryTimes {
   checkedAt?: number
 }
 
-const MINUTE_MS = 60_000
+/** The age counts in minutes, so a label is drawn again this often. */
+export const MINUTE_MS = 60_000
 const localTime = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" })
 const relative = new Intl.RelativeTimeFormat("en-GB", { style: "short" })
 

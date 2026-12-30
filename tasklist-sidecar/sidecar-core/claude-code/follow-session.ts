@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/claude-code/follow-session.ts@e6eb1fc sha256:f2625eb45b2c5353cdf6d6503ceea94e53df5bfee871171023729edf248bda08 - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/claude-code/follow-session.ts@3fb74e0 sha256:b9643abe61d25ac2fee683224025160b4ba500b2b426269ebfae9877e4f60b4a - @generated vendored copy, do not edit here
 // Connects a job to one Claude Code session. A plugin says what to read and where its view is kept.
 // The hooks, the model calls, the retries and the reminders stay in here.
 import type { EngineInterface, On } from "claude-code"
@@ -34,6 +34,7 @@ export interface Parts<Data> {
   /**
    * For a sidecar that only shows something. A look starts at the end of a turn, at most once in this
    * time, less often while the person is away, and only if they saw the card since the last look.
+   * The card must call `drawn`.
    */
   intervalMs?: number
   readTool: Reading["readTool"]
@@ -174,6 +175,8 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
   }
 
   function lookIfSeen() {
+    // The end of the turn asks again.
+    if (isRunning) return
     waitsForCard = !isDrawn
     if (!isDrawn) return
     // A look changes the view, so a card on the screen is drawn again.
@@ -207,6 +210,7 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
       delivered = delivered.filter(({ message }) => !seen.has(message.id))
     },
     async generate(prompt, signal) {
+      pace?.modelCalled(SESSION)
       const reply = await $.model.complete({ model, effort, prompt, maxTokens: MAX_REPLY_TOKENS, timeoutMs: timeout.ms }, { signal })
       if (!reply.isAnswered) throw new Error(requestFailed + reply.reason)
       return reply.text
@@ -226,9 +230,12 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
     },
   }
   const sidecar = createSidecar({ job, host, retryDelaysMs, timeout })
-  const pace = intervalMs && createPace({
+  const pace = intervalMs === undefined ? undefined : createPace({
     intervalMs,
-    checkedAt: async () => (await written, await saved.load())?.checkedAt,
+    checkedAt: async () => {
+      await written
+      return (await saved.load())?.checkedAt
+    },
     sleep: ms => $.clock.sleep(ms),
   })
 
@@ -237,7 +244,9 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
     refresh: () => look(() => sidecar.refresh(SESSION)),
     drawn() {
       isDrawn = true
-      if (waitsForCard) lookIfSeen()
+      if (!waitsForCard) return
+      waitsForCard = false
+      void pace?.whenDue(SESSION, lookIfSeen, spokeAt)
     },
     personSpoke() { spokeAt = Date.now() },
     turnStarted(prompt) {
@@ -248,7 +257,7 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
     },
     turnEnded(isAnswer) {
       isRunning = false
-      if (pace) void pace(SESSION, lookIfSeen, spokeAt)
+      if (pace) void pace.whenDue(SESSION, lookIfSeen, spokeAt)
       else look(() => isAnswer ? sidecar.turnEnded(SESSION) : sidecar.turnStopped(SESSION))
     },
     keepBeforeCompaction: () => sidecar.beforeCompaction(SESSION).catch(() => {}),
@@ -261,6 +270,7 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
     // The same process goes on with another conversation, or with an earlier point of this one.
     forget() {
       sidecar.forget(SESSION)
+      pace?.forget(SESSION)
       seen.clear()
       delivered = []
       messageIDs = []
@@ -273,6 +283,6 @@ export function attachSession<Data>($: EngineInterface, follower: Follower<Data>
     },
   }
   // The conversation can be older than the plugin, and a reload can cut a look off.
-  if (pace) lookIfSeen()
+  if (pace) waitsForCard = true
   else look(() => sidecar.turnStopped(SESSION))
 }

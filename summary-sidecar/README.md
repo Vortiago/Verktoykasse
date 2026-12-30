@@ -105,6 +105,7 @@ counts too.
   without a new message from you makes the wait longer, up to the time you have
   been away. Your next message ends that.
 - **In Claude Code**, a check also waits until the card is on the screen.
+- **A check that fails** counts too. The next one waits just as long.
 
 Click **Refresh** for a check at once, even during a long turn. In OpenCode,
 opening the dialog reads the saved summary. Press **Esc** or click **Close**

@@ -2,13 +2,11 @@
 import { atom, read, update } from "claude-code"
 import type { Register } from "claude-code"
 import { CHECK_INTERVAL_MS, summaryJob } from "../../jobs/summary/index.ts"
-import { summaryTimestamp } from "../../jobs/summary/timestamp.ts"
+import { MINUTE_MS, summaryTimestamp } from "../../jobs/summary/timestamp.ts"
 import { attachSession, createFollower, followSession } from "../../sidecar-core/claude-code/follow-session.ts"
 import { drawSidecarPane, openSidecarPane } from "../../sidecar-core/claude-code/pane.tsx"
 import { timeoutAfter } from "../../sidecar-core/sidecar.js"
 import { readEvidence } from "./tools.ts"
-
-const MINUTE_MS = 60_000
 
 const saved = atom({ plugin: "summary-sidecar", key: "view" } as const, null, { shape: "view-1" })
 
@@ -47,16 +45,16 @@ export const register: Register = (on, options) => {
     const { Box, Button, Markdown, Text } = $.ui.resolve(e)
     const view = await read($, saved)
     const summary = view?.data
-    const table = summary?.results && [["", ...summary.results.columns], ...summary.results.rows]
+    const results = summary?.results
     return (
       <Box flexDirection="column" marginBottom={1}>
         <Text bold>{summary?.headline ?? "Summary"}</Text>
-        {summary ? <Text dimColor>{summaryTimestamp(view, Date.now())}</Text> : <Text dimColor>No summary</Text>}
+        <Text dimColor>{summary ? summaryTimestamp(view, Date.now()) : "No summary"}</Text>
         {summary && <Box marginTop={1}>{summary.markdown ? <Markdown text={summary.pitch} /> : <Text>{summary.pitch}</Text>}</Box>}
-        {table && (
+        {results && (
           <Box flexDirection="column" marginTop={1}>
-            {summary.results?.scope && <Text dimColor>{summary.results.scope}</Text>}
-            {table.map((cells, row) => (
+            {results.scope && <Text dimColor>{results.scope}</Text>}
+            {[["", ...results.columns], ...results.rows].map((cells, row) => (
               <Box gap={1}>
                 {cells.map((cell, column) => (
                   <Box flexGrow={column ? 3 : 4} width={column ? "30%" : "40%"}>

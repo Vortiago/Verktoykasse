@@ -3,6 +3,9 @@ import type { Look } from "../../sidecar-core/sidecar.js"
 import { shorten, transcriptExcerpt } from "../../sidecar-core/transcript.js"
 import type { Summary } from "./index.ts"
 
+/** How much of a command's output serves as evidence. */
+export const RESULT_CHARS = 500
+
 const EXAMPLE = {
   headline: "Reliable message drafts",
   pitch: `**Writers no longer lose unsent messages, and the editor now works offline.** Drafts stay on the device that created them.

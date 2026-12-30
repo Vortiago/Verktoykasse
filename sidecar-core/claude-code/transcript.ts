@@ -1,6 +1,6 @@
 // Turns a row of a Claude Code conversation into the messages a job reads.
 import type { Message, Role } from "../sidecar.js"
-import { shorten } from "../transcript.js"
+import { MESSAGE_CHARS, shorten } from "../transcript.js"
 
 export interface ToolUse {
   readonly tool: string
@@ -24,8 +24,6 @@ export interface Reading {
   /** The text the job reads about a tool, or undefined for none. */
   readTool(use: ToolUse): string | undefined
 }
-
-const MESSAGE_CHARS = 6_000
 
 const COMPACTION = "This session is being continued from"
 const NOTICES = ["<task-notification", "Another Claude session sent a message", COMPACTION]

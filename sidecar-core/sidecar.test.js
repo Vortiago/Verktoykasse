@@ -173,12 +173,12 @@ test("a notice cannot mask a user delivery queued during an update", async () =>
   const sidecar = createSidecar({ job: echoJob(), host });
   const request = message("2", "user", "Check the build");
   const notice = message("3", "notice", "Build passed");
-  host.generate = async (prompt, signal) => {
+  host.generate = async (prompt, signal, sessionID) => {
     host.generate = generate;
     records.messages.push(request, notice);
     void sidecar.promptDelivered(SESSION, request.id);
     void sidecar.promptDelivered(SESSION, notice.id);
-    return generate(prompt, signal);
+    return generate(prompt, signal, sessionID);
   };
   const first = message("1", "user", "Prepare the release");
   records.messages = [first];

@@ -7,7 +7,7 @@ import type { Context } from "@opencode/plugin/promise/plugin"
 import { createFileStore } from "../../sidecar-core/file-store.js"
 import { textGenerator } from "../../sidecar-core/generate.ts"
 import { claimLocation } from "../../sidecar-core/ownership.ts"
-import { describeSettings, readSettings } from "../../sidecar-core/settings.js"
+import { describeStatus, readSettings } from "../../sidecar-core/settings.js"
 import { createSidecar, timeoutAfter, type Host } from "../../sidecar-core/sidecar.js"
 import { tasklistJob } from "../../jobs/tasklist/index.js"
 import { formatCompactionContext } from "../../jobs/tasklist/prompt.js"
@@ -55,9 +55,7 @@ export default Plugin.define({
     const rpc = await ctx.rpc.register(TasklistSidecar, {
       list: async (input) => {
         const { sessionID } = input as { sessionID: string }
-        const problem = problems.get(sessionID)
-        // The contract has no undefined: a key without text fails the whole call.
-        return { tasks: tasksOf(sessionID), ...describeSettings(settings), ...(problem === undefined ? {} : { problem }) }
+        return { tasks: tasksOf(sessionID), ...describeStatus(settings, problems.get(sessionID)) }
       },
     })
 

@@ -1,4 +1,4 @@
-// canonical source: sidecar-core/sidecar.js@b2f0a0b sha256:ba1019559dec020eda946047b4d1118f3f0e96a9fcea7357b999eaaf3cfe06a7 - @generated vendored copy, do not edit here
+// canonical source: sidecar-core/sidecar.js@3fb74e0 sha256:ae1dcfde011f670b92543461166edc890186e6bbbf03caf086bb86f9a75cfd5b - @generated vendored copy, do not edit here
 // The loop every sidecar shares: when to look at a conversation, what is new in it, and when to
 // speak up. A job says what to do with the text. A host connects the loop to one tool.
 import { parseJsonReply } from "./json-reply.js";
@@ -28,7 +28,7 @@ import { splitUnread, takeBatch } from "./transcript.js";
  * What a tool provides.
  * @typedef {object} Host
  * @property {(sessionID: string, signal?: AbortSignal) => Promise<Message[]>} readMessages
- * @property {(prompt: string, signal: AbortSignal) => Promise<string>} generate
+ * @property {(prompt: string, signal: AbortSignal, sessionID: string) => Promise<string>} generate
  * @property {(sessionID: string) => SavedState | undefined} load
  * @property {(sessionID: string, state: SavedState) => void} save
  * @property {(sessionID: string, entry: Record<string, unknown>) => void} log
@@ -211,7 +211,7 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
     const look = { unread: batch, earlier, hasTurnEnded };
     const startedAt = Date.now();
     stop.throwIfAborted();
-    const text = await host.generate(job.buildPrompt(state.data, look), stop);
+    const text = await host.generate(job.buildPrompt(state.data, look), stop, sessionID);
     stop.throwIfAborted();
     const { data, report, reminder } = job.applyReply(state.data, parseJsonReply(text), look);
     for (const message of batch) seen.add(message.id);

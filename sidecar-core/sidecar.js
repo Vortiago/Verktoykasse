@@ -27,7 +27,7 @@ import { splitUnread, takeBatch } from "./transcript.js";
  * What a tool provides.
  * @typedef {object} Host
  * @property {(sessionID: string, signal?: AbortSignal) => Promise<Message[]>} readMessages
- * @property {(prompt: string, signal: AbortSignal) => Promise<string>} generate
+ * @property {(prompt: string, signal: AbortSignal, sessionID: string) => Promise<string>} generate
  * @property {(sessionID: string) => SavedState | undefined} load
  * @property {(sessionID: string, state: SavedState) => void} save
  * @property {(sessionID: string, entry: Record<string, unknown>) => void} log
@@ -210,7 +210,7 @@ export function createSidecar({ job, host, signal, retryDelaysMs = RETRY_DELAYS_
     const look = { unread: batch, earlier, hasTurnEnded };
     const startedAt = Date.now();
     stop.throwIfAborted();
-    const text = await host.generate(job.buildPrompt(state.data, look), stop);
+    const text = await host.generate(job.buildPrompt(state.data, look), stop, sessionID);
     stop.throwIfAborted();
     const { data, report, reminder } = job.applyReply(state.data, parseJsonReply(text), look);
     for (const message of batch) seen.add(message.id);

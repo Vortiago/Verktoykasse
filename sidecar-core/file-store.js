@@ -15,7 +15,8 @@ export function createFileStore(directory) {
     /** @param {string} sessionID @returns {SavedState | undefined} */
     load(sessionID) {
       try {
-        return JSON.parse(readFileSync(statePath(sessionID), "utf8"));
+        const saved = JSON.parse(readFileSync(statePath(sessionID), "utf8"));
+        return saved && { ...saved, seen: Array.isArray(saved.seen) ? saved.seen : [] };
       } catch {
         return undefined; // No file yet, or a damaged one. The next look starts afresh.
       }

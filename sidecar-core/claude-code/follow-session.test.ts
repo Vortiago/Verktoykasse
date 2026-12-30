@@ -230,6 +230,87 @@ test("with an interval, a card that is not on the screen costs nothing until it 
   assert.deepEqual(app.view?.data, ["user: Fix the build", "assistant: Fixed", "user: Now the notes", "assistant: Written"])
 })
 
+test("with an interval, a failed check waits as long as one that worked", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 })
+  const app = session({ intervalMs: 300_000 })
+  await app.start()
+  app.follower.drawn()
+  app.reply = async () => ({ isAnswered: true, text: "no JSON" })
+  await app.prompt("1", "Fix the build")
+  await app.finish("2", "Fixed")
+  const { length } = app.models
+  assert.ok(length)
+  await app.prompt("3", "Now the notes")
+  await app.finish("4", "Written")
+  assert.equal(app.models.length, length)
+  t.mock.timers.setTime(1_300_000)
+  await app.wake()
+  assert.ok(app.models.length > length)
+})
+
+test("with an interval, a turn that ends during a check waits for the next one", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 })
+  const app = session({ intervalMs: 300_000 })
+  await app.start()
+  app.follower.drawn()
+  const { reply } = app
+  const held = Promise.withResolvers<void>()
+  app.reply = async prompt => { await held.promise; return reply(prompt) }
+  await app.prompt("1", "Fix the build")
+  await app.finish("2", "Fixed")
+  await app.prompt("3", "Now the notes")
+  await app.finish("4", "Written")
+  held.resolve()
+  await settle()
+  assert.equal(app.models.length, 1)
+})
+
+test("with an interval, a check that is due during a turn waits for its end", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 })
+  const app = session({ intervalMs: 300_000 })
+  await app.start()
+  app.follower.drawn()
+  await app.prompt("1", "Fix the build")
+  await app.finish("2", "Fixed")
+  await app.prompt("3", "Now the notes")
+  await app.finish("4", "Written")
+  await app.prompt("5", "And the date")
+  t.mock.timers.setTime(1_300_000)
+  await app.wake()
+  assert.equal(app.models.length, 1)
+  await app.finish("6", "Added")
+  assert.equal(app.models.length, 2)
+})
+
+test("with an interval, a card that is first drawn during a turn waits for its end", async () => {
+  const app = session({ intervalMs: 300_000 })
+  app.isCardShown = false
+  await app.start()
+  await app.prompt("1", "Fix the build")
+  app.follower.drawn()
+  await settle()
+  assert.equal(app.models.length, 0)
+  await app.finish("2", "Fixed")
+  assert.deepEqual(app.view?.data, ["user: Fix the build", "assistant: Fixed"])
+})
+
+test("with an interval, a reload keeps the time of the last check, and a cleared session starts afresh", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 })
+  const app = session({ intervalMs: 300_000, saved: { data: [], busy: false, checkedAt: 999_000 } })
+  app.rows.push({ uuid: "1", role: "user", text: "Fix the build" })
+  await app.start()
+  app.follower.drawn()
+  await settle()
+  assert.equal(app.models.length, 0)
+  await app.emit("session.end")
+  app.view = null
+  await app.prompt("2", "Another subject")
+  await app.wake()
+  assert.equal(app.models.length, 0)
+  await app.finish("3", "Done")
+  assert.equal(app.models.length, 1)
+})
+
 test("with an interval, a refresh looks at once", async () => {
   const app = session({ intervalMs: 300_000 })
   await app.start()

@@ -27,11 +27,8 @@ function plainLine(value: unknown, max: number) {
   return text && text.length <= max ? text : undefined
 }
 
-function plainSummary(summary: Summary | null, latest: ReturnType<typeof readPitch>) {
-  if (!summary?.markdown) return summary
-  const pitch = summary.pitch === latest.pitch ? latest.text : visiblePitch(summary.pitch)
-  return { ...summary, pitch }
-}
+const plainSummary = (summary: Summary | null) =>
+  summary?.markdown ? { ...summary, pitch: visiblePitch(summary.pitch) } : summary
 
 const figures = (text: string) => text.match(/[+\-−]?\d+(?:[.,]\d+)*%?/g) ?? []
 
@@ -79,11 +76,10 @@ export const summaryJob: Job<Summary | null> = {
       if (!previous) throw new Error("No previous summary to keep")
       return { data: previous, report: "unchanged", reminder: null }
     }
-    const parsed = readPitch(reply.pitch)
-    const { text, ...pitch } = parsed
+    const { text, ...pitch } = readPitch(reply.pitch)
     const headline = plainLine(reply.headline, 72)
     if (!headline) throw new Error("Expected a headline of 1 to 72 characters")
-    const source = evidence(plainSummary(previous, parsed), look)
+    const source = evidence(plainSummary(previous), look)
     if (!hasKnownFigures([headline, text], source)) throw new Error("Unsupported figure in the headline or pitch")
     const results = confirmedResults(reply.results, source)
     const data: Summary = { headline, ...pitch, ...(results ? { results } : {}) }
