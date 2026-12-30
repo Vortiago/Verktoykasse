@@ -141,8 +141,8 @@ export async function registerThreads(
         const { worker, session } = input as Target
         checkTarget({ worker, session })
         await assertPermission(ctx, call, "thread_result", worker, { session })
-        const { reply, requests, activity, resolvedAt } = await invoke(launcher, call, session, ["result", worker, "--thread"])
-        return { content: JSON.stringify({ worker, session, activity, resolvedAt, reply, requests }) }
+        const { reply, requests, activity, resolvedAt, queued, lastOutcome } = await invoke(launcher, call, session, ["result", worker, "--thread"])
+        return { content: JSON.stringify({ worker, session, activity, queued, lastOutcome, resolvedAt, reply, requests }) }
       },
     })
     editor.add({

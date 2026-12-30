@@ -12,6 +12,7 @@ import { test } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { reportBody } from "../background/reconcile.ts"
+import { parseWorkers, resolutionAction } from "../sidebar.ts"
 
 async function provider(t) {
   const requests = []
@@ -215,6 +216,8 @@ set -eu
 case "$1" in
   port) cat "$XDG_STATE_HOME/$2.port" ;;
   info) echo 'true false' ;;
+  inspect) echo running ;;
+  exec) printf '{"id":"%s","idleSince":1,"outcome":"succeeded"}\\000{}\\000{}\\000' "$7" ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o700 })
@@ -281,6 +284,10 @@ exec "${cli}" "$@"
   }
   const a = await record(first, "ocbox-00000001")
   const b = await record(second, "ocbox-00000002", [{ action: "read", resource: "*", effect: "ask" }])
+  const launcher = fileURLToPath(new URL("../ocbox.sh", import.meta.url))
+  const launcherEnv = { ...env, HOME: host.home, OPENCODE_SESSION_ID: owner }
+  const command = (...args) => execFileSync("bash", [launcher, ...args], { env: launcherEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+  const displayed = (thread = b) => parseWorkers(command("monitor", owner)).find(worker => worker.worker === thread.worker)
   async function sync({ worker, session, owner }, query = locationQuery) {
     const result = await host.api(`rpc/ocfleet-reports/reconcile?${query}`, { input: { worker, session, owner } })
     return result.output.status
@@ -396,6 +403,9 @@ exec "${cli}" "$@"
   secondModel.queueCall("read", { path: "/workspace/CONTEXT.md" })
   await second.api(`session/${b.session}/prompt`, { text: "Read the context." })
   const waiting = await eventually("worker permission request", async () => (await second.api(`session/${b.session}/permission`)).data[0])
+  const waitingWork = await second.api(`session/${b.session}/prompt`, { text: "Wait behind the permission.", delivery: "queue", resume: false })
+  assert.deepEqual([displayed().activity, displayed().queued], ["permission", 1])
+  await second.api(`session/${b.session}/inbox/${waitingWork.data.id}`, undefined, "DELETE")
   await startReport(b)
   const permission = await report(b, /waiting for permission/)
   assert.match(permission.text, new RegExp(waiting.id))
@@ -457,7 +467,6 @@ exec "${cli}" "$@"
     releaseWorker()
   }
   await idle(first, a.session, "interrupted")
-  const launcher = fileURLToPath(new URL("../ocbox.sh", import.meta.url))
   const runner = spawn("bash", [launcher, "reports"], {
     env: { ...env, HOME: host.home, OPENCODE_PASSWORD: host.password },
     stdio: ["ignore", "ignore", "inherit"],
@@ -500,6 +509,50 @@ exec "${cli}" "$@"
   assert.deepEqual(followUps.map(message => message.text).reverse(), humanTexts)
   assert.equal(new Set(followUps.map(message => message.id)).size, 2)
   assert.ok(followUps.every(message => message.metadata?.source === undefined))
+
+  // An idle sidecar can lag behind OpenCode's durable admission of a follow-up.
+  assert.equal(resolutionAction(displayed()), "resolve")
+  const previousReply = JSON.parse(command("result", b.worker, "--thread")).reply
+  const queued = (await second.api(`session/${b.session}/prompt`, { text: "A queued follow-up.", delivery: "queue", resume: false })).data
+  assert.throws(() => command("resolve", b.worker), /no queued messages/)
+  assert.equal(resolutionAction(displayed()), undefined, "the Threads panel should agree with the launcher")
+  assert.equal(displayed().activity, "queued")
+  assert.equal(parseWorkers(command("list", "--threads")).find(worker => worker.worker === b.worker).queued, 1)
+  assert.deepEqual(JSON.parse(command("result", b.worker, "--thread")).reply, previousReply)
+  await rm(b.portFile)
+  const unavailable = JSON.parse(command("result", b.worker, "--thread"))
+  assert.equal(unavailable.activity, "unknown")
+  assert.equal(unavailable.queued, null)
+  assert.deepEqual(unavailable.reply, previousReply)
+  assert.equal(resolutionAction(displayed()), undefined)
+  await b.connect()
+  assert.equal(displayed().activity, "queued")
+  await second.api(`session/${b.session}/inbox/${queued.id}`, undefined, "DELETE")
+  const synthetic = (await second.api(`session/${b.session}/synthetic`, { text: "A pending report.", resume: false })).data
+  assert.equal(displayed().queued, 0)
+  await second.api(`session/${b.session}/inbox/${synthetic.id}`, undefined, "DELETE")
+
+  const releaseActivity = secondModel.hold()
+  const workerStart = secondModel.requests.length
+  try {
+    await second.api(`session/${b.session}/prompt`, { text: "Keep working." })
+    await eventually("the worker to start", () => secondModel.requests.length > workerStart)
+    for (const text of ["First queued job.", "Second queued job."]) {
+      await second.api(`session/${b.session}/prompt`, { text, delivery: "queue", resume: false })
+    }
+    const working = displayed()
+    assert.deepEqual([working.activity, working.queued], ["busy", 2])
+    assert.equal(resolutionAction(working), undefined)
+  } finally {
+    releaseActivity()
+  }
+  const interrupted = displayed(a)
+  assert.equal(interrupted.activity, "interrupted")
+  assert.equal(resolutionAction(interrupted), "resolve")
+  assert.ok(JSON.parse(command("resolve", a.worker)).resolvedAt)
+  assert.equal(displayed(a).activity, "interrupted")
+  command("send", a.worker, "Reopen this work.")
+  await idle(first, a.session)
 
   for (const thread of [a, b]) {
     assert.equal(JSON.parse(await readFile(join(thread.path, "metadata.json"))).resolvedAt, null)

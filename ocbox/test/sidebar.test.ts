@@ -41,7 +41,7 @@ test("a running container alone says nothing about the session", () => {
     { ...worker, status: "exited" },
   ))
   assert.equal(progress(idle), "Idle")
-  assert.equal(progress(unknown), "Container running")
+  assert.equal(progress(unknown), "Unknown")
   assert.equal(progress(stopped), "Container exited")
 })
 

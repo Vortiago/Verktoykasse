@@ -21,7 +21,7 @@ coordinator_overview() {
   local projects
   projects=$(approved_projects | jq -cs .)
   monitor "$1" | jq -cs --argjson projects "$projects" '
-    {$projects,threads:map({worker,session,title,headline,status,activity,resolvedAt,model,branch,allowWork,
+    {$projects,threads:map({worker,session,title,headline,status,activity,queued,lastOutcome,resolvedAt,model,branch,allowWork,
       completed:([.tasks[] | select(.status == "completed")]|length),total:(.tasks|length)})}'
 }
 

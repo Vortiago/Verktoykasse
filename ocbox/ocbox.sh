@@ -435,15 +435,8 @@ select_owned_worker() {
 }
 
 requests() {
-  api "session/$session/permission" |
+  activity_api "session/$session/permission" |
     jq -ec --arg session "$session" '.data | arrays | [.[] | select(.sessionID == $session) | {id,action,resources}]'
-}
-
-waiting_for_permission() {
-  local record=$1 container=$2 session=$3 endpoint
-  endpoint=$(worker_endpoint) || return 1
-  api "session/$session/permission" --max-time 1 |
-    jq -e --arg session "$session" 'any(.data[]; .sessionID == $session)' >/dev/null
 }
 
 reply() {
@@ -493,7 +486,7 @@ coordinator_id() {
 }
 
 monitor() {
-  local dir owner id meta session status checked=0
+  local dir owner container meta session status checked=0 record endpoint live
   local -a fields folders=(tasklist-sidecar/sessions tasklist-sidecar)
   if [[ $1 != --threads ]]; then folders+=(summary-sidecar); fi
   for dir in "$state"/ocbox-*; do
@@ -501,18 +494,19 @@ monitor() {
     owner=$(coordinator_id "$dir")
     [[ $1 == --threads || $owner == "$1" ]] || continue
     if (( ! checked )); then require_rootless; checked=1; fi
-    id=$(<"$dir/container") || continue
-    [[ $id =~ ^[a-f0-9]{64}$ ]] || continue
+    record=$dir
+    container=$(<"$dir/container") || continue
+    [[ $container =~ ^[a-f0-9]{64}$ ]] || continue
     meta=$(<"$dir/metadata.json") || continue
     session=$(jq -er '.session | select(test("^ses_[a-zA-Z0-9]+$"))' <<<"$meta") || continue
-    status=$(container_status "$id")
+    status=$(container_status "$container")
+    endpoint=
+    if [[ $status == running ]]; then endpoint=$(worker_endpoint 2>/dev/null) || endpoint=; fi
+    live=$(thread_activity)
     fields=(--argjson meta "$meta" --arg status "$status")
     if [[ $1 == --threads ]]; then fields+=(--arg coordinator "$owner"); fi
-    if [[ $status == running ]] && waiting_for_permission "$dir" "$id" "$session" 2>/dev/null; then
-      fields+=(--argjson waitingForPermission true)
-    fi
-    jq -Rsc "${fields[@]}" -f "$here/monitor.jq" \
-      < <(if [[ $status == running ]]; then sidecar_files "$id" "$session" "${folders[@]}"; fi)
+    jq -Rsc "${fields[@]}" --argjson live "$live" -f "$here/monitor.jq" \
+      < <(if [[ $status == running ]]; then sidecar_files "$container" "$session" "${folders[@]}"; fi)
   done
 }
 
@@ -531,33 +525,18 @@ messages() {
 }
 
 result() {
-  local pending
-  # Queued prompts have no message yet. The last idle marker still belongs to the previous turn.
-  pending=$(api "session/$session/inbox" | jq -er '.data | arrays | length') || return 1
-  if (( pending )); then
+  if thread_activity | jq -e '.activity == "idle" or .activity == "failed" or .activity == "interrupted"' >/dev/null; then
+    last_thread_reply
+  else
     echo null
-    return
   fi
-  api "session/$session/message?order=desc&limit=2" | jq -c '
-    .data as [$end, $reply] |
-    if $end.type != "idle" then null
-    elif $reply.type == "assistant" then
-      {text: [$reply.content[] | select(.type == "text") | .text] | join("\n"),
-       error: ($end.error // $reply.error)}
-    else {text:"", error:$end.error} end'
 }
 
 thread_result() {
-  local pending waiting=false
-  pending=$(requests)
-  if [[ $pending != '[]' ]]; then waiting=true; fi
-  {
-    result
-    echo "$pending"
-    jq -Rsc --argjson meta "$(<"$record/metadata.json")" --arg status running \
-      --argjson waitingForPermission "$waiting" -f "$here/monitor.jq" \
-      < <(sidecar_files "$container" "$session" tasklist-sidecar/sessions)
-  } | jq -esc 'select(length == 3) | . as [$reply,$requests,$thread] | $thread | {activity,resolvedAt,$reply,$requests}'
+  local live reply
+  live=$(thread_activity)
+  reply=$(last_thread_reply)
+  jq -c --argjson live "$live" --argjson reply "$reply" '{resolvedAt,$reply} + $live' "$record/metadata.json"
 }
 
 save_resolution() {
@@ -576,8 +555,8 @@ lock_thread() {
 resolve_thread() {
   if jq -e '.resolvedAt != null' "$record/metadata.json" >/dev/null; then return; fi
   endpoint=$(worker_endpoint)
-  requests | jq -e 'length == 0' >/dev/null || fail 'expected a thread without pending permissions'
-  result | jq -e '. != null' >/dev/null || fail 'expected a finished turn with no queued messages'
+  thread_activity | jq -e '.activity == "idle" or .activity == "failed" or .activity == "interrupted"' >/dev/null ||
+    fail 'expected a verified finished turn with no queued messages or pending permissions'
   save_resolution "$(date +%s%3N)"
 }
 
@@ -596,6 +575,8 @@ send_follow_up() {
 
 # shellcheck source=coordinator/review.sh
 source "$here/coordinator/review.sh"
+# shellcheck source=activity.sh
+source "$here/activity.sh"
 
 case ${1:-} in
   ''|-h|--help) usage; exit 0 ;;
@@ -669,7 +650,7 @@ case $action in
     jq -c '{worker,session,resolvedAt}' "$record/metadata.json" ;;
   result|requests|reply|rename|sync-work)
     select_owned_worker "$1"
-    endpoint=$(worker_endpoint)
+    endpoint=$(worker_endpoint) || { [[ $action == result ]] || exit 1; endpoint=; }
     case $action in
       result)
         if [[ ${2:-} == --thread ]]; then thread_result; else result; fi ;;

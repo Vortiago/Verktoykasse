@@ -10,7 +10,7 @@ const readTimeoutMs = 2 * refreshMs
 
 const activity = {
   busy: "Working", idle: "Idle", failed: "Failed", interrupted: "Interrupted",
-  permission: "Waiting for permission", unknown: "Container running",
+  permission: "Waiting for permission", queued: "Queued", unknown: "Unknown",
 }
 export const taskLabels = {
   pending: "Pending", in_progress: "In progress", waiting: "Waiting", blocked: "Blocked", completed: "Done",
@@ -23,6 +23,7 @@ export type Worker = {
   model: string
   status: string
   activity: keyof typeof activity
+  queued: number | null
   resolvedAt: number | null
   title: string
   headline: string
@@ -81,6 +82,7 @@ export function parseWorkers(output: string): Worker[] {
       worker: item.worker, session: item.session, project: line(item.project), model: line(item.model),
       status: line(item.status) || "unknown",
       activity: parseActivity(item.activity),
+      queued: Number.isSafeInteger(item.queued) && item.queued >= 0 ? item.queued : null,
       resolvedAt: Number.isSafeInteger(item.resolvedAt) && item.resolvedAt >= 0 ? item.resolvedAt : null,
       title: line(item.title),
       headline: line(item.headline),
@@ -105,7 +107,7 @@ export function threadTitle(worker: Worker) {
 }
 
 function isActive(worker: Worker) {
-  return worker.activity === "busy" || worker.activity === "permission"
+  return worker.activity === "busy" || worker.activity === "permission" || worker.activity === "queued"
 }
 
 export function isResolved(worker: Worker) {
@@ -119,11 +121,16 @@ export function resolutionAction(worker: Worker): ResolutionAction | undefined {
 }
 
 export function progress(worker: Worker) {
-  if (isResolved(worker)) return "Resolved"
+  if (isResolved(worker)) {
+    if (worker.activity === "failed" || worker.activity === "interrupted") return `Resolved · ${activity[worker.activity]}`
+    return "Resolved"
+  }
   if (worker.status !== "running") return `Container ${worker.status}`
-  if (!worker.tasks.length) return activity[worker.activity]
+  const parts = [activity[worker.activity]]
+  if (worker.queued) parts.push(worker.activity === "queued" ? String(worker.queued) : `${worker.queued} queued`)
+  if (!worker.tasks.length) return parts.join(" · ")
   const done = worker.tasks.filter(task => task.status === "completed").length
-  const parts = [activity[worker.activity], `${done}/${worker.tasks.length}`]
+  parts.push(`${done}/${worker.tasks.length}`)
   if (worker.tasks.some(task => task.status === "blocked")) parts.push("blocked")
   else if (worker.tasks.some(task => task.status === "waiting")) parts.push("waiting")
   return parts.join(" · ")

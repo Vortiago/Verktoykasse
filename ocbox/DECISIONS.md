@@ -34,6 +34,10 @@ The [private server test](test/coordinator-server.mjs) checks the actual model r
 Atle follows the [Idle and Resolved distinction in Claude Code Projects](https://code.claude.com/docs/en/claude-projects#see-what-needs-you-in-overview).
 A normal turn ends in **Idle**, including a reply with no checklist. Only an explicit decision marks the assignment **Resolved**.
 Keep the container status, thread activity, checklist and assignment resolution separate. A pull request has no effect on resolution.
+Use OpenCode's execution, inbox and permission APIs for current activity. A sidecar can be stale even when it still has a useful title or checklist.
+Count only admitted user prompts in the inbox; permission waits take precedence over active or queued work.
+Missing live evidence gives Unknown. Keep the last reply separately and recheck live evidence under the launcher lock before resolving.
+A verified failed or interrupted turn can be resolved explicitly without changing its outcome.
 
 The host saves `resolvedAt` in the worker's record. The timestamp is in Unix milliseconds. A missing or null value leaves the assignment open.
 `monitor`, `list --threads` and `result WORKER --thread` expose the same activity and resolution.

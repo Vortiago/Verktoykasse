@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Coordinators in the same checkout must see separate sessions and sidecar output.
+# shellcheck source=fixture.sh
 source "$(dirname "$0")/fixture.sh"
 
 empty=$(ocbox monitor ses_one)
@@ -29,16 +30,13 @@ printf '%s\0' '{}' '{"data":{"list":{"tasks":[{"subject":"Bad","status":"invalid
 
 listed_thread() {
   printf '%s\0' "$1" '{}' |
-    jq -Rsc --argjson meta '{"session":"ses_one"}' --arg coordinator ses_parent --arg status running -f "$here/../monitor.jq"
+  jq -Rsc --argjson meta '{"session":"ses_one"}' --arg coordinator ses_parent --arg status running \
+    --argjson live '{"activity":"idle","queued":0,"lastOutcome":"succeeded"}' -f "$here/../monitor.jq"
 }
 listed_thread '{"id":"ses_one","idleSince":42,"outcome":"succeeded","resolvedAt":42}' |
   jq -e '.activity == "idle" and has("resolvedAt") and .resolvedAt == null and (has("completedAt") | not)' >/dev/null
-listed_thread '{"id":"ses_one","idleSince":42,"outcome":"interrupted"}' |
-  jq -e '.activity == "interrupted" and .resolvedAt == null' >/dev/null
-listed_thread '{"id":"ses_one","idleSince":42,"outcome":"succeeded","busySince":51}' |
-  jq -e '.activity == "busy"' >/dev/null
-listed_thread '{"id":"ses_other","idleSince":42,"outcome":"succeeded"}' |
-  jq -e '.activity == "unknown"' >/dev/null
+listed_thread '{"id":"ses_one","idleSince":42,"outcome":"interrupted","busySince":51}' |
+  jq -e '.activity == "idle" and .resolvedAt == null' >/dev/null
 
 first=$(OPENCODE_SESSION_ID=ses_one ocbox spawn)
 second=$(OPENCODE_SESSION_ID=ses_two ocbox spawn)
@@ -83,7 +81,7 @@ WORKER
 view=$(ocbox monitor ses_one)
 jq -es --arg worker "$worker" --arg session "$session" '
   length == 1 and (.[0] | .worker == $worker and .session == $session
-  and .activity == "busy" and .status == "running"
+   and .activity == "unknown" and .status == "running"
   and .title == "Test review" and .hasTaskList and .headline == "Reviewing tests" and .pitch == "Waiting for the tests."
   and .results == {"scope":"Two builds","columns":["Before","After"],"rows":[["Time","8s","5s"]]}
   and .tasks == [{"subject":"Run tests","status":"in_progress"},{"subject":"Read files","status":"completed"}])' \
@@ -95,9 +93,9 @@ ocbox list | jq -es 'length == 2 and all(has("endpoint") and (has("headline") or
 ocbox list --threads | jq -es --argjson first "$first" --argjson second "$second" '
   length == 2 and
   any(.[]; . == (($first | del(.endpoint)) + {coordinator:"ses_one", status:"running",
-    activity:"busy", resolvedAt:null, completed:1, total:2})) and
+     activity:"unknown", queued:0, lastOutcome:null, resolvedAt:null, completed:1, total:2})) and
   any(.[]; . == (($second | del(.endpoint)) + {coordinator:"ses_two", status:"running",
-    activity:"unknown", resolvedAt:null, completed:0, total:0}))' >/dev/null
+     activity:"unknown", queued:0, lastOutcome:null, resolvedAt:null, completed:0, total:0}))' >/dev/null
 [[ $(podman exec "$worker" stat -c %X "$summary") == 1 ]]
 
 podman exec "$worker" bash -ec '
@@ -105,7 +103,7 @@ podman exec "$worker" bash -ec '
   echo broken >"summary-sidecar/$1.json"
   echo "{\"id\":\"$1\",\"busySince\":null,\"idleSince\":5,\"outcome\":\"failed\"}" >"tasklist-sidecar/sessions/$1.json"
 ' bash "$session"
-ocbox monitor ses_one | jq -e '.activity == "failed" and (.tasks | length) == 2 and .headline == null' >/dev/null
+ocbox monitor ses_one | jq -e '.activity == "unknown" and (.tasks | length) == 2 and .headline == null' >/dev/null
 podman stop --time 1 "$worker" >/dev/null
 ocbox monitor ses_one | jq -e '.status == "exited" and .activity == "unknown" and .tasks == []' >/dev/null
 ocbox list --threads | jq -es 'any(.[]; .coordinator == "ses_one" and .status == "exited"
