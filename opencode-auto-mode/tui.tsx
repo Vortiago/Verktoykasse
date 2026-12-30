@@ -99,12 +99,15 @@ function Details(props: { context: Context; status: Status; sessionID?: string }
                   <text fg={text().base}>{plain(settings().passes)}</text>
                   <text fg={text().muted}>Only full review can use tools: up to {MAX_REQUESTS} read-only requests, {MAX_FILES_PER_REQUEST} files each.</text>
                   <text fg={text().muted}>
-                    {props.status.mode === "log" ? "Log only. OpenCode keeps its own decisions." :
+                    {props.status.mode === "log" ? "Preview only. OpenCode keeps its own decisions." :
                       props.status.attended ? "Without a verdict, auto mode asks you." : "Unattended. Without a verdict, auto mode denies the call."}
                   </text>
                 </box>
               </box>
             )}
+          </Show>
+          <Show when={props.status.logging !== undefined}>
+            {() => <text fg={text().muted}>Decision log: {props.status.logging ? "on" : "off"}</text>}
           </Show>
         </box>
       </scrollbox>

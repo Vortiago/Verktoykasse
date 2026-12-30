@@ -4,7 +4,6 @@ import { homedir } from "node:os"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { absolute, commandsIn, programName } from "./commands.ts"
 import { gitCall, hookFiles } from "./git-hooks.ts"
-import type { Route } from "./scope.ts"
 
 const PACKAGE_MANAGER = /(?:^|[\\/])(npm|pnpm|yarn|bun)(?:\.(?:cmd|bat|exe|ps1|com)|@.*)?$/i
 const FOLDER_OPTION = /^(?:--(?:prefix|dir|cwd|directory)(?:=(.+))?|-C(.+)?)$/
@@ -16,7 +15,7 @@ const SCRIPT_SHELL = /^\s*["']?script[-_]shell["']?\s*=/im
 export async function checkHooks(command: string, directory: string, workdir = ".") {
   const files = new Set<string>()
   const start = absolute(workdir, directory)
-  let route: Route = "run"
+  let needsReview = false
   for (const { folder, program, args, words } of commandsIn(command)) {
     const cwd = absolute(folder, start)
     if (programName(program) === "git") {
@@ -25,9 +24,9 @@ export async function checkHooks(command: string, directory: string, workdir = "
     const task = packageTask(words)
     if (!task) continue
     if (/script[-_]shell/i.test(command) || await hasCustomShell(absolute(task.path, cwd))) return { route: "ask", files: [] }
-    if (task.needsReview) route = "review"
+    if (task.needsReview) needsReview = true
   }
-  return { route: files.size ? "review" : route, files: [...files] }
+  return { route: files.size || needsReview ? "review" : "run", files: [...files] }
 }
 
 export function mayRunInstallHooks(command: string): boolean {
