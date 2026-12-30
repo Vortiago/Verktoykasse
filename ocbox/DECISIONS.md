@@ -101,7 +101,7 @@ Use [session permissions](https://opencode.ai/docs/build/plugins/server/#permiss
 Allow reads, searches, edits, shell commands, container directories, skills and `execute`. OpenCode checks nested tools separately.
 Refuse unsupported tools immediately. Use `ask_question` for structured choices, plain text for other blockers, and the host proxy for approved network operations.
 Keep the host, other workers and dedicated provider sessions outside the permission change. The human-only `allow-work` action can replace an owned thread's standard ask-only policy in place; it preserves custom rules and the relay route.
-Check the actual worker with `bash test/test-sol.sh --allow-work`. It fails on a single permission request.
+The opt-in live smoke test `bash test/test-sol.sh` checks the default and fails on a single permission request.
 
 The non-root worker owns `/tmp/opencode` inside each container. OpenCode 2.6.7 ships the directory under root ownership.
 The [temporary script tests](https://github.com/Vortiago/Verktoykasse/blob/676c48afaee0833374eefbea780c16bb4c5b1919/opencode-auto-mode/test/temporary-script.ts) use that exact directory even when `TMPDIR` points elsewhere.

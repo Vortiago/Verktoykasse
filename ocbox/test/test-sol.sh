@@ -2,8 +2,13 @@
 # Opt in separately: this uses the signed-in host's model and a disposable Git project.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
-work=()
-if [[ ${1:-} == --allow-work ]]; then work=(--allow-work); fi
+work=("$@")
+unattended=true
+case ${1:-} in
+  ''|--allow-work) ;;
+  --ask-work) unattended=false ;;
+  *) echo 'expected --allow-work or --ask-work' >&2; exit 2 ;;
+esac
 scratch=$(mktemp -d)
 worker=''
 export OPENCODE_SESSION_ID="ses_ocfleetSolTest$$"
@@ -26,12 +31,12 @@ model=openai/gpt-6.2-sol#medium
 jq -n --arg directory "$PWD" --arg containerfile "$here/../.opencode/Containerfile" --arg model "$model" \
   '{$directory,$containerfile,$model}' >"$scratch/config/ocbox/projects/check.json"
 task='Use the read tool to read /workspace/note.txt. Reply only with the exact contents, without formatting.'
-if (( ${#work[@]} )); then task="Load the opencode skill first with the skill tool. $task"; fi
+if [[ $unattended == true ]]; then task="Load the opencode skill first with the skill tool. $task"; fi
 launch() {
   XDG_CONFIG_HOME="$scratch/config" bash "$here/ocbox.sh" spawn --project check --model "$model" "${work[@]}" --request-id read -- "$1"
 }
 check_unattended() {
-  if (( ${#work[@]} )) && ! jq -e 'length == 0' >/dev/null <<<"$1"; then
+  if [[ $unattended == true ]] && ! jq -e 'length == 0' >/dev/null <<<"$1"; then
     jq -r '.[].action | "Unexpected permission wait: \(.)"' <<<"$1" >&2
     exit 1
   fi
@@ -39,14 +44,14 @@ check_unattended() {
 record=$(launch "$task")
 worker=$(jq -er .worker <<<"$record")
 session=$(jq -er .session <<<"$record")
-jq -e --arg model "$model" '.model == $model' <<<"$record" >/dev/null
+jq -e --arg model "$model" --argjson work "$unattended" '.model == $model and .allowWork == $work' <<<"$record" >/dev/null
 launch "$task" | jq -e --arg worker "$worker" --arg session "$session" \
   '.reused and .worker == $worker and .session == $session' >/dev/null
 if launch 'A changed task' >"$scratch/out" 2>"$scratch/error"; then exit 1; fi
 grep -q 'request ID already used' "$scratch/error"
 echo 'ok: retry returns the original worker and refuses to change the task'
 for _ in {1..90}; do
-  if (( ${#work[@]} )); then check_unattended "$(bash "$here/ocbox.sh" requests "$worker")"; fi
+  if [[ $unattended == true ]]; then check_unattended "$(bash "$here/ocbox.sh" requests "$worker")"; fi
   result=$(bash "$here/ocbox.sh" result "$worker")
   if [[ $result != null ]]; then break; fi
   sleep 1
@@ -59,7 +64,7 @@ bash "$here/ocbox.sh" messages "$worker" "$OPENCODE_SESSION_ID" "$session" | jq 
   ([.data[] | select(.type=="user")] | length == 1) and any(.data[] | select(.type=="assistant") | .content[];
     .type=="tool" and .name=="read" and .state.status=="completed")' >/dev/null
 echo "ok: $model read a random file with a tool in $worker and returned its contents"
-if (( ${#work[@]} )); then
+if [[ $unattended == true ]]; then
   bash "$here/ocbox.sh" messages "$worker" "$OPENCODE_SESSION_ID" "$session" | jq -e '
     any(.data[] | select(.type=="assistant") | .content[];
       .type=="tool" and .name=="skill" and .state.input.id=="opencode" and .state.status=="completed")' >/dev/null
@@ -92,7 +97,7 @@ jq -e '.text == "copied" and .error == null' <<<"$result" >/dev/null
 bash "$here/ocbox.sh" messages "$worker" "$OPENCODE_SESSION_ID" "$session" | jq -e '
   any(.data[] | select(.type=="assistant") | .content[];
     .type=="tool" and .name=="shell" and .state.input.command=="bash check.sh" and .state.metadata.exit==0)' >/dev/null
-if (( ${#work[@]} )); then
+if [[ $unattended == true ]]; then
   echo 'ok: the same thread edited, tested and committed without a permission reply'
 else
   echo 'ok: the same thread edited, tested and committed after one-time permission replies'
