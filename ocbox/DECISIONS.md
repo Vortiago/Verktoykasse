@@ -166,7 +166,7 @@ The private server tests exercise provider calls, delivery, follow-ups and retri
 
 Use the trusted host's `/threads` conversation and the OpenCode Coordinator composer.
 The [TUI plugin](https://opencode.ai/docs/build/plugins/cli) shows one line per card above the native composer. It does not replace it.
-While open, refresh up to eight worker records per scan through the existing loopback API. This reads questions without waking a model.
+While open, prefilter by the local owner record and refresh up to eight owned workers per scan through the existing loopback API, skipping the conversation already open. Reads recheck the full binding and do not wake a model.
 Keep saved cards available when a worker is unreachable. Hold earlier reports ahead of newer questions.
 The worker's `ask_question` returns ordinary tool output. It does not use a form, ask for permission, or access a new host endpoint.
 The host reconciles that output from the already-bound worker session. Native worker prompts provide no trusted human authorship.

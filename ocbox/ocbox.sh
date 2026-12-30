@@ -522,6 +522,9 @@ monitor() {
   local -a fields folders=(tasklist-sidecar/sessions tasklist-sidecar)
   if [[ $1 != --threads ]]; then folders+=(summary-sidecar); fi
   for dir in "$state"/ocbox-*; do
+    if [[ $1 != --threads ]]; then
+      [[ ! -L $dir && $(coordinator_id "$dir") == "$1" ]] || continue
+    fi
     read_worker "${dir##*/}" 2>/dev/null || continue
     [[ $1 == --threads || $owner == "$1" ]] || continue
     if (( ! checked )); then require_rootless; checked=1; fi

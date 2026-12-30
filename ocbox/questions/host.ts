@@ -1,12 +1,19 @@
 // Trusted host interactions share the worker binding and native prompt admission.
 import { randomUUID } from "node:crypto"
-import { readdir } from "node:fs/promises"
 import { readWorker } from "../background/worker.ts"
-import { optional, state, workerID, type Binding } from "../background/records.ts"
+import type { Binding } from "../background/records.ts"
 import { invoke, launcherPath, type Target } from "../threads.ts"
-import { cardsFor, forgetSubmission, isBulkAnswer, observeQuestions, optionsInText, ownedThread, ownedThreads, pendingSubmissions, submit, titledCardsFor, visibleQuestionLimit } from "./state.ts"
+import { cardsFor, forgetSubmission, isBulkAnswer, observeQuestions, optionsInText, ownedThread, ownedThreads, ownedWorkerIDs, pendingSubmissions, submit, titledCardsFor, visibleQuestionLimit } from "./state.ts"
 
 export const chatCandidateKey = "ocfleet.question-candidate"
+const openThreadViews = new Set<string>()
+const discoveries = new Map<string, ReturnType<typeof discover>>()
+
+export function trackThreadView(owner: string, worker: string) {
+  const key = `${owner}/${worker}`
+  openThreadViews.add(key)
+  return () => { openThreadViews.delete(key) }
+}
 
 export async function deliverSubmission(thread: Binding, id: string, signal?: AbortSignal) {
   const reply = await invoke(launcherPath, { sessionID: thread.owner, signal }, thread.session, ["question-send", thread.worker, id])
@@ -30,9 +37,19 @@ async function discover(thread: Binding, signal: AbortSignal) {
   return worker
 }
 
+function discoverForDisplay(thread: Binding, signal: AbortSignal) {
+  const key = `${thread.owner}/${thread.worker}/${thread.session}/${thread.container}`
+  const pending = discoveries.get(key)
+  if (pending) return pending
+  const work = discover(thread, AbortSignal.any([signal, AbortSignal.timeout(2_000)]))
+    .finally(() => discoveries.delete(key))
+  discoveries.set(key, work)
+  return work
+}
+
 export async function threadView(owner: string, target: Target, signal: AbortSignal) {
   const thread = await ownedThread(owner, target)
-  const worker = await discover(thread, signal)
+  const worker = await discoverForDisplay(thread, signal)
   if (!worker) return { cards: await cardsFor(thread), conversation: [], connected: false }
   await retrySubmissions(thread, signal)
   const cards = await cardsFor(thread)
@@ -53,9 +70,9 @@ export async function threadView(owner: string, target: Target, signal: AbortSig
   }
 }
 
-export async function coordinatorCards(owner: string) {
+export async function coordinatorCards(owner: string, workers?: string[]) {
   const items = []
-  for (const thread of await ownedThreads(owner)) {
+  for (const thread of await ownedThreads(owner, workers ?? await ownedWorkerIDs(owner), true)) {
     try {
       const { title, cards } = await titledCardsFor(thread)
       for (const card of cards) items.push({ card, title, target: { worker: thread.worker, session: thread.session } })
@@ -67,11 +84,12 @@ export async function coordinatorCards(owner: string) {
 
 export async function refreshCoordinatorCards(owner: string, signal: AbortSignal, offset = 0) {
   // Rotate through bounded batches; a slow or missing worker cannot hide saved cards.
-  const workers = (await optional(readdir(state)) ?? []).filter(name => workerID.test(name)).sort()
-  const next = offset < workers.length ? offset : 0
-  const threads = await ownedThreads(owner, workers.slice(next, next + 8))
-  await Promise.allSettled(threads.map(thread => discover(thread, AbortSignal.any([signal, AbortSignal.timeout(2_000)]))))
-  return { cards: await coordinatorCards(owner), next: next + 8 }
+  const workers = await ownedWorkerIDs(owner)
+  const candidates = workers.filter(worker => !openThreadViews.has(`${owner}/${worker}`))
+  const next = offset < candidates.length ? offset : 0
+  const threads = await ownedThreads(owner, candidates.slice(next, next + 8))
+  await Promise.allSettled(threads.map(thread => discoverForDisplay(thread, signal)))
+  return { cards: await coordinatorCards(owner, workers), next: next + 8 }
 }
 
 export function draftID() { return randomUUID() }

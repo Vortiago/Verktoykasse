@@ -279,7 +279,7 @@ exec "${cli}" "$@"
   async function record(server, worker, permissions = []) {
     const sessionID = await session(server, { location: { directory: "/workspace" },
       permissions: [...permissions, { action: "ask_question", resource: "*", effect: "allow" }] })
-    const container = worker === "ocbox-00000001" ? "a".repeat(64) : "b".repeat(64)
+    const container = worker === "ocbox-00000011" ? "a".repeat(64) : "b".repeat(64)
     const path = join(state, worker)
     const portFile = join(folder, `${container}.port`)
     const connect = () => writeFile(portFile, new URL(server.url).host)
@@ -293,8 +293,8 @@ exec "${cli}" "$@"
     ])
     return { worker, session: sessionID, owner, connect, portFile, path }
   }
-  const a = await record(first, "ocbox-00000001")
-  const b = await record(second, "ocbox-00000002", [{ action: "read", resource: "*", effect: "ask" }])
+  const a = await record(first, "ocbox-00000011")
+  const b = await record(second, "ocbox-00000012", [{ action: "read", resource: "*", effect: "ask" }])
   const launcher = fileURLToPath(new URL("../ocbox.sh", import.meta.url))
   const launcherEnv = { ...env, HOME: host.home, OPENCODE_SESSION_ID: owner }
   const command = (...args) => execFileSync("bash", [launcher, ...args], { env: launcherEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
@@ -344,7 +344,7 @@ exec "${cli}" "$@"
   firstModel.reply("Kept the existing format.")
   await startReport(a)
   const question = await report(a, /QUESTION_MARKER/)
-  assert.match(question.text, /ocbox-00000001.*ocfleet\/00000001/)
+  assert.match(question.text, /ocbox-00000011.*ocfleet\/00000011/)
   await idle(host, owner)
   const tool = (await messages(host, owner, "assistant")).flatMap(message => message.content)
     .find(part => part.type === "tool" && part.name === "send_thread")
@@ -411,7 +411,7 @@ exec "${cli}" "$@"
     release()
     await b.connect()
   }
-  assert.match((await report(b, /DONE_MARKER/)).text, /ocfleet\/00000002/)
+  assert.match((await report(b, /DONE_MARKER/)).text, /ocfleet\/00000012/)
   await idle(host, owner)
   await confirmReport(b)
 
@@ -707,8 +707,16 @@ exec "${cli}" "$@"
     const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", `
       const [module, method, input] = process.argv.slice(1)
       const values = JSON.parse(input)
-      if (method === "threadView" || method === "refreshCoordinatorCards") values.push(AbortSignal.timeout(8000))
-      console.log(JSON.stringify(await (await import(module))[method](...values) ?? null))
+      const host = await import(module)
+      if (method === "refreshWithThreadView") {
+        const [owner, worker] = values
+        const stop = host.trackThreadView(owner, worker)
+        try { console.log(JSON.stringify(await host.refreshCoordinatorCards(owner, AbortSignal.timeout(8000)))) }
+        finally { stop() }
+      } else {
+        if (method === "threadView" || method === "refreshCoordinatorCards") values.push(AbortSignal.timeout(8000))
+        console.log(JSON.stringify(await host[method](...values) ?? null))
+      }
     `, hostView, method, JSON.stringify(args)], { env: launcherEnv })
     return JSON.parse(stdout)
   }
@@ -729,6 +737,18 @@ exec "${cli}" "$@"
   await raise(first, firstModel, a, format,
     { text: "What format should the archival export use?", options: format.options })
   await raise(second, secondModel, b, format)
+  for (let i = 0; i < 10; i++) {
+    const worker = `ocbox-${String(i).padStart(8, "0")}`
+    const directory = join(state, worker)
+    await mkdir(directory)
+    await Promise.all([
+      writeFile(join(directory, "coordinator"), watcher),
+      writeFile(join(directory, "container"), "c".repeat(64)),
+      writeFile(join(directory, "metadata.json"), JSON.stringify({ worker, session: b.session })),
+      writeFile(join(directory, "questions.json"), "not a question ledger"),
+    ])
+  }
+  assert.deepEqual((await trustedUI("refreshWithThreadView", owner, a.worker)).cards.map(item => item.target.worker), [b.worker])
   const beforeDiscovery = hostModel.requests.length
   await rm(a.portFile)
   const discovered = await trustedUI("refreshCoordinatorCards", owner)

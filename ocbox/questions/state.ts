@@ -2,11 +2,11 @@
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { once } from "node:events"
-import { existsSync } from "node:fs"
-import { readFile, readdir } from "node:fs/promises"
+import { constants } from "node:fs"
+import { lstat, open, readdir } from "node:fs/promises"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { binding, optional, sameBinding, save, state, workerID, type Binding } from "../background/records.ts"
+import { optional, sameBinding, save, sessionID, state, workerID, type Binding } from "../background/records.ts"
 import type { Message } from "../background/worker.ts"
 import { checkQuestion } from "./worker/shape.ts"
 
@@ -57,19 +57,48 @@ async function locked<T>(path: string, operation: () => Promise<T>) {
   throw new Error("Another thread update is pending")
 }
 
+async function recordFile(directory: string, name: string) {
+  const file = await optional(open(join(directory, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK))
+  if (!file) return
+  try {
+    if (!(await file.stat()).isFile()) throw new Error("Expected a regular host record")
+    return await file.readFile("utf8")
+  } finally { await file.close() }
+}
+
+async function recordOwner(worker: string) {
+  const directory = join(state, worker)
+  if (!workerID.test(worker) || !(await optional(lstat(directory)))?.isDirectory()) return
+  const owner = (await recordFile(directory, "coordinator"))?.replace(/\n+$/, "")
+  if (owner && sessionID.test(owner)) return owner
+}
+
+// Use the same host files and validation as the launcher. The coordinator file
+// is only a prefilter; a card read or write still checks every binding field.
+async function threadRecord(worker: string, expectedOwner: string) {
+  const owner = await recordOwner(worker)
+  if (!owner || owner !== expectedOwner) return
+  const directory = join(state, worker)
+  const [meta, containerFile] = await Promise.all([recordFile(directory, "metadata.json"), recordFile(directory, "container")])
+  if (!meta || !containerFile) return
+  const assignment = JSON.parse(meta)
+  const container = containerFile.replace(/\n+$/, "")
+  if (assignment?.worker !== worker || typeof assignment.session !== "string" || !sessionID.test(assignment.session) ||
+      !/^[a-f0-9]{64}$/.test(container)) return
+  const thread: Binding = { worker, owner, session: assignment.session, container }
+  return { thread, assignment: assignment as Assignment }
+}
+
 async function snapshot(thread: Binding) {
-  if (!sameBinding(await binding(thread.worker), thread)) throw new Error("The thread binding changed")
-  const directory = join(state, thread.worker)
-  const [raw, meta] = await Promise.all([
-    optional(readFile(join(directory, "questions.json"), "utf8")),
-    readFile(join(directory, "metadata.json"), "utf8"),
-  ])
+  const record = await threadRecord(thread.worker, thread.owner)
+  if (!record || !sameBinding(record.thread, thread)) throw new Error("The thread binding changed")
+  const raw = await recordFile(join(state, thread.worker), "questions.json")
   const ledger: Ledger = raw ? JSON.parse(raw) : { thread, cards: [], deliveries: {} }
-  const assignment: Assignment = JSON.parse(meta)
-  if (!sameBinding(ledger.thread, thread) || !sameBinding(await binding(thread.worker), thread)) {
+  const current = await threadRecord(thread.worker, thread.owner)
+  if (!current || !sameBinding(ledger.thread, thread) || !sameBinding(current.thread, thread)) {
     throw new Error("The question record no longer belongs to this thread")
   }
-  return { ledger, assignment }
+  return { ledger, assignment: current.assignment }
 }
 
 function view(card: Card, assignment: Assignment): CardView {
@@ -83,24 +112,36 @@ async function update<T>(thread: Binding, action: (ledger: Ledger, assignment: A
     const { ledger, assignment } = await snapshot(thread)
     const before = JSON.stringify(ledger)
     const result = action(ledger, assignment)
-    if (!sameBinding(await binding(thread.worker), thread)) throw new Error("The thread binding changed")
+    if (!sameBinding((await threadRecord(thread.worker, thread.owner))?.thread, thread)) throw new Error("The thread binding changed")
     if (before !== JSON.stringify(ledger)) await save(join(directory, "questions.json"), ledger)
     return result
   })
 }
 
 export async function ownedThread(owner: string, target: { worker: string, session: string }) {
-  const thread = await binding(target.worker)
-  if (!thread || thread.owner !== owner || thread.session !== target.session) throw new Error("That thread does not belong to this session")
+  const thread = (await threadRecord(target.worker, owner))?.thread
+  if (!thread || thread.session !== target.session) throw new Error("That thread does not belong to this session")
   return thread
 }
 
-export async function ownedThreads(owner: string, workers?: string[]) {
+export async function ownedWorkerIDs(owner: string) {
+  if (!sessionID.test(owner)) return []
+  const workers = []
+  for (const worker of await optional(readdir(state)) ?? []) {
+    if (await recordOwner(worker).catch(() => undefined) === owner) workers.push(worker)
+  }
+  return workers.sort()
+}
+
+export async function ownedThreads(owner: string, workers: string[], savedOnly = false) {
   const threads: Binding[] = []
-  for (const worker of workers ?? (await optional(readdir(state)) ?? [])) {
-    if (!workerID.test(worker) || (!workers && !existsSync(join(state, worker, "questions.json")))) continue
-    const thread = await binding(worker)
-    if (thread?.owner === owner) threads.push(thread)
+  for (const worker of workers) {
+    if (!workerID.test(worker)) continue
+    try {
+      if (savedOnly && !(await optional(lstat(join(state, worker, "questions.json"))))?.isFile()) continue
+      const record = await threadRecord(worker, owner)
+      if (record) threads.push(record.thread)
+    } catch { /* A vanished or malformed record cannot hide other threads. */ }
   }
   return threads
 }

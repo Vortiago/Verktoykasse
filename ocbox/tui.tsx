@@ -5,7 +5,7 @@ import type { MouseEvent, TextareaRenderable } from "@opentui/core"
 import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js"
 import { isResolved, progress, resolutionAction, taskLabels, threadTitle, watchWorkers, type Worker } from "./sidebar.ts"
 import { setResolution, type Target } from "./threads.ts"
-import { coordinatorCards, draftID, refreshCoordinatorCards, threadChat, threadView, userChoice } from "./questions/host.ts"
+import { coordinatorCards, draftID, refreshCoordinatorCards, threadChat, threadView, trackThreadView, userChoice } from "./questions/host.ts"
 import { questionCode, visibleQuestionLimit, type CardView } from "./questions/state.ts"
 
 const panelName = "ocbox.workers"
@@ -185,6 +185,7 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void }) 
     finally { refreshing = false }
   }
   const timer = setInterval(() => void refresh(), 5_000)
+  createEffect(() => onCleanup(trackThreadView(props.owner, props.thread.worker)))
   onCleanup(() => { clearInterval(timer); controller.abort() })
   void refresh()
   async function send() {
