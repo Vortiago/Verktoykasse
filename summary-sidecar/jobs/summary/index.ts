@@ -1,5 +1,6 @@
 // A read-only sidecar job. One reply replaces the headline, pitch and measurements together.
-import type { Job } from "../../core/sidecar.js"
+import type { Job } from "../../sidecar-core/sidecar.js"
+import { readPitch, visiblePitch } from "./pitch.ts"
 import { buildPrompt, evidence } from "./prompt.ts"
 
 export interface Results {
@@ -11,10 +12,10 @@ export interface Results {
 export interface Summary {
   headline: string
   pitch: string
+  markdown?: boolean
   results?: Results
 }
 
-const MAX_WORDS = 100
 const MAX_METRICS = 4
 
 function line(value: unknown, max: number): string {
@@ -24,11 +25,10 @@ function line(value: unknown, max: number): string {
   return text
 }
 
-function pitch(value: unknown) {
-  if (typeof value !== "string") throw new Error("Expected a pitch")
-  const text = value.trim().split(/\n\s*\n/).map(paragraph => line(paragraph, 800)).join("\n\n")
-  if (text.length > 800 || text.split(/\s+/).length > MAX_WORDS) throw new Error("The pitch is too long")
-  return text
+function plainSummary(summary: Summary | null, latest: ReturnType<typeof readPitch>) {
+  if (!summary?.markdown) return summary
+  const pitch = summary.pitch === latest.pitch ? latest.text : visiblePitch(summary.pitch)
+  return { ...summary, pitch }
 }
 
 function readResults(value: unknown): Results {
@@ -80,12 +80,14 @@ export const summaryJob: Job<Summary | null> = {
       if (!previous) throw new Error("No previous summary to keep")
       return { data: previous, report: "unchanged", reminder: null }
     }
+    const parsed = readPitch(reply.pitch)
+    const { text, ...pitch } = parsed
     const data: Summary = {
       headline: line(reply.headline, 72),
-      pitch: pitch(reply.pitch),
+      ...pitch,
       ...(reply.results == null ? {} : { results: readResults(reply.results) }),
     }
-    checkFigures(data, evidence(previous, look))
+    checkFigures({ ...data, pitch: text }, evidence(plainSummary(previous, parsed), look))
     return { data, report: "updated", reminder: null }
   },
 }

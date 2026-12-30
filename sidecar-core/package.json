@@ -1,0 +1,19 @@
+{
+  "name": "sidecar-core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The code the OpenCode sidecars share. Each plugin carries a vendored copy.",
+  "type": "module",
+  "scripts": {
+    "check": "node tools/check.mjs"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@opencode/plugin": "2.6.7",
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "@types/node": "24.10.1",
+    "solid-js": "^1.9.12",
+    "typescript": "5.9.3"
+  }
+}

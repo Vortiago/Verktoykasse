@@ -273,7 +273,7 @@ test("the checker and this test file survive being vendored into an app", (t) =>
   assert.match(out, /up-to-date \(2\)/);
 });
 
-test("sync-from-web.sh --check fails when a copy's recorded hash stops matching canon", (t) => {
+test("sync-from-web.sh --check fails on a wrong stamp or .gitattributes, and a sync repairs both", (t) => {
   const sync = join(REPO, "vanilla-components", "sync-from-web.sh");
   if (!existsSync(sync)) return t.skip("vanilla-components is not installed beside this skill");
 
@@ -291,20 +291,31 @@ test("sync-from-web.sh --check fails when a copy's recorded hash stops matching 
   const pass = check();
   assert.equal(pass.status, 0, `${pass.stdout}${pass.stderr}`);
 
-  // Both stamp faults in one run, because each is reported per file and the run
-  // costs ~120 forks over the 15 pairs. Bodies still match canon in both cases:
-  // only the sha256 check catches either, since the body diff sees nothing wrong.
+  // All stamp faults in one run, because each is reported per file and the run
+  // costs ~120 forks over the 17 pairs. Bodies still match canon in every case:
+  // only the stamp check catches them, since the body diff sees nothing wrong.
   const wrongHash = join(comp, "lib", "render.js");   // records a hash that is not canon's
   const noHash = join(comp, "lib", "chrome.js");      // records no hash at all, and must
   //   report rather than die: the reader returns empty there, and under the
   //   script's `set -e` an unguarded no-match would kill the run first.
   writeFileSync(wrongHash, readFileSync(wrongHash, "utf8").replace(/sha256:[0-9a-f]{64}/, `sha256:${"0".repeat(64)}`));
   writeFileSync(noHash, readFileSync(noHash, "utf8").replace(/ sha256:[0-9a-f]{64}/, ""));
+  const noMarker = join(comp, "preview.css");
+  const marked = readFileSync(noMarker, "utf8");
+  writeFileSync(noMarker, marked.replace(" @generated", ""));
+  writeFileSync(join(comp, ".gitattributes"), "");
 
   const fail = check();
   assert.equal(fail.status, 1, `${fail.stdout}${fail.stderr}`);
   assert.match(fail.stderr, /lib\/render\.js records sha256:0{64}/);
   assert.match(fail.stderr, /lib\/chrome\.js records sha256:none/);
+  assert.match(fail.stderr, /preview\.css records .* expected '.*@generated/);
+  assert.match(fail.stderr, /\.gitattributes does not list/);
+
+  const repair = spawnSync("bash", ["./sync-from-web.sh"], { cwd: comp, encoding: "utf8" });
+  assert.equal(repair.status, 0, repair.stderr);
+  assert.equal(check().status, 0);
+  assert.equal(readFileSync(noMarker, "utf8"), marked, "an unchanged body keeps its rev");
 });
 
 test("the shell writer and node agree on the hash", (t) => {

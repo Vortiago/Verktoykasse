@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// canonical source: vanilla-web/tools/check.mjs@f9f5004 sha256:226a65cdbecb95a1d0549dcd190bb89869d54ac764a018d83e9deecd40ba3c56 - vendored copy, do not edit here
+// canonical source: vanilla-web/tools/check.mjs@f9f5004 sha256:226a65cdbecb95a1d0549dcd190bb89869d54ac764a018d83e9deecd40ba3c56 - @generated vendored copy, do not edit here
 // @ts-check
 // check — THE gate command, run from any skill or app dir carrying tools/:
 //

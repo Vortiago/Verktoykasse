@@ -1,4 +1,4 @@
-// canonical source: vanilla-web/chrome.js@2483c51 sha256:b2639575ca0d9f819acbcc487506a784821b6922fc5301e8e537899cd533f7ad - vendored copy, do not edit here
+// canonical source: vanilla-web/chrome.js@2483c51 sha256:b2639575ca0d9f819acbcc487506a784821b6922fc5301e8e537899cd533f7ad - @generated vendored copy, do not edit here
 // @ts-check
 // Canonical page-chrome wiring for the vanilla-web conventions (see vanilla-web/SKILL.md).
 // Copy into <app>/web/lib/chrome.js; extend, don't fork. Identity: the two

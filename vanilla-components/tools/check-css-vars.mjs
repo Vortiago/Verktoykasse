@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// canonical source: vanilla-web/tools/check-css-vars.mjs@773a55e sha256:ac4b950f05fde6e2d5ac7d7634bc752dcb65026529743d2e46a6445a6d9fcdad - vendored copy, do not edit here
+// canonical source: vanilla-web/tools/check-css-vars.mjs@773a55e sha256:ac4b950f05fde6e2d5ac7d7634bc752dcb65026529743d2e46a6445a6d9fcdad - @generated vendored copy, do not edit here
 // @ts-check
 // check-css-vars — an undefined `var(--x)` fails SILENTLY (a transparent
 // popover, a missing colour), and nothing else in the gate reads CSS. Flags a

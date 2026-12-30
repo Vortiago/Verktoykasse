@@ -1,6 +1,7 @@
-// Only the server knows whether an idle timer is actually armed.
+// The server owns the idle timer and resolves model limits for the active account.
 import { Rpc } from "@opencode/plugin/rpc"
 import type { Status } from "./core/sidebar.js"
+import { SESSION_INPUT } from "./sidecar-core/session.ts"
 
 type StatusClient = {
   status(input: { sessionID: string }, options: { location: { directory: string } }): Promise<unknown>
@@ -11,32 +12,48 @@ export async function sessionStatus(rpc: StatusClient, sessionID: string, direct
   return await rpc.status({ sessionID }, { location: { directory } }) as Status
 }
 
-const session = {
-  type: "object",
-  properties: { sessionID: { type: "string" } },
-  required: ["sessionID"],
-  additionalProperties: false,
+const limits = {
+  window: { type: "number" },
+  limit: { type: "number" },
+  lifetime: { type: "number" },
+  min: { type: "number" },
 } as const
 
 export const Compaction = Rpc.define({
   id: "auto-compact",
   methods: {
     status: {
-      input: session,
+      input: SESSION_INPUT,
       output: {
         type: "object",
         properties: {
-          window: { type: "number" },
+          ...limits,
           size: { type: "number" },
-          limit: { type: "number" },
-          lifetime: { type: "number" },
-          min: { type: "number" },
           idleAt: { type: "number" },
           compacting: { type: "boolean" },
         },
         additionalProperties: false,
       },
     },
+    models: {
+      input: SESSION_INPUT,
+      output: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            ...limits,
+            providerID: { type: "string" },
+            id: { type: "string" },
+            name: { type: "string" },
+            account: { type: "string" },
+            waitForSubagents: { type: "boolean" },
+          },
+          required: ["providerID", "id", "limit", "waitForSubagents"],
+          additionalProperties: false,
+        },
+      },
+    },
   },
-  events: { updated: { schema: session } },
+  events: { updated: { schema: SESSION_INPUT } },
 })

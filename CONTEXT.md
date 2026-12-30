@@ -10,7 +10,8 @@ copying, never by packaging.
 
 **Canon**:
 The single authoritative copy of a shared file. For the web toolkit it lives in
-`vanilla-web`, and every other copy is derived from it.
+`vanilla-web`, for the OpenCode plugins it lives in `sidecar-core`, and every
+other copy is derived from it.
 _Avoid_: master copy, upstream, source of truth
 
 **Vendored copy**:
@@ -32,6 +33,20 @@ Resolved by re-copying, and never an error.
 A vendored copy that differs from what its stamp says was copied: a local edit
 that violates the `extend-don't-fork` invariant. Always an error.
 _Avoid_: diverged, dirty
+
+### Sidecars
+
+**Sidecar**:
+A plugin that follows a session beside the main model, often with a small model
+of its own.
+
+**Job**:
+What a sidecar does with a conversation: its prompt, and how it reads the reply.
+It knows nothing about the tool it runs in.
+
+**Look**:
+One pass of a sidecar over the messages it has not read yet.
+_Avoid_: poll, tick
 
 ### Quality
 

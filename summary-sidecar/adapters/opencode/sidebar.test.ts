@@ -11,7 +11,7 @@ function connect() {
   const reads: object[] = []
   const refreshes: object[] = []
   const shown: (Status | undefined)[] = []
-  const listeners = new Map<string, () => void>()
+  const listeners = new Set<{ type: string, listener: () => void }>()
   const updates = new Set<(event: object) => void>()
   const dialog: unknown[] = []
   let close = () => {}
@@ -50,9 +50,10 @@ function connect() {
       },
     },
     data: {
-      on(name: string, callback: () => void) {
-        listeners.set(name, callback)
-        return () => listeners.delete(name)
+      on(type: string, listener: () => void) {
+        const entry = { type, listener }
+        listeners.add(entry)
+        return () => listeners.delete(entry)
       },
     },
   } as unknown as Plugin.Context
@@ -63,6 +64,9 @@ function connect() {
     dismiss: () => close(),
     reply: (next: typeof read) => { read = next },
     onRefresh: (next: typeof request) => { request = next },
+    emit(name: string) {
+      for (const { type, listener } of [...listeners]) if (type === name) listener()
+    },
     update(sessionID = "current", directory = location.directory) {
       for (const listener of updates) listener({ data: { sessionID }, location: { directory } })
     },
@@ -76,12 +80,13 @@ test("opening and reconnecting fetch cached text only, scoped to this session an
   app.update("other")
   app.update("current", "/elsewhere")
   assert.equal(app.reads.length, 1)
-  app.listeners.get("server.connected")?.()
-  app.listeners.get("config.updated")?.()
+  app.emit("server.connected")
+  app.emit("config.updated")
   app.update()
   await settle()
   assert.equal(app.updates.size, 1)
-  assert.equal(app.reads.length, 4)
+  // A burst of events leads to one more read.
+  assert.equal(app.reads.length, 2)
   assert.equal(app.refreshes.length, 0)
   assert.deepEqual(app.shown.at(-1), status)
 })
@@ -90,7 +95,7 @@ test("a centred dialog uses the cache and closes if the session disappears", asy
   const app = connect()
   await settle()
   app.watch.open(() => "Elevator pitch")
-  assert.deepEqual(app.dialog, ["Elevator pitch", { size: "medium", centered: true }])
+  assert.deepEqual(app.dialog, ["Elevator pitch", { size: "large", centered: true }])
   assert.equal(app.reads.length, 1)
   assert.equal(app.refreshes.length, 0)
   app.reply(async () => ({}))

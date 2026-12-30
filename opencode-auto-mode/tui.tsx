@@ -1,44 +1,147 @@
-// The status line half: shows that auto mode is loaded, and its mode. It asks the server, so it shows
-// nothing when the server half is not running, and works against a remote server.
-import { Show, createSignal, onCleanup, onMount } from "solid-js"
-import { AutoMode, type Status } from "./rpc.ts"
+// The footer opens a read-only view of the current session's reviews.
+import type { JSX } from "@opentui/solid"
+import { Index, Show, createMemo, createSignal } from "solid-js"
+import { MAX_FILES_PER_REQUEST, MAX_REQUESTS } from "./evidence.ts"
+import type { ReviewStatus, Status } from "./rpc.ts"
+import { click } from "./sidecar-core/click.ts"
+import { DialogHeader, fitContent } from "./sidecar-core/dialog-frame.tsx"
+import { useWatch } from "./sidecar-core/use-watch.tsx"
+import { decisionLabel, reviewSettings, watchStatus, type StatusContext } from "./status-line.ts"
 
-interface Context {
-  readonly client: { rpc(contract: typeof AutoMode): { status(input: Record<string, never>): Promise<unknown> } }
-  readonly data: { on(event: "server.connected", callback: () => void): () => void }
-  readonly theme: { readonly text: { readonly muted: unknown; readonly base: unknown } }
-  readonly ui: { slot(claim: { append: "prompt.footer.status"; render: () => unknown }): () => void }
+type Colour = JSX.IntrinsicElements["text"]["fg"]
+interface Colours {
+  base: Colour
+  muted: Colour
+  feedback: Record<"success" | "error" | "warning" | "info", { base: Colour }>
+}
+
+type Context = StatusContext & {
+  readonly location?: { directory: string }
+  readonly data: {
+    location: { default(): { directory: string } }
+    session: { get(id: string): { location: { directory: string } } | undefined }
+  }
+  readonly theme: { text: Colours; surface(name: "dialog"): { text: Colours } }
+  readonly keymap: {
+    layer(create: () => {
+      mode: string
+      commands: { id: string; title: string; palette: true; enabled(): boolean; run(): void }[]
+    }): void
+  }
+  readonly ui: { slot(claim: { append: "prompt.footer.status"; render: (footer: { sessionID?: string }) => JSX.Element }): () => void }
 }
 
 const LABEL: Record<Status["mode"], string> = {
-  log: "auto mode: log",
-  enforce: "auto mode: on",
-  misconfigured: "auto mode: bad options",
+  log: "log",
+  enforce: "on",
+  misconfigured: "bad options",
 }
 
-function StatusLine({ context }: { readonly context: Context }) {
-  const rpc = context.client.rpc(AutoMode)
-  const [status, setStatus] = createSignal<Status>()
+function plain(value: string) {
+  return value.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, "�")
+}
 
-  const refresh = async () => {
-    try {
-      setStatus((await rpc.status({})) as Status)
-    } catch {
-      // A stale label would claim a protection that may be gone.
-      setStatus(undefined)
-    }
+function duration(ms: number) {
+  return ms < 1_000 ? `${ms} ms` : `${(ms / 1_000).toFixed(1)} s`
+}
+
+function ReviewRow(props: { review: () => ReviewStatus; mode: Status["mode"]; text: Colours }) {
+  const { review } = props
+  const colour = () => {
+    const { feedback } = props.text
+    if (review().effect === "deny") return feedback.error.base
+    if (review().effect === "ask") return feedback.warning.base
+    if (review().effect === "allow") return feedback.success.base
+    return feedback.info.base
+  }
+  return (
+    <box flexShrink={0}>
+      <text fg={props.text.base}>
+        <span style={{ fg: props.text.muted }}>{new Date(review().time).toTimeString().slice(0, 8)}{"  "}</span>
+        <span style={{ fg: colour() }}><strong>{decisionLabel(props.mode, review().effect).padEnd(props.mode === "log" ? 13 : 10)}</strong></span>
+        {plain(review().action)} · {plain(review().passes)} · {duration(review().ms)}
+      </text>
+      <Show when={review().detail}>
+        {(detail) => <text fg={props.text.muted}>{"  "}{plain(detail())}</text>}
+      </Show>
+    </box>
+  )
+}
+
+function Details(props: { context: Context; status: Status; sessionID?: string }) {
+  const { context } = props
+  const text = () => context.theme.surface("dialog").text
+  // Leave room for the header, padding and dialog margins in a short terminal.
+  const body = fitContent(8)
+  const empty = () => {
+    if (!props.sessionID) return "Open a session to see its reviews."
+    if (!props.status.reviews) return "Loading reviews…"
+    return "No reviews since auto mode loaded. Routine reads and edits can skip review."
+  }
+  return (
+    <box paddingX={2} paddingY={1} gap={1}>
+      <DialogHeader text={text()} close={() => context.ui.dialog.clear()}><strong>Auto mode</strong> · {LABEL[props.status.mode]}</DialogHeader>
+      <scrollbox focused height={body.height()} scrollX={false}>
+        <box flexShrink={0} gap={1} onSizeChange={body.measure}>
+          <Show when={reviewSettings(props.status)} fallback={
+            <text fg={text().feedback.warning.base}>Check the auto mode options in opencode.jsonc. The reviewer cannot run.</text>
+          }>
+            {(settings) => (
+              <box gap={1}>
+                <box gap={1}>
+                  <text fg={text().base}><strong>This session</strong></text>
+                  <Index each={props.status.reviews} fallback={<text fg={text().muted}>{empty()}</text>}>
+                    {(review) => <ReviewRow review={review} mode={props.status.mode} text={text()} />}
+                  </Index>
+                </box>
+                <box>
+                  <text fg={text().base}><strong>{"Reviewer "}</strong>{plain(settings().model)}</text>
+                  <text fg={text().base}>{plain(settings().passes)}</text>
+                  <text fg={text().muted}>Only full review can use tools: up to {MAX_REQUESTS} read-only requests, {MAX_FILES_PER_REQUEST} files each.</text>
+                  <text fg={text().muted}>
+                    {props.status.mode === "log" ? "Preview only. OpenCode keeps its own decisions." :
+                      props.status.attended ? "Without a verdict, auto mode asks you." : "Unattended. Without a verdict, auto mode denies the call."}
+                  </text>
+                </box>
+              </box>
+            )}
+          </Show>
+          <Show when={props.status.logging !== undefined}>
+            {() => <text fg={text().muted}>Decision log: {props.status.logging ? "on" : "off"}</text>}
+          </Show>
+        </box>
+      </scrollbox>
+    </box>
+  )
+}
+
+function StatusLine(props: { context: Context; sessionID?: string }) {
+  const { context } = props
+  const [status, setStatus] = createSignal<Status>()
+  const [hovered, setHovered] = createSignal(false)
+  const directory = createMemo(() => props.sessionID
+    ? context.data.session.get(props.sessionID)?.location.directory
+    : (context.location ?? context.data.location.default()).directory)
+  const watch = useWatch(directory, () => setStatus(undefined), path => watchStatus(context, props.sessionID, path, setStatus))
+
+  function open() {
+    watch()?.open(() => <Show when={status()}>{(value) => <Details context={context} status={value()} sessionID={props.sessionID} />}</Show>)
   }
 
-  onMount(() => {
-    void refresh()
-    onCleanup(context.data.on("server.connected", () => void refresh()))
-  })
+  context.keymap.layer(() => ({
+    mode: "global",
+    commands: [{ id: "auto-mode.status", title: "Show auto mode activity", palette: true, enabled: () => !!status(), run: open }],
+  }))
 
   return (
     <Show when={status()}>
       {(current) => (
-        <text fg={current().mode === "log" ? context.theme.text.muted : context.theme.text.base} wrapMode="none">
-          {LABEL[current().mode]}
+        <text
+          fg={hovered() ? context.theme.text.feedback.info.base : current().mode === "log" ? context.theme.text.muted : context.theme.text.base}
+          selectable={false} wrapMode="none"
+          onMouseOver={() => setHovered(true)} onMouseOut={() => setHovered(false)} onMouse={click(open)}
+        >
+          auto mode: {LABEL[current().mode]}
         </text>
       )}
     </Show>
@@ -48,5 +151,5 @@ function StatusLine({ context }: { readonly context: Context }) {
 export default {
   id: "auto-mode.tui",
   setup: (context: Context) =>
-    context.ui.slot({ append: "prompt.footer.status", render: () => <StatusLine context={context} /> }),
+    context.ui.slot({ append: "prompt.footer.status", render: (footer) => <StatusLine context={context} sessionID={footer.sessionID} /> }),
 }

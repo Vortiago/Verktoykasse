@@ -36,6 +36,18 @@ export type SessionEvent =
   | { type: "session.tool.success"; data: { sessionID: string; metadata?: Readonly<Record<string, unknown>> } }
   | { type: "session.inbox.delivered" | "session.revert.committed" | "session.deleted"; data: { sessionID: string } }
 
+interface Location {
+  readonly directory: string
+  readonly workspaceID?: string
+}
+
+export type PermissionUpdate = { location?: Location } & (
+  | { type: "permission.asked"; data: Pick<PermissionEvent, "sessionID" | "action" | "resources" | "source"> & { id: string } }
+  | { type: "permission.replied"; data: { sessionID: string; requestID: string; reply: "once" | "always" | "reject" } }
+)
+
+export type HostEvent = SessionEvent | PermissionUpdate
+
 type Delivery = "steer" | "queue"
 
 export interface Command {
@@ -46,9 +58,9 @@ export interface Command {
 
 export interface Host {
   readonly options: Readonly<Record<string, unknown>>
-  readonly location: { readonly directory: string }
+  readonly location: Location
   readonly event: {
-    subscribe(options: { types: readonly SessionEvent["type"][]; signal: AbortSignal }): AsyncIterable<SessionEvent>
+    subscribe(options: { types: readonly HostEvent["type"][]; signal: AbortSignal }): AsyncIterable<HostEvent>
   }
   readonly session: {
     hook(name: "compaction", callback: (event: { sessionID: string }) => Promise<void>): Promise<unknown>
@@ -77,7 +89,7 @@ export interface Host {
     hook(name: "execute.before", callback: (event: ToolEvent) => Promise<void>): Promise<unknown>
   }
   readonly rpc: {
-    register(contract: typeof AutoMode, handlers: { status(): Promise<Status> }): Promise<unknown>
+    register(contract: typeof AutoMode, handlers: { status(input: unknown): Promise<Status> }): Promise<unknown>
   }
   readonly experimental: { readonly generate: { readonly text: Generate } }
 }

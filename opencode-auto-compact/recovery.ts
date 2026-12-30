@@ -1,15 +1,17 @@
 // Rebuild live idle timers from OpenCode's own timestamps without saving a second session history.
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { createCompactor, Host } from "./core/compactor.js"
-import type { readSettings } from "./core/settings.js"
-import { cacheLifetime, turnEndLimit } from "./core/limits.js"
+import type { createWindows } from "./windows.ts"
+import { isBusy, isOwnRootSession } from "./sidecar-core/session.ts"
+import { isSameModel } from "./core/settings.js"
+import { cacheLifetime, contextSize, idleMinimum, turnEndLimit } from "./core/limits.js"
 
 type Session = Awaited<ReturnType<Context["session"]["list"]>>["data"][number]
 type Recovery = {
   ctx: Context
   host: Host
   compactor: ReturnType<typeof createCompactor>
-  settingsFor: ReturnType<typeof readSettings>
+  windows: ReturnType<typeof createWindows>
   signal: AbortSignal
   touched: Set<string>
 }
@@ -40,11 +42,11 @@ export async function recoverTimers(recovery: Recovery) {
 }
 
 async function recoverSession(recovery: Recovery, session: Session, readModel: Host["readModel"]) {
-  const { ctx, host, compactor, settingsFor, signal, touched } = recovery
+  const { ctx, host, compactor, windows, signal, touched } = recovery
   const { id, time, model } = session
-  if (!model || session.parentID || time.archived || session.location.directory !== ctx.location.directory) return
-  if (!time.idle || (time.busy ?? 0) > time.idle || session.outcome !== "succeeded") return
-  const settings = settingsFor(model)
+  if (!model || !isOwnRootSession(session, ctx.location.directory)) return
+  if (!time.idle || isBusy(session) || session.outcome !== "succeeded") return
+  const settings = windows.settingsFor(model)
   if (!settings.idle) return
   const info = await readModel(model)
   if (!info) return
@@ -54,14 +56,14 @@ async function recoverSession(recovery: Recovery, session: Session, readModel: H
   const messages = await ctx.session.context({ sessionID: id })
   const last = messages.findLast(message => message.type === "assistant" || message.type === "compaction")
   if (last?.type !== "assistant" || last.error || !last.tokens || last.time.created + lifetime <= Date.now()) return
-  if (last.model.id !== model.id || last.model.providerID !== model.providerID) return
-  const { input, output, cache } = last.tokens
-  const size = input + output + cache.read + cache.write
-  if (size < settings.idle.min || size >= turnEndLimit(info.window, settings)) return
+  if (!isSameModel(last.model, model)) return
+  if (!windows.matchesAccount(model.providerID, last.credentialID)) return
+  const size = contextSize(last.tokens)
+  if (size < idleMinimum(info.window, settings.idle) || size >= turnEndLimit(info.window, settings)) return
   if (settings.waitForSubagents && await host.hasRunningSubagent(id)) return
   const current = await host.readSession(id)
   if (!current.followed || current.busy || current.idleSince !== time.idle) return
-  if (current.model?.id !== model.id || current.model.providerID !== model.providerID) return
+  if (!isSameModel(current.model, model)) return
   if (signal.aborted || touched.has(id)) return
   compactor.restoreIdle(id, { model, size, sentAt: last.time.created, lifetime })
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// canonical source: vanilla-web/previews/scan.mjs@2e2ba06 sha256:982fc9cf27924b0dd7298bc429f79579ceee3adbe30184abec464c672b186a92 - vendored copy, do not edit here
+// canonical source: vanilla-web/previews/scan.mjs@2e2ba06 sha256:982fc9cf27924b0dd7298bc429f79579ceee3adbe30184abec464c672b186a92 - @generated vendored copy, do not edit here
 // @ts-check
 // Generates previews/registry.js by walking components/ for *.preview.js files.
 // This is the no-build equivalent of a bundler's glob (or a C# source generator):

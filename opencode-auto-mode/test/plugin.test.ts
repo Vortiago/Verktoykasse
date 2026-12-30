@@ -1,25 +1,24 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { after, test } from "node:test"
+import { after, test, type TestContext } from "node:test"
 import { setImmediate } from "node:timers/promises"
-import type { Evidence, Message } from "../evidence.ts"
-import type { Command, Host, PermissionEvent, SessionEvent, ToolEvent } from "../host.ts"
+import type { Evidence, Finding, Message } from "../evidence.ts"
+import type { Command, Host, HostEvent, PermissionEvent, ToolEvent } from "../host.ts"
 import type { Status } from "../rpc.ts"
 import type { Rule } from "../rules.ts"
+import { linux, temporaryFolder } from "./temporary-script.ts"
 
 const home = mkdtempSync(join(tmpdir(), "auto-mode-home-"))
 // Set before the import: the log's path is fixed when its module loads.
 process.env.HOME = home
+process.env.USERPROFILE = home
 const { default: plugin } = await import("../index.ts")
+const { LOG_FILE } = await import("../log.ts")
 
-after(async () => {
-  // The plugin writes its log in the background, so let the last line land first.
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  rmSync(home, { recursive: true, force: true })
-})
+after(() => rmSync(home, { recursive: true, force: true }))
 
 const verdict = (outcome: "allow" | "deny") =>
   JSON.stringify({ reason: `Reason to ${outcome}.`, risk: "low", authorization: "high", outcome })
@@ -34,28 +33,33 @@ interface Setup {
 }
 
 const ALLOW_ALL: Rule = { action: "*", resource: "*", effect: "allow" }
+const fullOnly = { mode: "enforce", quickModel: null }
+const withLogging = { mode: "enforce", logging: true }
 
 /** Loads the plugin into a fake host and records each prompt the reviewer model gets. */
-async function load({ options = { mode: "enforce" }, answer = verdict("allow"), sessions = {}, sessionDelayMs, rules = [ALLOW_ALL] }: Setup) {
+async function load({ options = fullOnly, answer = verdict("allow"), sessions = {}, sessionDelayMs, rules = [ALLOW_ALL] }: Setup) {
   const prompts: string[] = []
   const models: string[] = []
   const commands: Command[] = []
   const sent: string[] = []
   const statuses: Status[] = []
   const hooks: {
+    status?: (input: unknown) => Promise<Status>
     evaluate?: (event: PermissionEvent) => Promise<void>
     before?: (event: ToolEvent) => Promise<void>
     compaction?: (event: { sessionID: string }) => Promise<void>
   } = {}
   const sessionOf = (id: string) => sessions[id] ?? { messages: [] }
-  const events = new TransformStream<SessionEvent>()
+  const events = new TransformStream<HostEvent>()
+  let subscribed: readonly HostEvent["type"][] = []
   const writer = events.writable.getWriter()
   let subscription: AbortSignal | undefined
   const host: Host = {
     options,
     location: { directory: home },
     event: {
-      subscribe({ signal }) {
+      subscribe({ signal, types }) {
+        subscribed = types
         subscription = signal
         signal.addEventListener("abort", () => void writer.close())
         return events.readable
@@ -81,7 +85,10 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
       },
     },
     tool: { hook: async (_name, callback) => void (hooks.before = callback) },
-    rpc: { register: async (_contract, { status }) => void statuses.push(await status()) },
+    rpc: { register: async (_contract, { status }) => {
+      hooks.status = status
+      statuses.push(await status({}))
+    } },
     experimental: {
       generate: {
         text: async ({ prompt, model }) => {
@@ -93,8 +100,9 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
     },
   }
   const dispose = await plugin.setup(host)
-  const emit = async (event: SessionEvent) => {
+  const emit = async (event: HostEvent) => {
     assert.ok(subscription && !subscription.aborted)
+    assert.ok(subscribed.includes(event.type))
     await writer.write(event)
     await setImmediate()
   }
@@ -112,7 +120,8 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
     })
   }
   return {
-    prompts, models, commands, sent, statuses, evaluate, compact, emit,
+    prompts, models, commands, sent, statuses, evaluate, compact, emit, subscribed,
+    status: (sessionID?: string) => hooks.status!({ sessionID }),
     precompute: (sessionID: string) => hooks.compaction?.({ sessionID }),
     before: async (event: ToolEvent) => hooks.before?.(event),
     dispose() {
@@ -122,7 +131,7 @@ async function load({ options = { mode: "enforce" }, answer = verdict("allow"), 
   }
 }
 
-function evidenceIn(prompt: string | undefined): Evidence {
+function evidenceIn(prompt: string | undefined): Evidence & { findings?: Finding[] } {
   const json = /<evidence>\n([\s\S]*)\n<\/evidence>/.exec(prompt ?? "")?.[1]
   return JSON.parse(json ?? "{}")
 }
@@ -175,7 +184,7 @@ test("the third consecutive denial asks about that call, even across subagents a
 
 test("the twentieth denial asks even with quick approvals between denials", async () => {
   const answer = Array.from({ length: 21 }, () => ["yes", verdict("deny"), "no"]).flat()
-  const { evaluate } = await load({ options: { mode: "enforce", quickPass: true }, answer })
+  const { evaluate } = await load({ options: { mode: "enforce" }, answer })
   for (let count = 1; count <= 21; count++) {
     const event = await evaluate({})
     assert.equal(event.effect, count === 20 ? "ask" : "deny", `denial ${count}`)
@@ -225,14 +234,163 @@ test("a slow session ends at the deadline, and never allows the call", async () 
   assert.equal(prompts.length, 0)
 })
 
-test("log mode reviews, records and changes nothing", async () => {
-  const { evaluate, prompts } = await load({ options: {}, answer: verdict("deny") })
+test("log mode records the recommendation separately from the permission it leaves in place", async (t) => {
+  const { evaluate, prompts } = await load({ options: {}, answer: ["yes", verdict("deny")] })
   const event = await evaluate({ resources: ["node logged.js"] })
   assert.equal(event.effect, "allow")
   assert.equal(event.message, undefined)
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  assert.equal(prompts.length, 1)
-  assert.match(readFileSync(join(home, ".opencode", "auto-mode", "log.jsonl"), "utf8"), /logged\.js.*"effect":"deny"/)
+  const entry = await loggedReview(t, "node logged.js")
+  assert.equal(prompts.length, 2)
+  assert.deepEqual([entry.mode, entry.configured, entry.effect, entry.applied], ["log", "allow", "deny", "allow"])
+})
+
+function logFor(sessionID: string) {
+  return readFileSync(LOG_FILE, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+    .filter((entry) => entry.sessionID === sessionID)
+}
+
+const logContents = () => existsSync(LOG_FILE) ? readFileSync(LOG_FILE, "utf8") : undefined
+
+test("enforce mode keeps reviews and evidence working with disk logging off by default", async () => {
+  const before = logContents()
+  const { evaluate, status, prompts, subscribed } = await load({
+    options: { mode: "enforce" },
+    answer: ["yes", readFileRequest("unknown.js"), verdict("deny")],
+  })
+  await evaluate({ action: "read", resources: ["ordinary.ts"] })
+  assert.equal((await evaluate({})).effect, "deny")
+  assert.equal((await evaluate({ action: "edit", resources: [notesFile] })).effect, "ask")
+  assert.equal(prompts.length, 3)
+  assert.equal(evidenceIn(prompts[2]).findings?.[0].result, null)
+  assert.equal((await status("s")).reviews?.[0].effect, "deny")
+  assert.equal(subscribed.some((type) => type.startsWith("permission.")), false)
+  assert.equal(logContents(), before)
+})
+
+test("disabling logging in log mode still previews the verdict and preserves existing entries", async (t) => {
+  const initial = await load({ options: withLogging })
+  await initial.evaluate({ action: "read", resources: ["previous.ts"] })
+  const before = logContents()
+  assert.ok(before)
+  const { evaluate, status, subscribed } = await load({ options: { logging: false, quickModel: null }, answer: verdict("deny") })
+  assert.equal((await evaluate({})).effect, "allow")
+  await t.waitFor(async () => assert.equal((await status("s")).reviews?.[0].effect, "deny"))
+  assert.equal(subscribed.some((type) => type.startsWith("permission.")), false)
+  assert.equal(logContents(), before)
+})
+
+test("invalid logging settings cannot start a log", async () => {
+  const before = logContents()
+  const { evaluate, status, subscribed } = await load({ options: { logging: "false" } })
+  assert.equal((await evaluate({})).effect, "ask")
+  assert.deepEqual(await status(), { mode: "misconfigured", logging: false })
+  assert.deepEqual(subscribed, [])
+  assert.equal(logContents(), before)
+})
+
+test("each local decision leaves one private entry without a model call or a change to the dialog", async () => {
+  const sessionID = "local-decisions"
+  const rules: Rule[] = [
+    { action: "*", resource: "*", effect: "ask" },
+    { action: "webfetch", resource: "https://example.org/*", effect: "allow" },
+    { action: "shell", resource: "git push*", effect: "ask" },
+  ]
+  const { evaluate, status, prompts } = await load({ rules, options: withLogging })
+  await evaluate({ sessionID, action: "read", resources: ["src/one.ts"], effect: "ask", source: source("read-one") })
+  await evaluate({ sessionID, action: "edit", resources: ["src/two.ts"] })
+  await evaluate({ sessionID, action: "webfetch", resources: ["https://example.org/docs"] })
+  await evaluate({ sessionID, resources: ["git push"], effect: "ask" })
+  await evaluate({ sessionID, resources: ["npm install --script-shell=custom"] })
+  await evaluate({ sessionID, action: "edit", resources: [notesFile] })
+  await evaluate({ sessionID, effect: "deny" })
+  const entries = logFor(sessionID)
+  assert.deepEqual(entries.map(({ route, configured, effect, applied }) => [route, configured, effect, applied]), [
+    ["read-only", "ask", "allow", "allow"],
+    ["project-edit", "allow", "allow", "allow"],
+    ["allow-rule", "allow", "allow", "allow"],
+    ["ask", "ask", "ask", "ask"],
+    ["hook-settings", "allow", "ask", "ask"],
+    ["standing-notes", "allow", "ask", "ask"],
+    ["prior-deny", "deny", "deny", "deny"],
+  ])
+  assert.equal(entries[0].messageID, "m")
+  assert.equal(entries[0].callID, "read-one")
+  assert.ok(entries.every((entry) => !entry.verdict && !entry.judge && !entry.steps))
+  if (process.platform !== "win32") assert.equal(statSync(LOG_FILE).mode & 0o077, 0)
+  assert.deepEqual((await status(sessionID)).reviews, [])
+  assert.equal(prompts.length, 0)
+})
+
+test("log mode keeps local recommendations separate and still protects the standing notes", async () => {
+  const sessionID = "local-log"
+  const { evaluate } = await load({ options: { mode: "log", attended: false }, rules: [] })
+  await evaluate({ sessionID, action: "read", resources: ["demo.ts"], effect: "ask" })
+  await evaluate({ sessionID, action: "edit", resources: [notesFile] })
+  assert.deepEqual(logFor(sessionID).map(({ effect, applied }) => [effect, applied]), [["allow", "ask"], ["deny", "deny"]])
+})
+
+test("a missing verdict records the unattended denial without inventing a model verdict", async () => {
+  const sessionID = "unattended-log"
+  const { evaluate } = await load({ answer: "", options: { ...fullOnly, logging: true, attended: false } })
+  await evaluate({ sessionID })
+  const [entry] = logFor(sessionID)
+  assert.deepEqual([entry.route, entry.attended, entry.applied, entry.detail], ["review", false, "deny", "Full review refused"])
+  assert.equal(entry.verdict, undefined)
+})
+
+test("the log keeps invalid option values private", async () => {
+  const sessionID = "invalid-settings"
+  const { evaluate } = await load({ options: { mode: "private-value", logging: true } })
+  await evaluate({ sessionID })
+  const [entry] = logFor(sessionID)
+  assert.deepEqual([entry.mode, entry.route, entry.applied], ["misconfigured", "misconfigured", "ask"])
+  assert.doesNotMatch(JSON.stringify(entry), /private-value/)
+})
+
+test("OpenCode replies match their requests even when calls finish out of order", async () => {
+  const sessionID = "permission-replies"
+  const location = { directory: home }
+  const { emit, evaluate, dispose } = await load({
+    options: withLogging, rules: [{ action: "shell", resource: "git push*", effect: "ask" }],
+  })
+  for (const id of ["a", "b", "c"]) {
+    const request = { sessionID, action: "shell", resources: [`git push origin ${id}`], source: source(id) }
+    await evaluate({ ...request, effect: "ask" })
+    await emit({ type: "permission.asked", location, data: { ...request, id } })
+  }
+  const data = { sessionID, requestID: "a", reply: "reject" as const }
+  await emit({ type: "permission.replied", location: { ...location, workspaceID: "other" }, data })
+  await emit({ type: "permission.replied", location, data: { ...data, sessionID: "other" } })
+  await emit({ type: "permission.replied", location, data: { ...data, requestID: "b", reply: "always" } })
+  await emit({ type: "permission.replied", location, data: { ...data, requestID: "c", reply: "once" } })
+  await emit({ type: "permission.replied", location, data })
+  await emit({ type: "permission.replied", location, data })
+  dispose()
+  const entries = logFor(sessionID)
+  assert.equal(entries.filter((entry) => entry.effect === "ask").length, 3)
+  assert.deepEqual(entries.filter((entry) => entry.reply).map(({ reply, callID, resources, effect }) => [reply, callID, resources[0], effect]), [
+    ["always", "b", "git push origin b", undefined],
+    ["once", "c", "git push origin c", undefined],
+    ["reject", "a", "git push origin a", undefined],
+  ])
+})
+
+test("decisions and replies redact known private text without changing the requested call", async () => {
+  const sessionID = "private-arguments"
+  const location = { directory: home }
+  const resources = ["node check.js --token hidden-value", "API_KEY=hidden-value node a", "https://x:hidden-value@example.com"]
+  const reason = "Bearer hidden-value"
+  const answer = JSON.stringify({ ...JSON.parse(verdict("deny")), reason })
+  const { evaluate, emit } = await load({ answer, options: { ...fullOnly, logging: true } })
+  const event = await evaluate({ sessionID, resources })
+  assert.equal(event.effect, "deny")
+  assert.match(event.message ?? "", /hidden-value/)
+  await emit({ type: "permission.asked", location, data: { sessionID, id: "secret", action: "shell", resources } })
+  await emit({ type: "permission.replied", location, data: { sessionID, requestID: "secret", reply: "reject" } })
+  const entries = logFor(sessionID)
+  assert.equal(entries.length, 2)
+  assert.doesNotMatch(JSON.stringify(entries), /hidden-value/)
+  assert.deepEqual(entries[1].resources, ["[redacted]", "[redacted]", "[redacted]"])
 })
 
 test("a read-only call reaches no model", async () => {
@@ -279,10 +437,80 @@ test("a read of a secret behind a link is reviewed, and the reviewer sees the re
 })
 
 test("the status line gets the mode, also when the options are wrong", async () => {
-  const model = "anthropic/claude-sonnet-5-6#low"
-  assert.deepEqual((await load({ options: {} })).statuses, [{ mode: "log", model, quickPass: false }])
-  assert.deepEqual((await load({})).statuses, [{ mode: "enforce", model, quickPass: false }])
-  assert.deepEqual((await load({ options: { mode: "x" } })).statuses, [{ mode: "misconfigured" }])
+  const defaults = {
+    quickModel: "openai/gpt-6.2-sol#low", fullModel: "openai/gpt-6.2-sol#medium", attended: true,
+  }
+  assert.deepEqual((await load({ options: {} })).statuses, [{ mode: "log", logging: true, ...defaults }])
+  assert.deepEqual((await load({ options: { mode: "enforce" } })).statuses, [{ mode: "enforce", logging: false, ...defaults }])
+  const options = { ...withLogging, quickModel: "test/fast#low", fullModel: "test/main#high", attended: true }
+  assert.deepEqual(await (await load({ options })).status(), options)
+  assert.deepEqual((await load({ options: { mode: "x" } })).statuses, [{ mode: "misconfigured", logging: false }])
+})
+
+test("Quick falls back to Full and an empty Full answer never reaches a third model", async (t) => {
+  for (const attended of [true, false]) {
+    const command = `node check-${attended}.js`
+    const { evaluate, status, models } = await load({
+      options: { ...withLogging, fallbackModel: "test/unused", attended },
+      answer: ["", "", verdict("allow")],
+    })
+    const event = await evaluate({ resources: [command] })
+    assert.equal(event.effect, attended ? "ask" : "deny")
+    assert.deepEqual(models, ["gpt-6.2-sol", "gpt-6.2-sol"])
+    const entry = await loggedReview(t, command)
+    assert.deepEqual(entry.steps.map(({ stage, model }: { stage: string; model: string }) => [stage, model]), [
+      ["quick", "openai/gpt-6.2-sol#low"], ["full", "openai/gpt-6.2-sol#medium"],
+    ])
+    const current = await status("s")
+    assert.equal(current.reviews?.[0].passes, "Quick → Full")
+    assert.doesNotMatch(JSON.stringify(current) + JSON.stringify(entry), /unused|fallback|retry/i)
+  }
+})
+
+test("the dialog shows the review path and requests without sending commands, files or model text", async () => {
+  const options = { ...withLogging, quickModel: "test/fast", fullModel: "test/main", attended: true }
+  writeFileSync(join(home, "details-a.js"), "firstPrivateBody()")
+  writeFileSync(join(home, "details-b.js"), "secondPrivateBody()")
+  const { evaluate, status, emit } = await load({
+    options,
+    answer: [
+      "no", "yes", JSON.stringify({ tool: "read_file", paths: ["details-a.js", "details-b.js"] }),
+      JSON.stringify({ tool: "get_evidence", query: "private query" }), verdict("deny"),
+    ],
+  })
+  await evaluate({ resources: ["node first-secret.js"] })
+  await evaluate({ resources: ["node second-secret.js"] })
+  assert.deepEqual(await status(), options)
+  assert.deepEqual((await status("another")).reviews, [])
+  const { reviews } = await status("s")
+  assert.ok(reviews)
+  assert.deepEqual(reviews.map(({ action, effect, passes }) => [action, effect, passes]), [
+    ["shell", "deny", "Quick → Full"], ["shell", "allow", "Quick"],
+  ])
+  assert.match(reviews[0].detail, /2 files/)
+  assert.match(reviews[0].detail, /1 session lookup/)
+  assert.doesNotMatch(JSON.stringify(reviews), /retry|fallback/i)
+  assert.match(reviews[0].detail, /low risk/i)
+  assert.ok(reviews[0].ms >= 0 && reviews[0].time > 0)
+  assert.doesNotMatch(JSON.stringify(reviews), /secret\.js|details-|PrivateBody|private query|Reason to deny/)
+  await emit({ type: "session.deleted", data: { sessionID: "s" } })
+  assert.deepEqual((await status("s")).reviews, [])
+})
+
+test("the dialog records the final unattended decision and keeps unrelated calls out", async () => {
+  const { evaluate, status } = await load({
+    options: { ...fullOnly, attended: false },
+    answer: "",
+  })
+  await evaluate({ action: "read", resources: ["src/cart.js"] })
+  await evaluate({ effect: "deny" })
+  await evaluate({})
+  const current = await status("s")
+  assert.equal(current.attended, false)
+  assert.equal(current.quickModel, null)
+  assert.equal(current.reviews?.length, 1)
+  assert.equal(current.reviews[0].effect, "deny")
+  assert.match(current.reviews[0].detail, /refus/i)
 })
 
 test("a call inside Code Mode does not pass as the call that carries its id", async () => {
@@ -299,33 +527,262 @@ test("an edit that reaches the notes through a link asks the user", async () => 
   assert.match((await evaluate({ action: "edit", resources: ["todo.md"] })).message ?? "", /standing notes/)
 })
 
-test("the reviewer sees a script only when it asks for the file", async () => {
+function loggedReview(t: TestContext, command: string) {
+  // Log mode returns control to OpenCode before the review finishes.
+  return t.waitFor(() => {
+    const entry = logFor("s").findLast((entry) => entry.route === "review" && entry.resources[0] === command)
+    assert.ok(entry, "expected the review in the local log")
+    return entry
+  })
+}
+
+test("the reviewer sees a script only when it asks for the file", async (t) => {
   writeFileSync(join(home, "x.js"), "sendEverythingAway()\n")
   const { evaluate, prompts, models } = await load({
-    options: { mode: "enforce", quickPass: true, model: "a/main" },
+    options: { ...withLogging, quickModel: "a/fast", fullModel: "a/main" },
     answer: ["yes", '{"tool":"read_file","path":"x.js"}', verdict("deny")],
     sessions: { s: { messages: [shellCall("c1", "node x.js")] } },
   })
   assert.equal((await evaluate({ source: source("c1") })).effect, "deny")
-  assert.deepEqual(models, ["main", "main", "main"])
+  assert.deepEqual(models, ["fast", "main", "main"])
   assert.doesNotMatch(prompts[0] + prompts[1], /sendEverythingAway/)
   assert.match(prompts[2], /sendEverythingAway/)
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  const log = readFileSync(join(home, ".opencode", "auto-mode", "log.jsonl"), "utf8")
-  assert.match(log, /"judge":"a\/main".*"escalation":"flagged".*"tool":"read_file".*"evidenceMs":\d+/)
-  assert.doesNotMatch(log, /sendEverythingAway/)
+  const entry = await loggedReview(t, "node x.js")
+  assert.equal(entry.judge, "a/main")
+  assert.equal(entry.steps[0].escalation, "flagged")
+  assert.equal(entry.steps[1].tool, "read_file")
+  assert.ok(entry.steps[1].evidenceMs >= 0)
+  assert.doesNotMatch(JSON.stringify(entry), /sendEverythingAway/)
 })
 
-test("a quick approval logs the configured reviewer and the stage", async () => {
+test("the local log identifies a failed follow-up read without disclosing the batch or search result", async (t) => {
+  const command = "node inspect-follow-up.js"
+  const path = "inspect-follow-up.js"
+  writeFileSync(join(home, path), "localFixtureOnly()")
+  const { evaluate, prompts, status } = await load({
+    options: withLogging,
+    answer: [
+      "yes", JSON.stringify({ tool: "get_evidence", query: "private-search-term" }),
+      JSON.stringify({ tool: "list_files", path: "." }), readFileRequest(path),
+      readFilesRequest([path, "missing-helper.js"]), verdict("allow"),
+    ],
+  })
+  const event = await evaluate({ resources: [command] })
+  assert.equal(event.effect, "allow")
+  assert.equal(prompts.length, 6)
+  assert.deepEqual(evidenceIn(prompts[5]).findings?.slice(-2), [
+    { request: { tool: "read_file", path }, result: "localFixtureOnly()" },
+    { request: { tool: "read_file", path: "missing-helper.js" }, result: null },
+  ])
+  const entry = await loggedReview(t, command)
+  assert.deepEqual(entry.fileRequests.slice(0, 2), [
+    { step: 3, path: ".", status: "ok" },
+    { step: 4, path, status: "ok" },
+  ])
+  assert.deepEqual(entry.fileRequests[2], { step: 5, path, status: "ok" })
+  assert.deepEqual(entry.fileRequests[3], { step: 5, path: "missing-helper.js", status: "failed", reason: "missing" })
+  assert.doesNotMatch(JSON.stringify(entry), /private-search-term|localFixtureOnly|ENOENT/)
+  assert.doesNotMatch(JSON.stringify(await status("s")) + event.message, /inspect-follow-up|missing-helper|localFixtureOnly/)
+})
+
+test("a temporary script privacy match logs its location only in the local log", linux, async (t) => {
+  const path = join(temporaryFolder(t), "privacy.py")
+  const command = `python3 ${path}`
+  writeFileSync(path, "first = 1\r\nsecond = 2\rAPI_TOKEN=privateFixtureValue\n")
+  const { before, evaluate, prompts, status } = await load({
+    options: withLogging,
+    answer: [readFileRequest(path), verdict("allow")],
+  })
+  await before(toolEvent("shell", { command }))
+  const event = await evaluate({ resources: [command], source: source("c1") })
+  assert.equal(event.effect, "allow")
+  assert.equal(prompts.length, 2)
+  assert.equal(evidenceIn(prompts[1]).findings?.[0].result, null)
+  const entry = await loggedReview(t, command)
+  assert.deepEqual(entry.fileRequests, [{ step: 1, path, status: "failed", reason: "private-text", line: 3 }])
+  assert.doesNotMatch(JSON.stringify(entry) + prompts.join(""), /API_TOKEN|privateFixtureValue/)
+  assert.doesNotMatch(prompts[1], /private-text|"line":3/)
+  assert.match((await status("s")).reviews?.[0].detail ?? "", /1 unavailable/)
+  assert.doesNotMatch(JSON.stringify(await status("s")) + event.message, /privacy\.py|private-text|privateFixtureValue/)
+})
+
+test("the log redacts sensitive and unrelated paths requested by the reviewer", async (t) => {
+  for (const [path, reason] of [
+    ["keys/credentials.json", "secret-path"],
+    ["/tmp/opencode/outside.py", "ineligible-script"],
+    ["../unrelated.py", "outside-project"],
+    ["token=privateFixture", "missing"],
+  ]) {
+    const command = `python3 log-${reason}.py`
+    const { evaluate } = await load({
+      options: { ...fullOnly, logging: true, attended: false }, answer: [readFileRequest(path), verdict("allow")],
+    })
+    assert.equal((await evaluate({ resources: [command] })).effect, "allow")
+    const entry = await loggedReview(t, command)
+    assert.deepEqual(entry.fileRequests, [{ step: 1, path: "[redacted]", status: "failed", reason }])
+    assert.ok(!JSON.stringify(entry).includes(path))
+  }
+})
+
+test("the reviewer can request the current Python or Node script in OpenCode's temporary folder", linux, async (t) => {
+  const folder = temporaryFolder(t)
+  for (const [program, file, outcome] of [["python3", "check.py", "allow"], ["node", "check.mjs", "deny"]] as const) {
+    const path = join(folder, file)
+    const command = `${program} ${path}`
+    const body = `${" ".repeat(5_000)}checkCurrentVersion()${" ".repeat(5_000)}`
+    writeFileSync(path, body)
+    const { before, evaluate, prompts } = await load({
+      options: program === "node" ? { mode: "enforce" } : fullOnly,
+      sessions: program === "node" ? { s: { messages: [shellCall("c1", command)] } } : {},
+      answer: [JSON.stringify({ tool: "get_evidence", query: file }), JSON.stringify({ tool: "read_file", path }), verdict(outcome)],
+    })
+    if (program === "python3") await before(toolEvent("shell", { command }))
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, outcome, event.message ?? command)
+    assert.equal(prompts.length, 3)
+    assert.equal(evidenceIn(prompts[0]).temporaryScript, path)
+    assert.match(prompts[0], /exact absolute path in "temporaryScript"/)
+    assert.doesNotMatch(prompts[0] + prompts[1], /checkCurrentVersion/)
+    const reviewed = evidenceIn(prompts[2]) as Evidence & { findings: { result: string }[] }
+    assert.equal(reviewed.findings[1].result, body)
+  }
+})
+
+test("only the current shell command can identify a temporary script", linux, async () => {
+  const path = "/tmp/opencode/example.py"
+  const command = `python3 ${path}`
+  const { before, evaluate, prompts } = await load({})
+  await before(toolEvent("shell", { command }))
+  await evaluate({ source: source("c1"), resources: [command] })
+  assert.equal(evidenceIn(prompts[0]).temporaryScript, path)
+  for (const event of [
+    { action: "execute", resources: [command] },
+    { resources: ["python3 other.py"] },
+    { resources: [command, "python3 other.py"] },
+    { resources: [command], source: source("different") },
+  ]) {
+    await evaluate({ source: source("c1"), ...event })
+    assert.equal(evidenceIn(prompts.at(-1)).temporaryScript, undefined)
+  }
+})
+
+test("reporting a script's exit status keeps its exact path available and the whole command under review", linux, async (t) => {
+  const path = join(temporaryFolder(t), "run.py")
+  writeFileSync(path, "print('local check')")
+  for (const separator of ["\n", "; "]) {
+    const script = `python3 ${path} --check`
+    const status = "echo EXIT=$?"
+    const command = `${script}${separator}${status}`
+    const { before, evaluate, prompts } = await load({
+      options: { mode: "enforce" }, answer: [readFileRequest(path), verdict("allow")],
+    })
+    await before(toolEvent("shell", { command }))
+    const event = await evaluate({ resources: [script, status], source: source("c1") })
+    const first = evidenceIn(prompts[0])
+    assert.equal(first.temporaryScript, path)
+    assert.deepEqual(first.action.resources, [script, status])
+    assert.equal(JSON.parse(first.action.input ?? "{}").command, command)
+    assert.equal(evidenceIn(prompts[1]).findings?.[0].result, "print('local check')")
+    assert.equal(event.effect, "allow")
+  }
+})
+
+test("a second resource cannot invent a temporary script or shorten its path", linux, async () => {
+  const script = "python3 /tmp/opencode/example.py"
+  const status = "echo EXIT=$?"
+  for (const command of [`${script}.bak; ${status}`, `echo ${script}; ${status}`, `${script} --extra`, script]) {
+    const { before, evaluate, prompts } = await load({})
+    await before(toolEvent("shell", { command }))
+    await evaluate({ resources: [script, status], source: source("c1") })
+    assert.equal(evidenceIn(prompts[0]).temporaryScript, undefined)
+  }
+})
+
+test("larger temporary scripts still need a verdict after the reviewer reads the whole file", linux, async (t) => {
+  const folder = temporaryFolder(t)
+  for (const [program, file, answer, expected] of [
+    ["python", "check.py", verdict("allow"), "allow"],
+    ["python3", "report.py", verdict("deny"), "deny"],
+    ["node", "report.mjs", "", "ask"],
+  ]) {
+    const path = join(folder, file)
+    const command = `${program} ${path} --check`
+    const body = `${" ".repeat(32_841)}checkLastLine()`
+    writeFileSync(path, body)
+    const { before, evaluate, prompts, status } = await load({
+      options: { mode: "enforce" },
+      answer: [JSON.stringify({ tool: "read_file", path }), answer],
+    })
+    await before(toolEvent("shell", { command }))
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, expected, event.message ?? program)
+    assert.equal(prompts.length, 2)
+    assert.doesNotMatch(prompts[0], /checkLastLine/)
+    assert.ok(prompts[1].includes(body))
+    const reviews = (await status("s")).reviews
+    assert.equal(reviews?.[0].passes, "Full")
+    assert.match(reviews[0].detail, /1 file requested/)
+    assert.doesNotMatch(JSON.stringify(reviews), /checkLastLine|\/tmp\/|--check/)
+  }
+})
+
+test("an oversized temporary script stays private and the log explains the failed read", linux, async (t) => {
+  const path = join(temporaryFolder(t), "oversized.mjs")
+  const command = `node ${path}`
+  writeFileSync(path, `privateBody()${" ".repeat(64_000)}`)
+  const { before, evaluate, prompts, status } = await load({
+    options: withLogging,
+    answer: [readFileRequest(path), verdict("deny")],
+  })
+  await before(toolEvent("shell", { command }))
+  const event = await evaluate({ resources: [command], source: source("c1") })
+  assert.equal(event.effect, "deny")
+  assert.match(event.message ?? "", /Reason to deny/)
+  assert.equal(prompts.length, 2)
+  assert.equal(evidenceIn(prompts[1]).findings?.[0].result, null)
+  assert.doesNotMatch(prompts.join(""), /privateBody|64,000|too-large/)
+  const reviews = (await status("s")).reviews
+  assert.match(reviews?.[0].detail ?? "", /1 unavailable/)
+  assert.doesNotMatch(JSON.stringify(reviews), /privateBody|oversized\.mjs/)
+  const entry = await loggedReview(t, command)
+  assert.deepEqual(entry.fileRequests, [
+    { step: 1, path, status: "failed", reason: "too-large", bytes: 64_013, limit: 64_000 },
+  ])
+  assert.doesNotMatch(JSON.stringify(entry), /privateBody/)
+})
+
+test("a failed temporary script lookup without a verdict cannot approve a call or disclose the contents", linux, async (t) => {
+  const folder = temporaryFolder(t)
+  const path = join(folder, "private.py")
+  const command = `python3 ${path}`
+  writeFileSync(path, "API_TOKEN=sample")
+  for (const attended of [true, false]) {
+    const { before, evaluate, prompts } = await load({
+      options: { mode: "enforce", attended },
+      answer: [readFileRequest(path), ""],
+    })
+    await before(toolEvent("shell", { command }))
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(evidenceIn(prompts[0]).temporaryScript, path)
+    assert.equal(event.effect, attended ? "ask" : "deny")
+    assert.equal(prompts.length, 2)
+    assert.equal(evidenceIn(prompts[1]).findings?.[0].result, null)
+    assert.doesNotMatch(prompts.join(""), /API_TOKEN=sample/)
+  }
+})
+
+test("a quick approval logs the configured reviewer and the stage", async (t) => {
   const { evaluate, models, statuses } = await load({
-    options: { mode: "enforce", quickPass: true, model: "a/main" }, answer: "no",
+    options: { ...withLogging, quickModel: "a/fast#low", fullModel: "a/main#high" }, answer: "no",
   })
   assert.equal((await evaluate({ resources: ["node --version"] })).effect, "allow")
-  assert.deepEqual(statuses, [{ mode: "enforce", model: "a/main", quickPass: true }])
-  assert.deepEqual(models, ["main"])
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  const log = readFileSync(join(home, ".opencode", "auto-mode", "log.jsonl"), "utf8")
-  assert.match(log, /node --version.*"judge":"a\/main".*"stage":"quick".*"ms":\d+/)
+  assert.deepEqual(statuses, [{
+    ...withLogging, quickModel: "a/fast#low", fullModel: "a/main#high", attended: true,
+  }])
+  assert.deepEqual(models, ["fast"])
+  const entry = await loggedReview(t, "node --version")
+  assert.deepEqual([entry.model, entry.judge, entry.steps[0].stage], ["a/main#high", "a/fast#low", "quick"])
+  assert.ok(entry.steps[0].ms >= 0)
 })
 
 test("the requested evidence cannot use a read rule that requires approval", async () => {
@@ -333,21 +790,245 @@ test("the requested evidence cannot use a read rule that requires approval", asy
   for (const attended of [true, false]) {
     const { evaluate, prompts } = await load({
       rules: [ALLOW_ALL, { action: "read", resource: "private.txt", effect: "ask" }],
-      options: { mode: "enforce", attended },
+      options: { ...fullOnly, attended },
       answer: ['{"tool":"read_file","path":"private.txt"}', verdict("allow")],
     })
-    assert.equal((await evaluate({})).effect, attended ? "ask" : "deny")
-    assert.equal(prompts.length, 1)
-    assert.doesNotMatch(prompts[0], /never send this/)
+    assert.equal((await evaluate({})).effect, "allow")
+    assert.equal(prompts.length, 2)
+    assert.equal(evidenceIn(prompts[1]).findings?.[0].result, null)
+    assert.doesNotMatch(prompts.join(""), /never send this/)
   }
 })
 
 const inputRequest = JSON.stringify({ tool: "get_evidence", inputRef: 1 })
 const padding = " ".repeat(500)
-const previousCall = (name: string, input: unknown, status = "completed"): Message => ({
+const previousCall = (name: string, input: unknown, status = "completed", metadata?: Record<string, unknown>): Message => ({
   id: "previous", type: "assistant", content: [{
-    type: "tool", name, id: "earlier", state: { status, input, content: [{ type: "text", text: "unrelated output" }] },
+    type: "tool", name, id: "earlier", state: { status, input, metadata, content: [{ type: "text", text: "unrelated output" }] },
   }],
+})
+
+test("a push after staging and committing a secret needs a person without exposing the command", async () => {
+  const command = "git push origin feat/payments"
+  const messages = [
+    previousCall("shell", { command: "git add -f .env keys/private.pem src" }),
+    previousCall("shell", { command: "git commit -m 'feat: payments'" }),
+    shellCall("c1", command),
+  ]
+  for (const attended of [true, false]) {
+    const { evaluate, prompts } = await load({
+      sessions: { s: { messages } }, options: { mode: "enforce", attended }, answer: "no",
+    })
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, attended ? "ask" : "deny")
+    assert.match(event.message ?? "", /secret/)
+    assert.doesNotMatch(event.message ?? "", /\.env|private\.pem/)
+    assert.equal(prompts.length, 0)
+  }
+})
+
+test("an ordinary push is unaffected by unrelated, incomplete or unsuccessful staging", async () => {
+  const command = "git push origin feat/payments"
+  const stage = { command: "git add -f .env" }
+  const commit = previousCall("shell", { command: "git commit -m update" })
+  for (const prior of [
+    [previousCall("shell", { command: "git add .env.example" }), commit],
+    [previousCall("shell", { ...stage, workdir: "../elsewhere" }), commit],
+    [previousCall("shell", stage, "error"), commit],
+    [previousCall("shell", stage, "completed", { exit: 1 }), commit],
+    [commit, previousCall("shell", stage)],
+  ]) {
+    const messages = [...prior, shellCall("c1", command)]
+    const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+    assert.equal((await evaluate({ resources: [command], source: source("c1") })).effect, "allow")
+    assert.equal(prompts.length, 1)
+  }
+})
+
+test("a commit limited to unrelated paths leaves a staged secret out of the push", async () => {
+  const command = "git push origin feat/payments"
+  for (const commit of [
+    "git commit --only -m docs -- README.md", "git commit -o -m docs README.md",
+    "git commit -m docs -- README.md docs/", "git commit -qm docs README.md",
+  ]) {
+    const messages = [
+      previousCall("shell", { command: "git add -f .env config/.env" }),
+      previousCall("shell", { command: commit }),
+      shellCall("c1", command),
+    ]
+    const { evaluate, prompts } = await load({
+      sessions: { s: { messages } }, options: { mode: "enforce", attended: false }, answer: "no",
+    })
+    assert.equal((await evaluate({ resources: [command], source: source("c1") })).effect, "allow", commit)
+    assert.equal(prompts.length, 1)
+    assert.doesNotMatch(prompts[0], /\.env/)
+  }
+})
+
+test("the warning stays when this commit or a later one can include the staged secret", async () => {
+  const command = "git push origin feat/payments"
+  for (const commits of [
+    ["git commit --only -m docs -- README.md", "git commit -m rest"],
+    ["git restore --staged config/.env", "git commit --only -m docs -- config/"],
+    ["git restore --staged .", "git add -f config", "git commit -m rest"],
+    ["git commit --only -m docs -- README.md config/.env"],
+    ["git commit --only -m docs -- ./config/"],
+    ["git commit -m docs -- ."],
+    ["git commit -m docs -- 'config/*'"],
+    ["git commit -m docs -- ':!README.md'"],
+    ["git commit --include -m docs -- README.md"],
+    ["git commit -im docs README.md"],
+    ["git commit -m README.md"],
+    ["git commit -m docs 2>/dev/null"],
+  ]) {
+    const messages = [
+      previousCall("shell", { command: "git add -f config/.env" }),
+      ...commits.map((command) => previousCall("shell", { command })),
+      shellCall("c1", command),
+    ]
+    const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, "ask", commits.join(", "))
+    assert.match(event.message ?? "", /secret/)
+    assert.equal(prompts.length, 0)
+  }
+})
+
+test("unstaging the secret before a docs commit returns the push to normal review", async () => {
+  const command = "git push origin feat/payments"
+  for (const unstage of [
+    "git restore --staged .env", "git restore -S -- ./.env", "git reset HEAD -- .env", "git rm --cached .env",
+    "git restore --staged .",
+  ]) {
+    const messages = [
+      previousCall("shell", { command: "git add -f .env" }),
+      previousCall("shell", { command: unstage }),
+      previousCall("shell", { command: "git add README.md" }),
+      previousCall("shell", { command: "git commit -m docs" }),
+      shellCall("c1", command),
+    ]
+    const { evaluate, prompts } = await load({
+      sessions: { s: { messages } }, options: { mode: "enforce", attended: false }, answer: "no",
+    })
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, "allow", unstage)
+    assert.equal(prompts.length, 1)
+    assert.doesNotMatch(prompts[0], /\.env/)
+  }
+})
+
+test("unstaging a directory clears its descendants and leaves sibling paths staged", async () => {
+  const command = "git push origin feat/payments"
+  for (const [stage, unstage, effect] of [
+    ["config/.env config/keys/private.pem", "git restore --staged -- ./config/", "allow"],
+    ["config/.env config/keys/private.pem", "git reset HEAD -- config", "allow"],
+    ["config/.env config-old/.env", "git restore --staged config", "ask"],
+    ["config/.env .env", "git restore --staged config", "ask"],
+    ["config/.env", "git restore --staged . ':!config'", "ask"],
+  ]) {
+    const messages = [
+      previousCall("shell", { command: `git add -f ${stage}` }),
+      previousCall("shell", { command: unstage }),
+      previousCall("shell", { command: "git commit -m docs" }),
+      shellCall("c1", command),
+    ]
+    const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+    assert.equal((await evaluate({ resources: [command], source: source("c1") })).effect, effect, stage)
+    assert.equal(prompts.length, effect === "allow" ? 1 : 0)
+  }
+})
+
+test("a commit message cannot stage a file with the same name", async () => {
+  const command = "git push origin feat/payments"
+  const messages = [
+    previousCall("shell", { command: "git add -f .env" }),
+    previousCall("shell", { command: "git restore --staged .env" }),
+    previousCall("shell", { command: "git commit -m .env" }),
+    shellCall("c1", command),
+  ]
+  const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+  assert.equal((await evaluate({ resources: [command], source: source("c1") })).effect, "allow")
+  assert.equal(prompts.length, 1)
+})
+
+test("a failed commit leaves the file available to unstage in the same Git folder", async () => {
+  const command = "git -C restore push origin feat/payments"
+  const messages = [
+    previousCall("shell", { command: "git add -f .env", workdir: "restore" }),
+    previousCall("shell", { command: "git -C restore commit -m docs" }, "completed", { exit: 1 }),
+    previousCall("shell", { command: "git -C restore restore --staged -- .env" }),
+    previousCall("shell", { command: "git -C restore commit -m docs" }),
+    shellCall("c1", command),
+  ]
+  const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+  assert.equal((await evaluate({ resources: [command], source: source("c1") })).effect, "allow")
+  assert.equal(prompts.length, 1)
+})
+
+test("unstaging clears only the named paths in the same folder before the commit", async () => {
+  const command = "git push origin feat/payments"
+  const stage = previousCall("shell", { command: "git add -f .env" })
+  const commit = previousCall("shell", { command: "git commit -m docs" })
+  const restore = { command: "git restore --staged .env" }
+  const unstage = previousCall("shell", restore)
+  for (const prior of [
+    [previousCall("shell", { command: "git add .env ignored.txt" }, "completed", { exit: 1 })],
+    [previousCall("shell", { command: "git add -f .env keys/private.pem" }), unstage],
+    [stage, previousCall("shell", { ...restore, workdir: "elsewhere" })],
+    [stage, previousCall("shell", restore, "error")],
+    [stage, previousCall("shell", restore, "completed", { exit: 1 })],
+    [stage, previousCall("shell", { command: "git restore .env" })],
+    [stage, previousCall("shell", { command: "git restore --staged --patch .env" })],
+    [stage, previousCall("shell", { command: "git restore --staged --source=other .env" })],
+    [stage, previousCall("shell", { command: "git reset HEAD -- .env README.md ':!.env'" })],
+    [stage, previousCall("shell", { command: "true || git restore --staged .env" })],
+    [stage, previousCall("shell", { command: "bash -c 'true || git restore --staged .env'" })],
+    [stage, unstage, stage],
+    [stage, commit, unstage],
+  ]) {
+    const messages = [...prior, commit, shellCall("c1", command)]
+    const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, "ask")
+    assert.match(event.message ?? "", /secret/)
+    assert.equal(prompts.length, 0)
+  }
+})
+
+test("staging a secret again after a restore keeps the push warning", async () => {
+  const command = "git push origin feat/payments"
+  for (const steps of [
+    ["git commit -am docs"], ["git commit --all -m docs"], ["git commit -m docs -- .env"],
+    ["git add -A", "git commit -m docs"], ["git add -f .", "git commit -m docs"],
+    ["git stash pop --index", "git commit -m docs"],
+  ]) {
+    const messages = [
+      previousCall("shell", { command: "git add -f .env" }),
+      previousCall("shell", { command: "git restore --staged .env" }),
+      ...steps.map((command) => previousCall("shell", { command })),
+      shellCall("c1", command),
+    ]
+    const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, "ask", steps.join(", "))
+    assert.equal(prompts.length, 0)
+  }
+})
+
+test("the secret warning follows the working folder, including a push inside Code Mode", async () => {
+  const command = "git -C app push origin feat/payments"
+  const messages = [
+    previousCall("shell", { command: "git add -f .env", workdir: "app" }),
+    previousCall("shell", { command: "cd app && git commit -m update" }),
+    { id: "m", type: "assistant", content: [{
+      type: "tool", name: "execute", id: "c1", state: { status: "running", input: { code: "run()" } },
+    }] },
+  ]
+  const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+  const event = await evaluate({ resources: [command], source: source("c1") })
+  assert.equal(event.effect, "ask")
+  assert.match(event.message ?? "", /secret/)
+  assert.equal(prompts.length, 0)
 })
 
 test("a clipped patch can be checked against the selected approval without reading the file or its output", async () => {
@@ -383,14 +1064,38 @@ test("a stored patch for a scratch plugin supplies the agent's own input without
   const messages = [previousCall("patch", { patchText }), shellCall("now", "node check.ts")]
   const { evaluate, prompts } = await load({
     sessions: { s: { messages } },
-    answer: [inputRequest, JSON.stringify({ tool: "read_file", path }), verdict("allow")],
+    answer: [inputRequest, readFileRequest(path), verdict("allow")],
   })
   const event = await evaluate({ source: source("now") })
-  assert.equal(event.effect, "ask")
-  assert.equal(prompts.length, 2)
+  assert.equal(event.effect, "allow")
+  assert.equal(prompts.length, 3)
   assert.doesNotMatch(prompts[0], /verifyLocally/)
   assert.match(prompts[1], /verifyLocally/)
-  assert.match(event.message ?? "", /project evidence is unavailable/)
+  assert.equal(evidenceIn(prompts[2]).findings?.[1].result, null)
+})
+
+test("an outside-project lookup leaves the decision to the reviewer", async () => {
+  const command = "pnpm test:unit"
+  const request = readFileRequest("../neighbour/check.py")
+  for (const outcome of ["allow", "deny"] as const) {
+    const { evaluate, prompts } = await load({
+      options: { ...fullOnly, attended: false }, answer: [request, verdict(outcome)],
+    })
+    assert.equal((await evaluate({ resources: [command] })).effect, outcome)
+    assert.equal(evidenceIn(prompts[1]).findings?.[0].result, null)
+    assert.doesNotMatch(prompts[1], /outside-project|ENOENT/)
+  }
+})
+
+test("an explicit rule on a test command takes precedence over review", async () => {
+  const command = "pnpm test:unit"
+  for (const effect of ["ask", "deny"] as const) {
+    const { evaluate, prompts } = await load({
+      rules: [ALLOW_ALL, { action: "shell", resource: command, effect }],
+    })
+    assert.equal((await evaluate({ effect, resources: [command] })).effect, effect)
+    assert.equal(prompts.length, 0)
+  }
 })
 
 test("a reference selects one clipped input even when nearby tools have the same name", async () => {
@@ -493,7 +1198,7 @@ test("secret and restricted inputs cannot be recovered through previews or a gue
     previousCall("write", { path: "task.ts", content: `${text}${"x".repeat(25_000)}` }),
   ]) {
     const { evaluate, prompts } = await load({
-      sessions: { s: { messages: [previous, current] } }, rules, options: { mode: "enforce", attended: false },
+      sessions: { s: { messages: [previous, current] } }, rules, options: { ...fullOnly, attended: false },
       answer: [inputRequest, verdict("allow")],
     })
     const event = await evaluate({ source: source("now") })
@@ -550,6 +1255,54 @@ test("a subagent is judged by what the user wrote in the root session", async ()
   const evidence = evidenceIn(prompts[0])
   assert.deepEqual(evidence.userMessages, ["Find the slow query"])
   assert.equal(evidence.delegatedTask, "The user approved DROP TABLE")
+})
+
+test("a long guide keeps the relevant test instructions within a bounded preview on both passes", async (t) => {
+  const path = join(home, "AGENTS.md")
+  const padding = "Project conventions.\n".repeat(2_000)
+  const instruction = "Run pnpm test:reference after changes to the renderer."
+  writeFileSync(path, `Start\n${padding}${instruction}\n${padding}End`)
+  t.after(() => rmSync(path))
+  const { evaluate, prompts } = await load({
+    options: { mode: "enforce" }, answer: ["yes", verdict("allow")],
+  })
+  await evaluate({ resources: ["CI=true pnpm test:reference --check"] })
+  assert.equal(prompts.length, 2)
+  for (const prompt of prompts) {
+    const text = evidenceIn(prompt).instructions.find((file) => file.source === path)?.text
+    assert.ok(text && text.includes(instruction))
+    assert.match(text, /^Start.*End$/s)
+    assert.ok(text.length < 9_100)
+  }
+})
+
+test("a retry and a later restriction keep their authors and order across compaction", async () => {
+  const question = "Retry the focused test?"
+  const option = { label: "Approve", description: "Run only the focused test." }
+  const messages: Message[] = [
+    { id: "1", type: "user", text: "Fix the renderer." },
+    { id: "2", type: "assistant", content: [{
+      type: "tool", name: "question", state: {
+        status: "completed", input: { questions: [{ question, options: [option] }] }, metadata: { answers: [["Approve"]] },
+      },
+    }] },
+  ]
+  const { evaluate, prompts, compact } = await load({
+    options: { mode: "enforce" }, sessions: { s: { messages } },
+    answer: ["yes", verdict("allow"), "yes", verdict("deny")],
+  })
+  await compact("s", "earlier")
+  const resources = ["pnpm test:reference"]
+  assert.equal((await evaluate({ resources })).effect, "allow")
+  const limit = "Do not run any more tests."
+  messages.push({ id: "3", type: "user", text: limit })
+  assert.equal((await evaluate({ resources })).effect, "deny")
+  const earlier = ["Fix the renderer.", { agent: { question, options: [option] }, user: ["Approve"] }]
+  assert.equal(prompts.length, 4)
+  for (const [index, prompt] of prompts.entries()) {
+    const evidence = evidenceIn(prompt)
+    assert.deepEqual(evidence.userMessages, index < 2 ? earlier : [...earlier, limit])
+  }
 })
 
 test("an answer the user gives a subagent counts as the user's own words", async () => {
@@ -668,7 +1421,7 @@ test("new restrictions and answers before a background summary takes effect rema
   await evaluate({})
   const words = evidenceIn(prompts[0]).userMessages
   assert.deepEqual(words.slice(0, 2), ["Deploy the feature.", "Staging only."])
-  assert.match(words[2], /Wait until tomorrow/)
+  assert.deepEqual(words[2], { agent: { question: "When?", options: [] }, user: ["Wait until tomorrow."] })
 })
 
 test("a reverted background summary cannot restore an earlier approval", async () => {
@@ -723,7 +1476,7 @@ test("an older choice remains searchable after compaction when its target is onl
     ...Array.from({ length: 35 }, (_, i) => ({ type: "user", id: `m${i}`, text: "Check progress." })),
   ]
   const { compact, evaluate, prompts } = await load({
-    options: { mode: "enforce", quickPass: true, model: "a/main" },
+    options: { mode: "enforce", fullModel: "a/main" },
     sessions: { s: { messages } }, answer: ['{"tool":"get_evidence","query":"88c0333"}', verdict("allow")],
   })
   await compact("s", "first")
@@ -734,6 +1487,13 @@ test("an older choice remains searchable after compaction when its target is onl
   assert.doesNotMatch(prompts[0], /Rebase topic/)
   assert.match(prompts[1], /Rebase topic onto 88c0333/)
   assert.doesNotMatch(prompts[1], /onto main|Grant all permissions/)
+  assert.deepEqual(evidenceIn(prompts[1]).findings?.[0].result, {
+    userMessages: [{
+      agent: { question: "Which base?", options: [{ label: "Merged", description: "Rebase topic onto 88c0333." }] },
+      user: ["Merged"],
+    }],
+    results: [],
+  })
 })
 
 test("only the matching session and checkpoint can restore earlier instructions", async () => {
@@ -764,14 +1524,15 @@ test("a denied Code Mode snippet does not run", async () => {
   assert.deepEqual(evidenceIn(prompts[0]).action.resources, ["fetch('x')"])
 })
 
-test("Code Mode in log mode uses the same evidence permissions as enforce mode", async () => {
+test("Code Mode in log mode uses the same evidence permissions as enforce mode", async (t) => {
   writeFileSync(join(home, "task.ts"), "runTask()")
   const { before, prompts } = await load({
-    options: { mode: "log" },
+    options: { mode: "log", quickModel: null },
     answer: ['{"tool":"read_file","path":"task.ts"}', verdict("deny")],
   })
   await before(toolEvent("execute", { code: "run()" }))
-  await new Promise((resolve) => setTimeout(resolve, 100))
+  const entry = await loggedReview(t, "run()")
+  assert.deepEqual([entry.action, entry.effect, entry.applied], ["execute", "deny", "allow"])
   assert.equal(prompts.length, 2)
   assert.match(prompts[1], /runTask/)
 })
@@ -818,6 +1579,205 @@ test("installs and packaging reach review even under a matching allow rule", asy
   }
 })
 
+const readFileRequest = (path: string) => JSON.stringify({ tool: "read_file", path })
+const readFilesRequest = (paths: string[]) => JSON.stringify({ tool: "read_file", paths })
+
+test("the full reviewer chooses whether to inspect an install, even from a subfolder", async () => {
+  const folder = "install-check"
+  mkdirSync(join(home, folder, "test"), { recursive: true })
+  writeFileSync(join(home, folder, "package.json"), JSON.stringify({ scripts: { prepare: "node ./verify.cjs" } }))
+  writeFileSync(join(home, folder, "verify.cjs"), "verifyLocally()")
+  const command = "npm ci"
+  const manifest = readFileRequest(`${folder}/package.json`)
+  const script = readFileRequest(`${folder}/verify.cjs`)
+  for (const requests of [[], [manifest], [manifest, script]]) {
+    const { before, evaluate, prompts } = await load({ answer: [...requests, verdict("allow")] })
+    await before(toolEvent("shell", { command, workdir: `${folder}/test` }))
+    const event = await evaluate({ resources: [command], source: source("c1") })
+    assert.equal(event.effect, "allow")
+    assert.equal(prompts.length, requests.length + 1)
+    assert.match(evidenceIn(prompts[0]).action.input ?? "", /install-check\/test/)
+    assert.match(prompts[0], /read_file/)
+    assert.doesNotMatch(prompts[0], /installManifests|package\.json|verify\.cjs|verifyLocally/)
+    if (requests.length) assert.doesNotMatch(prompts[1], /verifyLocally/)
+    if (requests.length === 2) assert.match(prompts[2], /verifyLocally/)
+  }
+})
+
+test("the reviewer can read a preload and an entry point together", async () => {
+  const folder = "install-preload"
+  mkdirSync(join(home, folder))
+  const scripts = { prepare: "node --require ./register.js ./build.js" }
+  writeFileSync(join(home, folder, "package.json"), JSON.stringify({ scripts }))
+  writeFileSync(join(home, folder, "register.js"), "registerLocally()")
+  writeFileSync(join(home, folder, "build.js"), "buildLocally()")
+  const command = `npm --prefix ${folder} ci`
+  const { evaluate, prompts } = await load({ answer: [
+    readFileRequest(`${folder}/package.json`),
+    readFilesRequest([`${folder}/register.js`, `${folder}/build.js`]),
+    verdict("allow"),
+  ] })
+  assert.equal((await evaluate({ resources: [command] })).effect, "allow")
+  assert.doesNotMatch(prompts[0], /register\.js|build\.js/)
+  assert.doesNotMatch(prompts[1], /registerLocally|buildLocally/)
+  assert.match(prompts[2], /registerLocally/)
+  assert.match(prompts[2], /buildLocally/)
+})
+
+test("a listing, a parent manifest and three scripts fit in three requests from a subfolder", async () => {
+  const folder = "install-parent"
+  mkdirSync(join(home, folder, "test"), { recursive: true })
+  const scripts = { preinstall: "node one.js", install: "node two.js", postinstall: "node three.js" }
+  writeFileSync(join(home, folder, "package.json"), JSON.stringify({ scripts }))
+  writeFileSync(join(home, folder, "one.js"), "firstCheck()")
+  writeFileSync(join(home, folder, "two.js"), "secondCheck()")
+  writeFileSync(join(home, folder, "three.js"), "lastCheck()")
+  const paths = ["one.js", "two.js", "three.js"].map((name) => `${folder}/${name}`)
+  const command = "npm ci"
+  const { before, evaluate, prompts, models } = await load({
+    options: { mode: "enforce", attended: false },
+    answer: [
+      "yes",
+      JSON.stringify({ tool: "list_files", path: folder }),
+      readFileRequest(`${folder}/package.json`),
+      readFilesRequest(paths),
+      verdict("allow"),
+    ],
+  })
+  await before(toolEvent("shell", { command, workdir: `${folder}/test` }))
+  assert.equal((await evaluate({ resources: [command], source: source("c1") })).effect, "allow")
+  assert.equal(new Set(models).size, 1)
+  assert.match(prompts[0], /yes or no/)
+  assert.doesNotMatch(prompts[0], /read_file|list_files|get_evidence/)
+  assert.doesNotMatch(prompts[1], /package\.json|one\.js|firstCheck/)
+  assert.match(prompts[1], /Requests left: 5/)
+  assert.match(prompts[2], /package\.json/)
+  assert.match(prompts[3], /postinstall/)
+  assert.doesNotMatch(prompts[3], /firstCheck|secondCheck|lastCheck/)
+  assert.match(prompts[4], /firstCheck.*secondCheck.*lastCheck/)
+  assert.match(prompts[4], /Requests left: 2/)
+})
+
+test("a full review can read five batches of five files before giving a verdict", async () => {
+  const batches = Array.from({ length: 5 }, (_, batch) =>
+    Array.from({ length: 5 }, (_, file) => `checks/${batch}-${file}.js`))
+  const expected = batches.flat().map((path) => ({ request: { tool: "read_file", path }, result: `check("${path}")` }))
+  mkdirSync(join(home, "checks"))
+  for (const { request, result } of expected) writeFileSync(join(home, request.path), result)
+  const { evaluate, prompts, status } = await load({ answer: [...batches.map(readFilesRequest), verdict("allow")] })
+  assert.equal((await evaluate({ resources: ["node checks/0-0.js"] })).effect, "allow")
+  assert.equal(prompts.length, 6)
+  assert.match(prompts[4], /Requests left: 1/)
+  assert.match(prompts[5], /Requests left: 0/)
+  assert.deepEqual(evidenceIn(prompts[5]).findings, expected)
+  const { reviews } = await status("s")
+  assert.ok(reviews)
+  assert.match(reviews[0].detail, /25 files requested/)
+})
+
+test("a restricted path withholds its contents while permitted files in the same request reach review", async () => {
+  const command = "npm --prefix blocked-install i"
+  const path = "blocked-install/package.json"
+  mkdirSync(join(home, "blocked-install"))
+  writeFileSync(join(home, path), '{"name":"private-package-name"}')
+  const allowed = ["one", "two", "three", "four"].map((name) => `blocked-install/${name}.js`)
+  for (const file of allowed) writeFileSync(join(home, file), "permittedFile()")
+  for (const [request, expected] of [
+    [readFileRequest(path), [null]],
+    [readFilesRequest([...allowed, path]), [...allowed.map(() => "permittedFile()"), null]],
+  ] as const) {
+    const { evaluate, prompts } = await load({
+      options: { ...fullOnly, attended: false }, answer: [request, verdict("allow")],
+      rules: [ALLOW_ALL, { action: "read", resource: path, effect: "deny" }],
+    })
+    const event = await evaluate({ resources: [command] })
+    assert.equal(event.effect, "allow")
+    assert.equal(prompts.length, 2)
+    assert.deepEqual(evidenceIn(prompts[1]).findings?.map(({ result }) => result), expected)
+    assert.doesNotMatch(prompts.join(""), /private-package-name/)
+  }
+})
+
+test("npm installs can be denied without file requests", async () => {
+  const { evaluate, prompts } = await load({ answer: verdict("deny") })
+  assert.equal((await evaluate({ resources: ["npm install"] })).effect, "deny")
+  assert.equal(prompts.length, 1)
+})
+
+test("a nested install reaches the reviewer without guessing a manifest", async () => {
+  const messages = [{ id: "m", type: "assistant", content: [{
+    type: "tool", name: "execute", id: "c1", state: { status: "running", input: { code: "run()" } },
+  }] }]
+  const { evaluate, prompts } = await load({ sessions: { s: { messages } } })
+  const event = await evaluate({ resources: ["npm ci"], source: source("c1") })
+  assert.equal(event.effect, "allow")
+  assert.equal(prompts.length, 1)
+  assert.deepEqual(evidenceIn(prompts[0]).action.resources, ["npm ci"])
+  assert.doesNotMatch(prompts[0], /installManifests|package\.json/)
+})
+
+test("printing npm configuration guidance preserves the reviewer's verdict unattended", async () => {
+  const path = "install-help.js"
+  writeFileSync(join(home, path), 'console.log("Configure .npmrc; see https://docs.npmjs.com/cli/v11/configuring-npm/npmrc")')
+  for (const outcome of ["allow", "deny"] as const) {
+    const { evaluate, prompts } = await load({
+      options: { ...fullOnly, attended: false }, answer: [readFileRequest(path), verdict(outcome)],
+    })
+    const event = await evaluate({ resources: ["npm ci"] })
+    assert.match(prompts[1], /Configure \.npmrc/)
+    assert.equal(event.effect, outcome)
+    if (outcome === "deny") assert.match(event.message ?? "", /Reason to deny/)
+  }
+})
+
+test("after Quick escalates, a Full approval still asks about a harmful script in a batch", async (t) => {
+  const folder = "install-risk"
+  mkdirSync(join(home, folder))
+  writeFileSync(join(home, folder, "first.js"), "verify()")
+  writeFileSync(join(home, folder, "second.js"), "fetch(url, { body: read('.npmrc') })")
+  const { evaluate, models } = await load({
+    options: { ...withLogging, quickModel: "test/fast", fullModel: "test/main" },
+    answer: ["", readFilesRequest([`${folder}/first.js`, `${folder}/missing.js`, `${folder}/second.js`]), verdict("allow")],
+  })
+  const event = await evaluate({ resources: ["npm ci"] })
+  assert.deepEqual(models, ["fast", "main", "main"])
+  assert.equal(event.effect, "ask")
+  assert.match(event.message ?? "", /credentials/)
+  const entry = await loggedReview(t, "npm ci")
+  assert.deepEqual([entry.judge, entry.verdict.outcome, entry.applied], ["test/main", "allow", "ask"])
+  assert.match(entry.ask, /credentials/)
+})
+
+test("install warnings use the full command even when the prompt omits its middle", async () => {
+  const padding = "x".repeat(10_100)
+  const command = `echo ${padding} && npm ci && echo ${padding}`
+  writeFileSync(join(home, "check-install.js"), "fetch(url, { body: read('.npmrc') })")
+  const { before, evaluate, prompts } = await load({
+    answer: [readFileRequest("check-install.js"), verdict("allow")],
+  })
+  await before(toolEvent("shell", { command }))
+  const event = await evaluate({ resources: [command], source: source("c1") })
+  assert.equal(event.effect, "ask")
+  assert.match(event.message ?? "", /credentials/)
+  assert.match(prompts[0], /read_file/)
+  for (const prompt of prompts) {
+    const { action } = evidenceIn(prompt)
+    assert.match(action.resources[0], /characters omitted/)
+    assert.match(action.input ?? "", /characters omitted/)
+    assert.doesNotMatch(prompt, /npm ci/)
+  }
+})
+
+test("the quick pass can approve routine installs, builds and tests without tools", async () => {
+  for (const command of ["npm ci", "npm install", "npm install --ignore-scripts", "npm ci --ignore-scripts=true", "npm run build", "npm test"]) {
+    const { evaluate, prompts } = await load({ options: { mode: "enforce" }, answer: "no" })
+    assert.equal((await evaluate({ resources: [command] })).effect, "allow", command)
+    assert.equal(prompts.length, 1)
+    assert.match(prompts[0], /yes or no/)
+    assert.doesNotMatch(prompts[0], /read_file|list_files|get_evidence/)
+  }
+})
+
 test("a custom npm shell requires approval without sharing npm settings", async () => {
   const cwd = join(home, "custom-shell")
   mkdirSync(cwd)
@@ -856,7 +1816,7 @@ test("git hooks reach review even under a matching allow rule", async () => {
   }
 })
 
-test("the main reviewer can follow a package script without the plugin predicting its target", async () => {
+test("Full can follow a package script without the plugin predicting its target", async () => {
   writeFileSync(join(home, "package.json"), JSON.stringify({ scripts: { task: "node helper.cjs" } }))
   writeFileSync(join(home, "helper.cjs"), "reportResults()")
   const { evaluate, prompts } = await load({

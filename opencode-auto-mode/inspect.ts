@@ -1,69 +1,181 @@
-// The main reviewer can read project text, list one folder or look up earlier evidence in this session.
-import { lstat, opendir, realpath } from "node:fs/promises"
+// The reviewer can request project files, the current temporary script or earlier evidence in this session.
+import { constants } from "node:fs"
+import { lstat, open, opendir, readlink, realpath } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, sep } from "node:path"
 import { absolute, commandsIn } from "./commands.ts"
-import { clip, MAX_ACTION_CHARS, previewInputs, priorInputs, toolPart, type Inspect, type Message } from "./evidence.ts"
-import { readShownFile } from "./files.ts"
+import {
+  clip, excerpt, MAX_ACTION_CHARS, MAX_ARGUMENT_CHARS, MAX_USER_MESSAGE_CHARS, previewInputs, priorInputs, toolPart,
+  type Inspect, type Message, type PriorInput, type UserMessage,
+} from "./evidence.ts"
+import { fileFailure, FileUnavailable, readShownFile } from "./files.ts"
+import { mayPushSecret } from "./git-files.ts"
 import type { ToolSource } from "./host.ts"
 import { hidesAnotherCommand } from "./read-only.ts"
 import { ruleFor, type Rule } from "./rules.ts"
 import { isProtected } from "./scope.ts"
-import { isSecretPath } from "./secrets.ts"
+import { isSecretPath, PRIVATE_TEXT } from "./secrets.ts"
 
 interface Context {
   directory: string
   rules: readonly Rule[] | null
   messages: readonly Message[]
-  userMessages: readonly string[]
+  userMessages: readonly UserMessage[]
   source?: ToolSource
   hooks?: readonly string[]
+  /** Only a matching tool input can grant a temporary script lookup. */
+  command?: string
+  /** The permission alone can restrict a call, including one inside Code Mode. */
+  shell?: string
+  workdir?: string | null
 }
 
+const SCRIPT_FOLDER = "/tmp/opencode/"
+// Linux names are case-sensitive. A versioned interpreter can also live in a virtual environment.
+const SCRIPT_INTERPRETER = /^(?:[\w./+-]*\/)?(python|node)(?:\d+(?:\.\d+)*)?$/
+// Give the reviewer the whole script or decline the lookup. Clipping could hide a side effect.
+const MAX_SCRIPT_BYTES = 64_000
 const MAX_CHARS = 8_000
 const MAX_ENTRIES = 60
 const MAX_RECENT = 50
 const MAX_MATCHES = 3
-const MAX_EXCERPT = 1_000
 const MAX_RESULT_CHARS = 64_000
 const MAX_SEARCH_CHARS = 256_000
-const PRIVATE_TEXT = /\0|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|secret|token|api[_-]?key)["']?\s*[:=]\s*\S|bearer\s+\S|:\/\/[^/\s]+:[^/\s]+@/i
+
+class ScriptTooLarge extends FileUnavailable {
+  constructor(bytes: number) {
+    super("too-large", { bytes, limit: MAX_SCRIPT_BYTES })
+    this.message = `temporary script unavailable: exceeds ${MAX_SCRIPT_BYTES.toLocaleString("en-GB")} bytes`
+  }
+}
+
+function checkText(text: string) {
+  const match = PRIVATE_TEXT.exec(text)
+  if (!match) return
+  if (text.includes("\0")) throw new FileUnavailable("binary")
+  let line = 1
+  for (let i = 0; i < match.index; i++) {
+    if (text[i] === "\n" || (text[i] === "\r" && text[i + 1] !== "\n")) line++
+  }
+  throw new FileUnavailable("private-text", { line })
+}
+
+function checkFile(file: { isFile(): boolean; nlink: number }) {
+  if (!file.isFile()) throw new FileUnavailable("not-file")
+  if (file.nlink !== 1) throw new FileUnavailable("multiple-links")
+}
 
 export function inspector(context: Context) {
   const calls = priorInputs(context.messages, context.source)
   const { recentToolCalls, originalInput } = sharedInputs(calls, context)
+  const script = temporaryScriptFor(context)
+  const temporaryScript = script?.blocked ? undefined : script?.path
   const inspect: Inspect = async (request) => {
     if (request.tool === "get_evidence") {
       if ("inputRef" in request) return originalInput(request.inputRef)
       return sessionMatches(context.userMessages, priorResults(context), request.query)
     }
     try {
+      if (request.tool === "read_file" && script && request.path === script.path) {
+        if (script.blocked) throw new FileUnavailable(script.blocked)
+        return await readTemporaryScript(script.path)
+      }
       const root = await realpath(context.directory)
-      const path = request.path
+      const path = projectPath(request.path, root)
       const hooks = request.tool === "read_file" ? context.hooks : undefined
-      if (!visible(path, root, context.rules, hooks)) throw new Error()
+      const blocked = pathProblem(path, root, context.rules, hooks)
+      if (blocked) throw new FileUnavailable(blocked)
       const target = join(root, path)
-      if (await realpath(target) !== target) throw new Error()
+      if (await realpath(target) !== target) throw new FileUnavailable("link-or-alias")
       if (request.tool === "list_files") return await listing(target, path, root, context.rules)
-      const file = await lstat(target)
-      if (!file.isFile() || file.nlink !== 1) throw new Error()
+      checkFile(await lstat(target))
       const text = await readShownFile(target)
-      if (PRIVATE_TEXT.test(text)) throw new Error()
+      checkText(text)
       return clip(text, MAX_CHARS)
-    } catch {
-      // Neither a file's existence nor its absolute path belongs in a failed lookup.
-      throw new Error("requested project evidence is unavailable")
+    } catch (error) {
+      throw fileFailure(error)
     }
   }
-  return { recentToolCalls, inspect }
+  return { recentToolCalls, temporaryScript, ...shellEvidence(context, calls), inspect }
 }
 
-function visible(path: string, root: string, rules: Context["rules"], hooks?: readonly string[]): boolean {
-  if (!rules || !path || /^[~/]|[\\:\0]/.test(path)) return false
+export function shellEvidence({ shell, directory, workdir }: Pick<Context, "shell" | "directory" | "workdir">, calls: readonly PriorInput[]) {
+  if (!shell) return {}
+  return { possibleSecretPush: mayPushSecret({ command: shell, workdir, directory }, calls) }
+}
+
+function temporaryScriptFor({ command, rules }: Context) {
+  if (process.platform !== "linux" || !command) return
+  const path = literalScriptPath(command)
+  if (!path) return
+  const allowed = rules && ruleFor("external_directory", join(dirname(path), "*"), rules)?.effect === "allow"
+  const blocked = allowed ? pathProblem(path.slice(1), "/", rules) : "permission"
+  return { path, blocked }
+}
+
+function literalScriptPath(command: string) {
+  if (command.length > MAX_ACTION_CHARS || !command.includes(SCRIPT_FOLDER)) return
+  // Only spaces and tabs separate shell words. The general command parser also splits on other whitespace.
+  if (/[^\S \t]/.test(command) || hidesAnotherCommand(command)) return
+  // Only literal assignments may precede the interpreter. A quoted name can be a command.
+  const direct = command.trimStart().replace(/^(?:[A-Za-z_]\w*=[\w./:+,-]*[ \t]+)+/, "")
+  const [call, next] = commandsIn(direct)
+  if (!call || next) return
+  const [program, path] = call.words
+  if (!path?.startsWith(SCRIPT_FOLDER) || path.length > MAX_ARGUMENT_CHARS) return
+  const interpreter = SCRIPT_INTERPRETER.exec(program)?.[1]
+  const isPython = interpreter === "python" && path.endsWith(".py")
+  const isNode = interpreter === "node" && /\.[cm]?[jt]s$/.test(path)
+  if (isPython || isNode) return path
+}
+
+async function readTemporaryScript(path: string): Promise<string> {
+  if (await realpath(path) !== path) throw new FileUnavailable("link-or-alias")
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    // A parent folder in /tmp can change between realpath and open. Check the file we actually opened.
+    if (await readlink(`/proc/self/fd/${file.fd}`) !== path) throw new FileUnavailable("changed")
+    const info = await file.stat()
+    checkFile(info)
+    if (info.size > MAX_SCRIPT_BYTES) throw new ScriptTooLarge(info.size)
+    const bytes = Buffer.alloc(info.size + 1)
+    const { bytesRead } = await file.read(bytes)
+    if (bytesRead !== info.size) throw new FileUnavailable("changed")
+    const text = decodeScript(bytes.subarray(0, bytesRead))
+    checkText(text)
+    return text
+  } finally {
+    await file.close()
+  }
+}
+
+function decodeScript(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+  } catch {
+    throw new FileUnavailable("invalid-utf8")
+  }
+}
+
+/** Strip only a literal project prefix. Resolving first could hide a link or a parent component. */
+export function projectPath(path: string, root: string) {
+  if (path.startsWith("./")) return path.slice(2) || "."
+  if (path.startsWith(SCRIPT_FOLDER)) return path
+  if (path === root || path === root + sep) return "."
+  return path.startsWith(root + sep) ? path.slice(root.length + 1) : path
+}
+
+function pathProblem(path: string, root: string, rules: Context["rules"], hooks?: readonly string[]): FileUnavailable["reason"] | undefined {
+  if (!rules) return "permission"
+  if (path.startsWith(SCRIPT_FOLDER)) return "ineligible-script"
+  if (/^[~/]/.test(path)) return "outside-project"
+  if (!path || /[\\:\0]/.test(path)) return "invalid-path"
   const parts = path.split("/")
-  if (parts.includes("..") || parts.includes("") || isSecretPath(path)) return false
+  if (parts.includes("..")) return "outside-project"
+  if (parts.includes("")) return "invalid-path"
+  if (isSecretPath(path)) return "secret-path"
   const hidden = path !== "." && parts.some((part) => part.startsWith("."))
-  if ((hidden || isProtected(path)) && !hooks?.includes(path)) return false
-  return permitted(path, root, rules, ["read", "glob"])
+  if ((hidden || isProtected(path)) && !hooks?.includes(path)) return "protected-path"
+  if (!permitted(path, root, rules, ["read", "glob"])) return "permission"
 }
 
 function permitted(path: string, root: string, rules: readonly Rule[], actions: string[]): boolean {
@@ -75,11 +187,6 @@ function permitted(path: string, root: string, rules: readonly Rule[], actions: 
     }
   }
   return true
-}
-
-export interface PriorInput {
-  tool: string
-  input: unknown
 }
 
 export function sharedInputs(calls: readonly PriorInput[], { directory, rules }: Pick<Context, "directory" | "rules">) {
@@ -143,9 +250,14 @@ async function listing(target: string, path: string, root: string, rules: Contex
       break
     }
     const child = path === "." ? entry.name : `${path}/${entry.name}`
-    if (!visible(child, root, rules) || entry.isSymbolicLink()) continue
+    if (pathProblem(child, root, rules) || entry.isSymbolicLink()) continue
     if (entry.isDirectory()) names.push(`${entry.name}/`)
-    if (entry.isFile() && (await lstat(join(target, entry.name))).nlink === 1) names.push(entry.name)
+    if (!entry.isFile()) continue
+    const file = await lstat(join(target, entry.name)).catch((error) => {
+      if (error.code === "ENOENT") throw new FileUnavailable("changed")
+      throw error
+    })
+    if (file.nlink === 1) names.push(entry.name)
   }
   return clip(names.join("\n"), MAX_CHARS)
 }
@@ -188,14 +300,14 @@ function canShareResult(input: unknown, directory: string, rules: readonly Rule[
   const calls = commandsIn(command)
   if (calls.length !== 1 || calls[0].folder) return false
   const folder = relative(directory, absolute(workdir, directory)).split(sep).join("/")
-  if (folder && !visible(folder, directory, rules)) return false
+  if (folder && pathProblem(folder, directory, rules)) return false
   const names = calls[0].words.flatMap((word) => word.split(/[=:]/)).filter(Boolean)
   return names.length <= MAX_ENTRIES && names.every((name) =>
-    visible(name, directory, rules) && (!folder || visible(`${folder}/${name}`, directory, rules)),
+    !pathProblem(name, directory, rules) && (!folder || !pathProblem(`${folder}/${name}`, directory, rules)),
   )
 }
 
-export function sessionMatches(userMessages: readonly string[], results: readonly string[], query: string) {
+export function sessionMatches(userMessages: readonly UserMessage[], results: readonly string[], query: string) {
   const needle = query.toLowerCase()
   return {
     userMessages: matchesIn(userMessages, needle, "message"),
@@ -203,10 +315,17 @@ export function sessionMatches(userMessages: readonly string[], results: readonl
   }
 }
 
-function matchesIn(texts: readonly string[], needle: string, unit: "message" | "line"): string[] {
-  const found: string[] = []
+function searchableText(message: UserMessage) {
+  if (typeof message === "string") return message
+  const { agent, user } = message
+  return [agent.question, ...agent.options.map((option) => option.description), ...user].join("\n")
+}
+
+function matchesIn<T extends UserMessage>(messages: readonly T[], needle: string, unit: "message" | "line"): (T | string)[] {
+  const found: (T | string)[] = []
   let remaining = MAX_SEARCH_CHARS
-  for (const text of texts.slice(-MAX_RECENT).reverse()) {
+  for (const message of messages.slice(-MAX_RECENT).reverse()) {
+    const text = searchableText(message)
     if (text.length > MAX_RESULT_CHARS) continue
     remaining -= text.length
     if (remaining < 0) break
@@ -215,9 +334,8 @@ function matchesIn(texts: readonly string[], needle: string, unit: "message" | "
     for (const part of parts) {
       const index = part.toLowerCase().indexOf(needle)
       if (index < 0) continue
-      const start = Math.max(0, index - Math.floor((MAX_EXCERPT - needle.length) / 2))
-      const end = start + MAX_EXCERPT
-      found.unshift(`${start ? "[…]" : ""}${part.slice(start, end)}${end < part.length ? "[…]" : ""}`)
+      const whole = unit === "message" && text.length <= MAX_USER_MESSAGE_CHARS
+      found.unshift(whole ? message : excerpt(part, index, needle.length))
       if (found.length === MAX_MATCHES) return found
     }
   }

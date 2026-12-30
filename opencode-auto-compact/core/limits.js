@@ -15,6 +15,36 @@ export const IDLE_SHARE = 0.9;
  */
 const DEFAULT_LIFETIME_MS = { anthropic: 5 * UNIT_MS.m, openai: 30 * UNIT_MS.m };
 
+/** How much of the window the last request and its answer fill.
+ * @param {Omit<import("./compactor.js").Tokens, "reasoning">} tokens */
+export const contextSize = ({ input, output, cache }) => input + output + cache.read + cache.write;
+
+/** OpenCode reports zero for an unknown limit. @param {Window} window */
+export function effectiveWindow(window) {
+  return Math.min(window.context || Infinity, window.input || Infinity);
+}
+
+/**
+ * @param {number} size
+ * @param {string} share
+ */
+function shareOf(size, share) {
+  const tokens = size * Number.parseFloat(share) / 100;
+  // A decimal share can put a whole token just above the boundary before Math.ceil.
+  const nearest = Math.round(tokens);
+  return Math.abs(tokens - nearest) <= tokens * Number.EPSILON * 2 ? nearest : tokens;
+}
+
+/**
+ * @param {Window} window
+ * @param {import("./settings.js").Idle} idle
+ */
+export function idleMinimum(window, { min, share }) {
+  const size = effectiveWindow(window);
+  if (!share || !Number.isFinite(size)) return min;
+  return Math.max(min, Math.ceil(shareOf(size, share)));
+}
+
 /**
  * The size that starts a compaction at the end of a turn.
  * @param {Window} window
@@ -22,9 +52,7 @@ const DEFAULT_LIFETIME_MS = { anthropic: 5 * UNIT_MS.m, openai: 30 * UNIT_MS.m }
  */
 export function turnEndLimit(window, { threshold, max }) {
   if (typeof threshold === "number") return Math.min(threshold, max);
-  // A model without a context limit reports 0.
-  const size = Math.min(window.context || Infinity, window.input || Infinity);
-  return Math.min((size * Number.parseFloat(threshold)) / 100, max);
+  return Math.min(shareOf(effectiveWindow(window), threshold), max);
 }
 
 /**

@@ -4,17 +4,23 @@
 
 *Verktøykasse*: Norwegian for **toolbox**.
 
-My general-purpose [Claude Code](https://claude.com/claude-code) skills and
-terminal tools.
+My skills for [Claude Code](https://claude.com/claude-code) and
+[OpenCode](https://opencode.ai), and my terminal tools.
 
-A **skill** is conventions and helper code that Claude reads. `install.sh`
-symlinks it into `~/.claude/skills/`, dotfiles-style.
+A **skill** contains instructions and helper code for an agent. By default,
+`install.sh` links it into `~/.claude/skills/`.
 
 A **tool** is a program I run myself. It runs from where it sits.
 
 A directory is a skill when it holds a `SKILL.md`.
 
 ## Skills
+
+- **[reload-opencode-plugin](reload-opencode-plugin/SKILL.md)**: reload an
+  installed OpenCode terminal plugin when a window still shows the old version.
+  The Python script previews the installed version. With approval, it requests
+  one reload across terminals that share `cli.json` and restores the settings.
+  Install with `./install.sh --target opencode reload-opencode-plugin`.
 
 - **[vanilla-web](vanilla-web/SKILL.md)**: how websites get built here:
   vanilla ES modules, HTML `<template>` components loaded by JS (no HTML
@@ -144,8 +150,7 @@ A directory is a skill when it holds a `SKILL.md`.
 - **[tasklist-sidecar](tasklist-sidecar/README.md)**: a small model that follows
   an OpenCode 2 session, keeps its task list in the TUI sidebar, and reminds the
   main model of what is open. The main model has no task tools. The model and
-  its effort are plugin options. The core and the job are free of OpenCode, as a
-  base for other sidecars and other tools. Install it with
+  its effort are plugin options. Install it with
   `opencode plugin add` from the path in its
   [README](tasklist-sidecar/README.md).
 
@@ -153,6 +158,11 @@ A directory is a skill when it holds a `SKILL.md`.
   sidebar describes the current work. Click it for an elevator pitch and any
   measured results. The summary updates after your message and at the end of
   the turn. Click **Refresh** for an update during a long turn.
+
+- **[sidecar-core](sidecar-core/README.md)**: the code that the OpenCode
+  plugins share, and the steps to add a new sidecar. Not a plugin itself: each
+  plugin carries a vendored copy of the files it uses
+  ([ADR 0009](docs/adr/0009-opencode-plugins-vendor-a-sidecar-core.md)).
 
 - **[opencode-auto-compact](opencode-auto-compact/README.md)**: an OpenCode 2
   plugin that compacts a session when a turn ends with a large context, or when
@@ -176,7 +186,7 @@ no arguments it also installs the two rules directories,
 
 `--target opencode` and `--target codex` install the skills as plain symlinks
 with no hook wiring. The two rules directories go where each CLI loads its
-instructions from ([ADR 0009](docs/adr/0009-rules-reach-opencode-and-codex.md)):
+instructions from ([ADR 0010](docs/adr/0010-rules-reach-opencode-and-codex.md)):
 
 | Target | Skills | Rules |
 | --- | --- | --- |

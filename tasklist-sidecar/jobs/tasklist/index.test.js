@@ -18,6 +18,22 @@ test("the prompt holds the open tasks and the new messages", () => {
 const open = dataAfter({ changes: [add], waiting: "nobody" });
 const nudge = { id: "#1", state: "open", nudge: true };
 
+test("the same earlier messages share a prompt prefix across task, wait and omitted count changes", () => {
+  // The role labels push two messages over the earlier transcript budget.
+  const halfEarlierBudget = 6_000;
+  const old = { ...messages[0], text: "a".repeat(halfEarlierBudget) };
+  const recent = { ...messages[0], id: "3", text: "b".repeat(halfEarlierBudget) };
+  const first = tasklistJob.buildPrompt(open, { ...look, earlier: [old, recent] });
+  const second = tasklistJob.buildPrompt(dataAfter({ changes: [], waiting: "user" }), {
+    ...look, earlier: [old, { ...old, id: "2" }, recent], unread: [{ ...messages[0], id: "4", text: "Go on" }],
+  });
+  const end = first.indexOf(recent.text) + recent.text.length;
+  assert.ok(first.includes(recent.text));
+  assert.equal(first.slice(0, end), second.slice(0, end));
+  assert.match(first.slice(end), /\(1 older message left out\).*<new-messages>.*<task-list>.*#1 \[pending\]/s);
+  assert.match(second.slice(end), /\(2 older messages left out\).*<new-messages>.*Go on.*Previous wait: user.*<task-list>.*\(empty\)/s);
+});
+
 /** @param {Record<string, unknown>} [fields] */
 const decide = (fields = {}) => tasklistJob.applyReply(open, { changes: [], waiting: "nobody", review: [nudge], ...fields }, look);
 
@@ -28,6 +44,64 @@ test("only the final prompt asks for a decision to nudge each open task", () => 
   assert.match(final, /uncertain/);
   assert.doesNotMatch(tasklistJob.buildPrompt(open, { ...look, hasTurnEnded: false }), /"nudge"/);
 });
+
+test("the prompt distinguishes a blocked task, a waiting task and a session wait", () => {
+  const prompt = tasklistJob.buildPrompt(open, look);
+  assert.match(prompt, /"op":"block"/);
+  assert.match(prompt, /"op":"wait"/);
+  assert.match(prompt, /"status":.*"blocked".*"waiting"/);
+  assert.match(prompt, /denied/i);
+  assert.match(prompt, /independent/i);
+  assert.match(prompt, /false for blocked or waiting tasks/i);
+});
+
+test("the prompt tells the model to reopen work that turns out to be incomplete", () => {
+  const data = dataAfter({ changes: [{ ...add, status: "completed" }], waiting: "nobody" });
+  assert.match(tasklistJob.buildPrompt(data, look), /reopen a completed task/i);
+});
+
+test("the prompt keeps completed tasks and limits drops to open work", () => {
+  const prompt = tasklistJob.buildPrompt(open, look);
+  assert.match(prompt, /drop only an open task/i);
+  assert.match(prompt, /keep completed tasks/i);
+  assert.match(prompt, /repeat finished work/i);
+});
+
+test("only actionable tasks can prompt a reminder, even when the model selects every task", () => {
+  const data = dataAfter({ changes: [add, { ...add, subject: "Check CI" }, { ...add, subject: "Write the guide" }], waiting: "nobody" });
+  const update = { ...look, unread: [{ ...messages[0], role: /** @type {const} */ ("assistant"), text: "Access was denied. CI is running." }] };
+  const changes = [
+    { op: "block", id: "1", evidence: "Access was denied" },
+    { op: "wait", id: "2", evidence: "CI is running" },
+  ];
+  const review = ["1", "2", "3"].map((id) => ({ ...nudge, id }));
+  const result = tasklistJob.applyReply(data, { changes, review, waiting: "nobody" }, update);
+  assert.partialDeepStrictEqual(result.report, { rejected: [], nudge: ["3"] });
+  assert.match(result.reminder ?? "", /#3 .*Write the guide/);
+  assert.doesNotMatch(result.reminder ?? "", /#1|#2/);
+  assert.match(tasklistJob.openItems(result.data), /#1 \[blocked\].*\n#2 \[waiting\].*\n#3 \[pending\]/);
+
+  const final = { ...look, unread: [], earlier: update.unread };
+  const reply = { changes: [], review, waiting: "nobody" };
+  assert.equal(tasklistJob.applyReply(result.data, reply, final).reminder, result.reminder);
+  assert.equal(tasklistJob.applyReply(result.data, { ...reply, review: review.slice(2) }, final).reminder, null);
+  assert.equal(tasklistJob.applyReply(result.data, { ...reply, waiting: "user" }, final).reminder, null);
+});
+
+for (const status of ["blocked", "waiting"]) {
+  test(`a ${status} task stays silent until work can resume`, () => {
+    const data = dataAfter({ changes: [{ ...add, status }], waiting: "nobody" });
+    const reply = { changes: [], waiting: "nobody", review: [nudge] };
+    const result = tasklistJob.applyReply(data, reply, look);
+    assert.equal(result.reminder, null);
+    assert.equal(tasklistJob.openItems(result.data), "");
+    assert.match(tasklistJob.buildPrompt(result.data, look), new RegExp(`#1 \\[${status}\\]`));
+    const evidence = "The fix can proceed now";
+    const resumed = tasklistJob.applyReply(result.data, { ...reply, changes: [{ op: "start", id: "1", evidence }] },
+      { ...look, unread: [{ ...messages[0], text: evidence }] });
+    assert.match(resumed.reminder ?? "", /#1 \[in_progress\]/);
+  });
+}
 
 test("an open task alone never authorises a reminder", () => {
   for (const review of [undefined, [], [{ id: "1", state: "open" }], [{ ...nudge, nudge: false }], [{ ...nudge, nudge: "true" }]]) {
@@ -78,12 +152,12 @@ test("the log distinguishes a missing or invalid wait from an explicit nobody", 
   }
 });
 
-test("a step cannot nudge even if the reply asks to", () => {
+test("a prompt delivery cannot nudge even if the reply asks to", () => {
   const reply = { changes: [], waiting: "nobody", review: [nudge] };
   assert.equal(tasklistJob.applyReply(open, reply, { ...look, hasTurnEnded: false }).reminder, null);
 });
 
-test("a decision after the last step read everything cannot replay changes", () => {
+test("a final decision after delivery read everything cannot replay changes", () => {
   const reply = { changes: [{ op: "complete", id: "1", evidence: add.evidence }], waiting: "nobody", review: [nudge] };
   const final = { ...look, unread: [], earlier: messages };
   const result = tasklistJob.applyReply(open, reply, final);

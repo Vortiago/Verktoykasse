@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cacheLifetime, turnEndLimit } from "./limits.js";
+import { cacheLifetime, idleMinimum, turnEndLimit } from "./limits.js";
 
 /** @type {import("./settings.js").Settings} */
 const settings = { threshold: "70%", max: 300_000, idle: false, waitForSubagents: false };
@@ -21,6 +21,26 @@ test("a token count ignores the window but keeps the maximum", () => {
 
 test("a model with an unknown window falls back to the maximum", () => {
   assert.equal(turnEndLimit({ context: 0 }, settings), 300_000);
+});
+
+test("the idle share uses the smaller input or context window, subject to the minimum", () => {
+  const idle = { min: 40_000, share: "30%" };
+  assert.equal(idleMinimum({ context: 528_000, input: 400_000 }, idle), 120_000);
+  assert.equal(idleMinimum({ context: 400_000, input: 272_000 }, idle), 81_600);
+  assert.equal(idleMinimum({ context: 432_000, input: 100_000 }, idle), 40_000);
+  assert.equal(idleMinimum({ context: 200_000, input: 300_000 }, idle), 60_000);
+  assert.equal(idleMinimum({ context: 262_144 }, idle), 78_644);
+});
+
+test("a fixed idle minimum still works without a share or a known window", () => {
+  assert.equal(idleMinimum({ context: 400_000 }, { min: 150_000 }), 150_000);
+  assert.equal(idleMinimum({ context: 0 }, { min: 40_000, share: "30%" }), 40_000);
+});
+
+test("decimal shares that land on a whole token do not delay compaction by one", () => {
+  const window = { context: 400_000 };
+  assert.equal(idleMinimum(window, { min: 40_000, share: "10.3%" }), 41_200);
+  assert.equal(turnEndLimit(window, { ...settings, threshold: "10.3%" }), 41_200);
 });
 
 test("a configured cache lifetime wins over the provider's default", () => {

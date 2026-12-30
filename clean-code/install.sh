@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Claude installer for the clean-code rules, SOURCED by the top-level install.sh
 # for its `link()` and $HERE. Idempotent. install_rules covers OpenCode and
-# Codex (ADR 0009). ADR 0004 has the reasons for the shape of this directory.
+# Codex (ADR 0010). ADR 0004 has the reasons for the shape of this directory.
 
 here="$HERE/clean-code"
 

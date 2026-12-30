@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// canonical source: vanilla-web/tools/check-slots.mjs@2e2ba06 sha256:ab463803db366a35874089952fd5942800a18f652bf71d3d6c5ab882302b6915 - vendored copy, do not edit here
+// canonical source: vanilla-web/tools/check-slots.mjs@2e2ba06 sha256:ab463803db366a35874089952fd5942800a18f652bf71d3d6c5ab882302b6915 - @generated vendored copy, do not edit here
 // @ts-check
 // check-slots — static gate for the .html <-> .js template seam, the one
 // boundary `tsc` cannot see: template ids and data-slot names are strings, so a

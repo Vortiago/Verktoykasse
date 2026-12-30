@@ -34,6 +34,7 @@ function fakeContext({ subscribe, readModels = async () => models, compact }) {
     rpc: { register: async () => ({ events: { emit: async () => {} } }) },
     location: { directory: "/work" },
     event: { subscribe },
+    provider: { list: async () => ({ data: [{ id: "openai" }, { id: "anthropic" }] }) },
     model: { list: readModels },
     session: {
       hook: async () => {},
@@ -46,6 +47,194 @@ function fakeContext({ subscribe, readModels = async () => models, compact }) {
 
 /** Lets the pending promises settle. */
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("a subscription matches the provider name and uses its integration for account changes", async (t) => {
+  const ctx = fakeContext({ async *subscribe() {}, compact: t.mock.fn() });
+  ctx.options = { sidebar: true, subscriptions: { "*/claude-*": { threshold: 100_000 } } };
+  ctx.provider.list = async () => ({ data: [{ id: "anthropic", integrationID: "plan" }] });
+  let method = "oauth";
+  const change = Promise.withResolvers();
+  ctx.event.subscribe = async function* ({ types }) {
+    if (!types.includes("credential.switched")) return;
+    await change.promise;
+    yield { type: "credential.switched", data: { integrationID: "plan" } };
+  };
+  ctx.integration = { connection: { active: async id => id === "plan" ? { type: "credential", method } : undefined } };
+  ctx.model.reload = t.mock.fn();
+  const register = t.mock.method(ctx.rpc, "register");
+  const stop = await plugin.setup(ctx);
+  t.after(() => stop?.());
+  const status = () => register.mock.calls[0].arguments[1].status({ sessionID: "s" });
+  assert.equal((await status()).limit, 100_000);
+  method = "key";
+  change.resolve();
+  await settle();
+  assert.equal((await status()).limit, 300_000);
+});
+
+test("a switch during startup is seen and a failed model reload can retry", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "auto-compact-switch-"));
+  process.env.HOME = process.env.USERPROFILE = directory;
+  t.after(() => {
+    process.env.HOME = process.env.USERPROFILE = home;
+    rmSync(directory, { recursive: true });
+  });
+  const ctx = fakeContext({ async *subscribe() {}, compact: t.mock.fn() });
+  ctx.options = { sidebar: true, subscriptions: { "anthropic/*": { threshold: 100_000, input: 400_000 } } };
+  let method = "oauth";
+  const events = new EventTarget();
+  const next = () => new Promise(resolve => events.addEventListener("switch", resolve, { once: true }));
+  ctx.event.subscribe = async function* ({ types }) {
+    if (!types.includes("credential.switched")) return;
+    for (const type of ["credential.switched", "credential.updated"]) {
+      await next();
+      yield { type, data: { integrationID: "anthropic" } };
+    }
+  };
+  ctx.integration = { connection: { active: async () => ({ type: "credential", method }) } };
+  ctx.model.transform = async () => {
+    method = "key";
+    events.dispatchEvent(new Event("switch"));
+  };
+  let fail = true;
+  ctx.model.reload = t.mock.fn(async () => {
+    if (fail) throw new Error("unavailable");
+  });
+  const register = t.mock.method(ctx.rpc, "register");
+  const stop = await plugin.setup(ctx);
+  t.after(() => stop?.());
+  await settle();
+  assert.equal(ctx.model.reload.mock.callCount(), 1);
+  fail = false;
+  events.dispatchEvent(new Event("switch"));
+  await settle();
+  assert.equal(ctx.model.reload.mock.callCount(), 2);
+  const { status } = register.mock.calls[0].arguments[1];
+  assert.equal((await status({ sessionID: "s" })).limit, 300_000);
+});
+
+test("switching accounts changes both limits, even for the same model and session", async (t) => {
+  const ctx = fakeContext({ async *subscribe() {}, compact: t.mock.fn() });
+  const astra = { providerID: "openai", id: "gpt-6.3-astra-fast" };
+  ctx.options = {
+    sidebar: true,
+    idle: { min: 40_000, share: "30%" },
+    models: { "openai/gpt-6.3-astra*": { input: 272_000, threshold: 220_000 } },
+    subscriptions: { "openai/gpt-6.3-astra*": { input: 400_000, threshold: "75%" } },
+  };
+  let method = "oauth";
+  ctx.integration = { connection: { active: async () => ({ type: "credential", method }) } };
+  const changes = Promise.withResolvers();
+  ctx.event.subscribe = async function* ({ types }) {
+    if (!types.includes("credential.switched")) return;
+    await changes.promise;
+    yield { type: "credential.switched", data: { integrationID: "openai" } };
+  };
+  ctx.session.get = async () => ({ location: ctx.location, model: astra, time: {} });
+  const source = { limit: { context: 1_050_000, input: 922_000, output: 128_000 } };
+  let transform;
+  ctx.model.transform = async (callback) => { transform = callback; };
+  ctx.model.reload = t.mock.fn();
+  ctx.model.list = async () => {
+    const draft = { ...astra, limit: { context: 400_000, input: 272_000, output: 128_000 } };
+    transform({
+      list: () => [draft], get: () => draft,
+      provider: { get: () => ({ models: new Map([[astra.id, source]]) }) },
+    });
+    return { data: [draft] };
+  };
+  const register = t.mock.method(ctx.rpc, "register");
+  const stop = await plugin.setup(ctx);
+  t.after(() => stop?.());
+  const status = () => register.mock.calls[0].arguments[1].status({ sessionID: "s" });
+  const list = () => register.mock.calls[0].arguments[1].models({ sessionID: "s" });
+  assert.equal((await status()).window, 400_000);
+  assert.equal((await status()).min, 120_000);
+  assert.equal((await status()).limit, 300_000);
+  assert.deepEqual(await list(), [{
+    ...astra, account: "Subscription", window: 400_000, limit: 300_000, min: 120_000, lifetime: 1_800_000,
+    waitForSubagents: false,
+  }]);
+  assert.equal((await ctx.model.list()).data[0].limit.context, 528_000);
+  method = "key";
+  changes.resolve();
+  await settle();
+  assert.equal(ctx.model.reload.mock.callCount(), 1);
+  assert.equal((await status()).window, 272_000);
+  assert.equal((await status()).min, 81_600);
+  assert.equal((await status()).limit, 220_000);
+  assert.deepEqual(await list(), [{
+    ...astra, account: "API key", window: 272_000, limit: 220_000, min: 81_600, lifetime: 1_800_000,
+    waitForSubagents: false,
+  }]);
+});
+
+test("the dialog reads only compaction settings for enabled chat models in one lookup", async (t) => {
+  const readModels = t.mock.fn(async () => ({ data: [
+    { ...model, name: "Opus", type: "chat", limit: { context: 528_000, input: 400_000 },
+      settings: { cache: { ttl: "1h" }, headers: { private: "not for display" } } },
+    { providerID: "local", id: "small", limit: { context: 0 } },
+    { ...model, id: "disabled", enabled: false, limit: { context: 1 } },
+    { ...model, id: "image", type: "image", limit: { context: 1 } },
+  ] }));
+  const compact = t.mock.fn();
+  const ctx = fakeContext({ async *subscribe() {}, compact, readModels });
+  ctx.options = {
+    sidebar: true, idle: { share: "30%", min: 40_000 },
+    models: { "anthropic/*": { threshold: "80%", max: 320_000 }, "local/*": { idle: false, waitForSubagents: true } },
+  };
+  const register = t.mock.method(ctx.rpc, "register");
+  const stop = await plugin.setup(ctx);
+  t.after(() => stop?.());
+  const { models } = register.mock.calls[0].arguments[1];
+  assert.equal(readModels.mock.callCount(), 0);
+  assert.deepEqual(await models({ sessionID: "s" }), [
+    { ...model, name: "Opus", window: 400_000, limit: 320_000, min: 120_000, lifetime: 3_600_000, waitForSubagents: false },
+    { providerID: "local", id: "small", limit: 300_000, waitForSubagents: true },
+  ]);
+  assert.equal(readModels.mock.callCount(), 1);
+  assert.equal(compact.mock.callCount(), 0);
+});
+
+test("a disabled sidebar or a session outside this location cannot list model settings", async (t) => {
+  for (const sidebar of [true, false]) {
+    const readModels = t.mock.fn();
+    const ctx = fakeContext({ async *subscribe() {}, compact: t.mock.fn(), readModels });
+    ctx.options = { sidebar };
+    if (sidebar) ctx.session.get = async () => ({ time: {}, location: { directory: "/other" }, model });
+    const register = t.mock.method(ctx.rpc, "register");
+    const stop = await plugin.setup(ctx);
+    t.after(() => stop?.());
+    assert.deepEqual(await register.mock.calls[0].arguments[1].models({ sessionID: "s" }), []);
+    assert.equal(readModels.mock.callCount(), 0);
+  }
+});
+
+test("recovery and the sidebar use the same idle share of the input window", async (t) => {
+  const sentAt = Date.now() - 60_000;
+  const session = { model, location: { directory: "/work" }, time: { idle: sentAt + 1000 } };
+  const ctx = fakeContext({
+    async *subscribe() {},
+    compact: t.mock.fn(),
+    readModels: async () => ({ data: [{ ...model, limit: { context: 528_000, input: 400_000 } }] }),
+  });
+  ctx.options = { sidebar: true, idle: { min: 40_000, share: "30%" } };
+  ctx.session.list = async () => ({ data: ["at", "below"].map(id => ({ ...session, id, outcome: "succeeded" })) });
+  ctx.session.get = async () => session;
+  ctx.session.context = async ({ sessionID }) => [{
+    type: "assistant", model, time: { created: sentAt },
+    tokens: { input: sessionID === "at" ? 120_000 : 119_999, output: 0, cache: { read: 0, write: 0 } },
+  }];
+  const register = t.mock.method(ctx.rpc, "register");
+  const stop = await plugin.setup(ctx);
+  t.after(() => stop?.());
+  await settle();
+  const { status } = register.mock.calls[0].arguments[1];
+  assert.equal((await status({ sessionID: "below" })).idleAt, undefined);
+  const at = await status({ sessionID: "at" });
+  assert.equal(at.min, 120_000);
+  assert.equal(at.idleAt, sentAt + 270_000);
+});
 
 test("a reload restores the original idle deadline without replaying a turn", async (t) => {
   const now = Date.now();
@@ -80,6 +269,68 @@ test("a reload restores the original idle deadline without replaying a turn", as
     assert.equal(status.idleAt, sessionID === "idle" ? sentAt + 270_000 : undefined, sessionID);
   }
   assert.equal(compact.mock.callCount(), 0);
+});
+
+test("a reload only recovers replies that belong to the active account", async (t) => {
+  const now = Date.now();
+  const compact = t.mock.fn();
+  const ctx = fakeContext({
+    async *subscribe({ types }) {
+      if (!types.includes("session.step.ended")) return;
+      yield { type: "session.step.ended", data: { ...largeTurn[2].data, assistantMessageID: "reply" } };
+      yield largeTurn[3];
+    },
+    compact,
+  });
+  ctx.options = { sidebar: true, subscriptions: { "anthropic/*": { threshold: "70%" } } };
+  ctx.integration = { connection: { active: async () => ({ type: "credential", id: "current", method: "key" }) } };
+  const session = { model, location: ctx.location, time: { idle: now - 1000 }, outcome: "succeeded" };
+  ctx.session.list = async () => ({ data: ["current", "other"].map(id => ({ ...session, id })) });
+  ctx.session.get = async () => session;
+  ctx.session.context = async ({ sessionID }) => [{
+    type: "assistant", id: "reply", model, time: { created: now - 5000 }, credentialID: sessionID,
+    tokens: { input: 200_000, output: 0, cache: { read: 0, write: 0 } },
+  }];
+  const register = t.mock.method(ctx.rpc, "register");
+  const stop = await plugin.setup(ctx);
+  t.after(() => stop?.());
+  await settle();
+  const { status } = register.mock.calls[0].arguments[1];
+  assert.ok((await status({ sessionID: "current" })).idleAt);
+  assert.equal((await status({ sessionID: "other" })).idleAt, undefined);
+  assert.equal(compact.mock.callCount(), 0);
+});
+
+test("subscription windows respect smaller models and leave API accounts alone", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "auto-compact-accounts-"));
+  process.env.HOME = process.env.USERPROFILE = directory;
+  t.after(() => {
+    process.env.HOME = process.env.USERPROFILE = home;
+    rmSync(directory, { recursive: true });
+  });
+  for (const method of ["oauth", "key", "unknown"]) {
+    const ctx = fakeContext({ async *subscribe() {}, compact: t.mock.fn() });
+    ctx.options = { subscriptions: { "anthropic/claude-*": { input: 400_000 } } };
+    ctx.integration = { connection: { active: async () => {
+      if (method === "unknown") throw new Error("unavailable");
+      return { type: "credential", method };
+    } } };
+    const small = { ...model, id: "claude-small", limit: { context: 200_000, output: 64_000 } };
+    const large = { ...model, limit: { context: 432_000, output: 128_000 } };
+    const drafts = new Map([[small.id, small], [large.id, large]]);
+    const sources = structuredClone(drafts);
+    sources.get(large.id).limit.context = 1_000_000;
+    ctx.model.transform = async (apply) => apply({
+      list: () => [...drafts.values()],
+      get: (_, id) => drafts.get(id),
+      provider: { get: () => ({ models: sources }) },
+    });
+    const stop = await plugin.setup(ctx);
+    t.after(() => stop?.());
+    assert.equal(small.limit.context, 200_000);
+    assert.equal(small.limit.input ?? small.limit.context, 200_000);
+    assert.equal(large.limit.input, method === "oauth" ? 400_000 : undefined);
+  }
 });
 
 test("the sidebar returns the active model override only when enabled", async (t) => {
@@ -180,4 +431,22 @@ test("a turn that starts while the last one is still checked is not compacted", 
   heldModels.resolve(models);
   await settle();
   assert.deepEqual(compacted, []);
+});
+
+test("a reloaded copy stops the one that never got its cleanup, so a turn is compacted once", async (t) => {
+  const compact = t.mock.fn();
+  const turnEnd = Promise.withResolvers();
+  const start = () => plugin.setup(fakeContext({
+    async *subscribe({ signal }) {
+      await turnEnd.promise;
+      if (!signal.aborted) yield* largeTurn;
+    },
+    compact,
+  }));
+  await start();
+  const stop = await start();
+  t.after(() => stop?.());
+  turnEnd.resolve(undefined);
+  await settle();
+  assert.equal(compact.mock.callCount(), 1);
 });
