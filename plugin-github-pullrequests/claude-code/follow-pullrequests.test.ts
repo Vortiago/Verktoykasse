@@ -12,7 +12,8 @@ function session({ isInteractive = true } = {}) {
   const timers: { tick: () => void, isCancelled: boolean }[] = []
   const app = {
     notices, commands, timers, view: null as PullRequestsView | null,
-    isDropped: false, isOffline: false, reviews: [] as object[],
+    isDropped: false, isOffline: false, reviews: [] as object[], checks: [] as object[],
+    files: {} as Record<string, string>,
   }
   const $ = {
     prompt: {
@@ -25,13 +26,16 @@ function session({ isInteractive = true } = {}) {
     process: {
       async run(argv: readonly string[]) {
         commands.push(argv)
+        if (argv[1] === "api") return { exitCode: 0, stderr: "", stdout: "the log" }
         if (app.isOffline) return { exitCode: 1, stdout: "", stderr: "offline" }
         return { exitCode: 0, stderr: "", stdout: JSON.stringify({
           title: "Add a thing", state: "OPEN", isDraft: true, createdAt: new Date().toISOString(),
-          headRefOid: "a", comments: [], reviews: app.reviews, statusCheckRollup: [],
+          headRefOid: "a", comments: [], reviews: app.reviews, statusCheckRollup: app.checks,
         }) }
       },
     },
+    session: { info: async () => ({ scratchpadDir: "/scratchpad" }) },
+    fs: { async write(path: string, text: string) { app.files[path] = text } },
     clock: {
       every(_ms: number, tick: () => void) {
         const timer = { tick, isCancelled: false }
@@ -92,6 +96,16 @@ test("a notice can enter a running turn, and a refused one is sent again", async
   app.isDropped = false
   await app.minute()
   assert.deepEqual(app.notices, [{ text: `Automatic GitHub update for ${url}:\n- 1 new review or discussion update.`, wait: false }])
+})
+
+test("the log of a failing check is a file in the scratchpad of the session", async () => {
+  const app = session()
+  app.checks.push({ workflowName: "gate", name: "lint", conclusion: "FAILURE", completedAt: "now",
+    detailsUrl: "https://github.com/octo/repo/actions/runs/7/job/34" })
+  await app.start()
+  await app.tool({ text: url })
+  assert.deepEqual(app.files, { "/scratchpad/github-job-34.log": "the log" })
+  assert.match(app.notices[0].text, /- gate\/lint, log: \/scratchpad\/github-job-34\.log$/)
 })
 
 test("a GitHub problem shows until the next good read", async () => {

@@ -2,6 +2,7 @@ import { pullRequestRef } from "./links.ts"
 
 const FIELDS = "title,state,isDraft,createdAt,headRefOid,comments,reviews"
 const CHECKS = "statusCheckRollup"
+const JOB_URL = /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+\/job\/(\d+)$/
 const MAX_CHECK_NAME = 80
 const FAILED = new Set(["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"])
 
@@ -13,7 +14,15 @@ export interface PullRequest {
   state: PullRequestState
 }
 
-export type GitHubEvent = { id: string; kind: "review" } | { id: string; kind: "ci"; name: string }
+export type GitHubEvent = { id: string; kind: "review" } | FailedCheck
+
+export interface FailedCheck {
+  id: string
+  kind: "ci"
+  name: string
+  /** Only a GitHub Actions job has one. */
+  jobID?: string
+}
 
 /** Runs `gh` with these arguments and returns its output. */
 export type GitHubCommand = (args: string[], signal?: AbortSignal) => Promise<string>
@@ -28,7 +37,7 @@ interface Details {
   comments: { url: string }[]
   reviews: { id: string; submittedAt: string | null }[]
   /** A check run has a name and a conclusion. A commit status has a context and a state. */
-  statusCheckRollup?: ({ workflowName?: string; name: string; conclusion: string; completedAt: string } |
+  statusCheckRollup?: ({ workflowName?: string; name: string; conclusion: string; completedAt: string; detailsUrl: string } |
     { context: string; state: string; startedAt: string })[] | null
 }
 
@@ -74,6 +83,10 @@ function failedChecks({ headRefOid, statusCheckRollup }: Details): GitHubEvent[]
       ? [check.context, check.state, check.startedAt]
       : [[check.workflowName, check.name].filter(Boolean).join("/"), check.conclusion, check.completedAt]
     if (!FAILED.has(result)) return []
-    return [{ id: `check:${headRefOid}:${label}:${at}`, kind: "ci" as const, name: oneLine(label).slice(0, MAX_CHECK_NAME) }]
+    const [, jobID] = ("detailsUrl" in check && JOB_URL.exec(check.detailsUrl)) || []
+    return [{
+      id: `check:${headRefOid}:${label}:${at}`, kind: "ci" as const, name: oneLine(label).slice(0, MAX_CHECK_NAME),
+      ...(jobID ? { jobID } : {}),
+    }]
   })
 }

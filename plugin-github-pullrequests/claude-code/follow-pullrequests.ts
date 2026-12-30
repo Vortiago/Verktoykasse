@@ -1,6 +1,7 @@
 // Connects the monitor to one Claude Code session.
 import type { EngineInterface, ToolCallResult } from "claude-code"
 import { readPullRequest } from "../scripts/github.ts"
+import { logFileName, readFailedSteps } from "../scripts/job-log.ts"
 import { resultLinks } from "../scripts/links.ts"
 import { createMonitor, NOTHING_FOLLOWED, POLL_MS, type Followed } from "../scripts/monitor.ts"
 import { ghCommand } from "./gh.ts"
@@ -52,6 +53,13 @@ export function attachPullRequests($: EngineInterface, follower: PullRequestFoll
     load: async () => await saved.load() ?? NOTHING_FOLLOWED,
     change: (_session, edit) => change(view => ({ ...view, ...edit(view) })),
     read: (url, signal) => readPullRequest(url, signal, ghCommand($)),
+    async saveLog(url, jobID, signal) {
+      const { scratchpadDir } = await $.session.info()
+      if (!scratchpadDir) throw new Error("This session has no scratchpad")
+      const path = `${scratchpadDir}/${logFileName(jobID)}`
+      await $.fs.write(path, await readFailedSteps(url, jobID, signal, ghCommand($)))
+      return path
+    },
     // It enters a running turn at the next step, and starts a turn in an idle session.
     notify: async (_session, text) => (await $.prompt.submit({ text, wait: false })).drop === undefined,
     update: (_session, _changed, problem) => void change(view => ({ ...view, problem })),

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setImmediate } from "node:timers/promises"
@@ -12,6 +12,7 @@ import type { WireList } from "./rpc.ts"
 const home = mkdtempSync(join(tmpdir(), "opencode-pullrequests-"))
 process.env.HOME = home
 process.env.USERPROFILE = home
+process.env.TMPDIR = process.env.TEMP = home
 after(() => rmSync(home, { recursive: true, force: true }))
 
 const url = "https://github.com/octo/repo/pull/12"
@@ -79,7 +80,7 @@ async function start(
       },
     },
   }
-  const stop = await followPullRequests(ctx as unknown as Context, read)
+  const stop = await followPullRequests(ctx as unknown as Context, read, async () => "the log")
   let stopped: Promise<void> | undefined
   const shutdown = () => stopped ??= (async () => { await stop?.(); await writer.close() })()
   t.after(shutdown)
@@ -106,7 +107,7 @@ const linkEvent = { content: [{ type: "text", text: url }] }
 test("a child's creation shows on the parent and delivers one synthetic notice that can steer or resume it", async t => {
   const app = await start(t, async found => ({
     ...await readOpened(found),
-    events: [{ id: "comment:1", kind: "review" }, { id: "check:1", kind: "ci", name: "gate/lint" }],
+    events: [{ id: "comment:1", kind: "review" }, { id: "check:1", kind: "ci", name: "gate/lint", jobID: "34" }],
   }))
   app.contexts.set(app.childID, [
     { id: "user", type: "user", time: { created: 1 }, text: otherURL },
@@ -115,9 +116,11 @@ test("a child's creation shows on the parent and delivers one synthetic notice t
   await app.emit("session.tool.success", app.childID, linkEvent, { directory: "/elsewhere" })
   assert.deepEqual(app.contextReads, [])
   await app.emit("session.tool.success", app.childID, linkEvent)
+  // The log is a real file, so the look needs more than one turn of the event loop.
+  await t.waitFor(() => assert.ok(app.updates.length > 0))
   assert.deepEqual(await app.list(), { pullRequests: [opened] })
   assert.deepEqual(await app.list(app.childID), { pullRequests: [] })
-  assert.ok(app.updates.length > 0 && app.updates.every(id => id === app.rootID))
+  assert.ok(app.updates.every(id => id === app.rootID))
   assert.equal(app.notifications.length, 1)
   const update = app.notifications[0]
   assert.equal(update.sessionID, app.rootID)
@@ -126,7 +129,8 @@ test("a child's creation shows on the parent and delivers one synthetic notice t
   assert.equal(update.resume, true)
   assert.equal(update.metadata?.sidecar, true)
   assert.match(update.text, /1 new review or discussion update/)
-  assert.match(update.text, /1 new failing CI check: gate\/lint/)
+  assert.match(update.text, /1 new failing CI check:\n  - gate\/lint, log: /)
+  assert.equal(readFileSync(join(home, "opencode", "github-job-34.log"), "utf8"), "the log")
 })
 
 test("a tool call counts from its start, and a command that fails afterwards still created its pull request", async t => {

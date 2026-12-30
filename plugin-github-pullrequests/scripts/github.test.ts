@@ -6,7 +6,8 @@ const url = "https://github.com/octo/repo/pull/12"
 const head = "a".repeat(40)
 const comment = (id: number) => ({ id: "IC_x", url: `${url}#issuecomment-${id}`, body: "text" })
 const check = (name: string, conclusion: string, completedAt = "now") =>
-  ({ __typename: "CheckRun", workflowName: "gate", name, conclusion, completedAt })
+  ({ __typename: "CheckRun", workflowName: "gate", name, conclusion, completedAt,
+    detailsUrl: "https://github.com/octo/repo/actions/runs/7/job/34" })
 const fixture = {
   title: "A test\nPR", state: "OPEN", isDraft: true, createdAt: "2026-12-30T08:00:00Z", headRefOid: head,
   comments: [comment(1)],
@@ -39,7 +40,7 @@ test("one gh command reads the state, the reviews and the failed checks", async 
       // Inline comments arrive as a review without a body.
       { id: "review:PRR_4", kind: "review" },
       { id: "review:PRR_5", kind: "review" },
-      { id: `check:${head}:gate/lint:now`, kind: "ci", name: "gate/lint" },
+      { id: `check:${head}:gate/lint:now`, kind: "ci", name: "gate/lint", jobID: "34" },
       { id: `check:${head}:deploy:now`, kind: "ci", name: "deploy" },
     ],
     incomplete: false,
@@ -75,6 +76,14 @@ test("a check name is one short line, also without a workflow", async () => {
     { ...check(`lint\n${"x".repeat(200)}`, "FAILURE"), workflowName: "" },
   ] }))
   assert.deepEqual(events.map(event => event.kind === "ci" && event.name), [`lint ${"x".repeat(75)}`])
+})
+
+test("only a GitHub Actions job has a log", async () => {
+  const { events } = await readPullRequest(url, undefined, answer({ comments: [], reviews: [], statusCheckRollup: [
+    { ...check("scan", "FAILURE"), detailsUrl: "https://elsewhere.test/actions/runs/7/job/34" },
+    { ...check("odd", "FAILURE"), detailsUrl: "https://github.com/octo/repo/actions/runs/7/job/34/../../x" },
+  ] }))
+  assert.deepEqual(events.map(event => "jobID" in event), [false, false])
 })
 
 test("rejects a bad reference before invoking gh, and an answer that is no pull request", async () => {

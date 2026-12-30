@@ -1,4 +1,5 @@
-import { homedir } from "node:os"
+import { mkdir, writeFile } from "node:fs/promises"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
@@ -7,6 +8,7 @@ import { claimLocation } from "../sidecar-core/ownership.ts"
 import { reminderMetadata } from "../sidecar-core/reminder.ts"
 import { isOwnRootSession } from "../sidecar-core/session.ts"
 import { readPullRequest, type ReadPullRequest } from "../scripts/github.ts"
+import { logFileName, readFailedSteps } from "../scripts/job-log.ts"
 import { resultLinks } from "../scripts/links.ts"
 import { createMonitor, POLL_MS, type Followed } from "../scripts/monitor.ts"
 import { gh } from "./gh.ts"
@@ -31,8 +33,9 @@ export default Plugin.define({
 })
 
 const readWithGh: ReadPullRequest = (url, signal) => readPullRequest(url, signal, gh)
+const readLogWithGh = (url: string, jobID: string, signal: AbortSignal) => readFailedSteps(url, jobID, signal, gh)
 
-export async function followPullRequests(ctx: Context, read = readWithGh) {
+export async function followPullRequests(ctx: Context, read = readWithGh, readLog = readLogWithGh) {
   const { directory, workspaceID } = ctx.location
   const { signal, takeOver, release } = claimLocation(ID, ctx.location)
   const workspace = workspaceID === undefined ? "local" : `workspace-${encodeURIComponent(workspaceID)}`
@@ -97,6 +100,15 @@ export async function followPullRequests(ctx: Context, read = readWithGh) {
       // The new list goes first, so a stop in between only asks GitHub once more.
       if (after.requests !== before.requests) requests.save(sessionID, { seen: [], data: after.requests })
       if (after.candidates !== before.candidates) candidates.save(sessionID, { seen: [], data: after.candidates })
+    },
+    async saveLog(url, jobID, stop) {
+      const log = await readLog(url, jobID, stop)
+      // The temporary folder of OpenCode, which an agent reads without asking.
+      const folder = join(tmpdir(), "opencode")
+      await mkdir(folder, { recursive: true })
+      const path = join(folder, logFileName(jobID))
+      await writeFile(path, log, { mode: 0o600 })
+      return path
     },
     async notify(sessionID, text, stop) {
       if (!(await follows(sessionID, stop))) return false

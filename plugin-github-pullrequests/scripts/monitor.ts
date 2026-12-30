@@ -1,4 +1,4 @@
-import type { GitHubEvent, PullRequest, ReadPullRequest } from "./github.ts"
+import type { FailedCheck, GitHubEvent, PullRequest, ReadPullRequest } from "./github.ts"
 
 interface Entry {
   pullRequest: PullRequest
@@ -23,6 +23,8 @@ interface MonitorHost {
   load(sessionID: string): Followed | Promise<Followed>
   /** Applies the change to the newest saved value, because links can arrive during a poll. */
   change(sessionID: string, change: (followed: Followed) => Followed): Promise<unknown>
+  /** Saves why the job failed, and returns the path of the file. */
+  saveLog(url: string, jobID: string, signal: AbortSignal): Promise<string>
   notify(sessionID: string, text: string, signal: AbortSignal): Promise<boolean>
   update(sessionID: string, changed: boolean, problem?: string): void
   read: ReadPullRequest
@@ -34,11 +36,11 @@ export const NOTHING_FOLLOWED: Followed = { requests: {}, candidates: {} }
 const CLOCK_SLACK_MS = 60_000
 const CANDIDATE_MS = 10 * 60_000
 /** How many failing checks a notice names. */
-const MAX_NAMES = 5
+const MAX_NAMED = 5
 const READ_PROBLEM = "Some GitHub data could not be read. Check gh access."
 const NOTIFY_PROBLEM = "Could not notify this session. The update will be retried."
 
-export function createMonitor({ load, change, notify, update, read }: MonitorHost, signal: AbortSignal) {
+export function createMonitor({ load, change, saveLog, notify, update, read }: MonitorHost, signal: AbortSignal) {
   const active = new Map<string, { controller: AbortController; work: Promise<void> }>()
 
   /** Follows the links that their tool call created. */
@@ -115,12 +117,32 @@ export function createMonitor({ load, change, notify, update, read }: MonitorHos
   /** Returns the problem, if there is one. */
   async function sendPending(sessionID: string, url: string, entry: Entry, stop: AbortSignal) {
     if (!entry.pending.length) return
+    const text = await notice(url, entry.pending, stop)
+    if (stop.aborted) return
     try {
-      if (!await notify(sessionID, notice(url, entry.pending), stop) || stop.aborted) return
+      if (!await notify(sessionID, text, stop) || stop.aborted) return
     } catch {
       return NOTIFY_PROBLEM
     }
     await save(sessionID, url, { ...entry, pending: [], notified: [...entry.notified, ...entry.pending.map(({ id }) => id)] })
+  }
+
+  async function notice(url: string, events: GitHubEvent[], stop: AbortSignal) {
+    const failures = events.filter(event => event.kind === "ci")
+    const reviews = events.length - failures.length
+    const lines = [`Automatic GitHub update for ${url}:`]
+    if (reviews) lines.push(`- ${reviews} new review or discussion ${reviews === 1 ? "update" : "updates"}.`)
+    if (failures.length) {
+      lines.push(`- ${failures.length} new failing CI ${failures.length === 1 ? "check" : "checks"}:`)
+      lines.push(...await Promise.all(failures.slice(0, MAX_NAMED).map(check => describe(url, check, stop))))
+      if (failures.length > MAX_NAMED) lines.push(`  - and ${failures.length - MAX_NAMED} more`)
+    }
+    return lines.join("\n")
+  }
+
+  async function describe(url: string, { name, jobID }: FailedCheck, stop: AbortSignal) {
+    const path = jobID && await saveLog(url, jobID, stop).catch(() => undefined)
+    return `  - ${name}${path ? `, log: ${path}` : ""}`
   }
 
   return {
@@ -142,17 +164,4 @@ function collect(before: Entry, observed: Awaited<ReturnType<ReadPullRequest>>):
     if (!notified.has(event.id)) pending.set(event.id, event)
   }
   return { pullRequest: observed.pullRequest, notified: before.notified, pending: [...pending.values()] }
-}
-
-function notice(url: string, events: GitHubEvent[]) {
-  const failures = events.flatMap(event => event.kind === "ci" ? [event.name] : [])
-  const reviews = events.length - failures.length
-  const lines = [`Automatic GitHub update for ${url}:`]
-  if (reviews) lines.push(`- ${reviews} new review or discussion ${reviews === 1 ? "update" : "updates"}.`)
-  if (failures.length) {
-    const more = failures.length - MAX_NAMES
-    const names = failures.slice(0, MAX_NAMES).join(", ") + (more > 0 ? ` and ${more} more` : "")
-    lines.push(`- ${failures.length} new failing CI ${failures.length === 1 ? "check" : "checks"}: ${names}.`)
-  }
-  return lines.join("\n")
 }

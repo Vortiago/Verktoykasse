@@ -8,7 +8,7 @@ const url = link(12)
 const NOW = 1_000_000_000
 const MINUTE = 60_000
 const review: GitHubEvent = { id: "comment:1", kind: "review" }
-const failed: GitHubEvent = { id: "check:1", kind: "ci", name: "gate/lint" }
+const failed: GitHubEvent = { id: "check:1", kind: "ci", name: "gate/lint", jobID: "34" }
 
 function fixture(t: TestContext) {
   t.mock.timers.enable({ apis: ["Date"], now: NOW })
@@ -16,6 +16,7 @@ function fixture(t: TestContext) {
   const notices: { sessionID: string; text: string }[] = []
   const updates: { changed: boolean; problem?: string }[] = []
   const reads: string[] = []
+  const logs: string[] = []
   const github = {
     state: "open" as PullRequestState, events: [] as GitHubEvent[],
     createdAt: NOW, incomplete: false, isOffline: false,
@@ -32,6 +33,10 @@ function fixture(t: TestContext) {
     load, read,
     async change(sessionID: string, change: (followed: Followed) => Followed) { saved.set(sessionID, change(load(sessionID))) },
     update: (_sessionID: string, changed: boolean, problem?: string) => { updates.push({ changed, problem }) },
+    async saveLog(_url: string, jobID: string) {
+      logs.push(jobID)
+      return `/tmp/${jobID}.log`
+    },
     async notify(sessionID: string, text: string) {
       if (inbox.isClosed) throw new Error("Session inbox unavailable")
       notices.push({ sessionID, text })
@@ -39,7 +44,7 @@ function fixture(t: TestContext) {
     },
   }
   return {
-    host, notices, updates, reads, github, inbox, load,
+    host, notices, updates, reads, logs, github, inbox, load,
     urls: () => Object.keys(load("session").requests),
     start: (changes: Partial<typeof host> = {}) => createMonitor({ ...host, ...changes }, new AbortController().signal),
     later: (ms: number) => t.mock.timers.setTime(Date.now() + ms),
@@ -132,7 +137,7 @@ test("deduplicates notices across restarts and polls", async t => {
   f.github.events = [review, failed]
   await Promise.all([monitor.poll("session"), monitor.poll("session")])
   assert.equal(f.notices.length, 1)
-  assert.match(f.notices[0].text, /1 new review.*\n- 1 new failing CI check: gate\/lint\.$/)
+  assert.match(f.notices[0].text, /1 new review.*\n- 1 new failing CI check:\n  - gate\/lint, log: \/tmp\/34\.log$/)
 
   const reloaded = f.start()
   f.github.state = "merged"
@@ -151,7 +156,16 @@ test("a notice names the first five failing checks", async t => {
   const monitor = f.start()
   f.github.events = Array.from({ length: 7 }, (_, index) => ({ id: `check:${index}`, kind: "ci", name: `test ${index}` }))
   await monitor.found("session", [url], call())
-  assert.match(f.notices[0].text, /- 7 new failing CI checks: test 0, test 1, test 2, test 3, test 4 and 2 more\.$/)
+  assert.match(f.notices[0].text, /- 7 new failing CI checks:\n  - test 0\n(  - test \d\n){4}  - and 2 more$/)
+  assert.deepEqual(f.logs, [])
+})
+
+test("a log that cannot be saved does not hold back the notice", async t => {
+  const f = fixture(t)
+  f.github.events = [failed]
+  await f.start({ saveLog: async () => { throw new Error("No access") } }).found("session", [url], call())
+  assert.match(f.notices[0].text, /CI check:\n  - gate\/lint$/)
+  assert.equal(f.updates.at(-1)?.problem, undefined)
 })
 
 test("retries a saved notice even if the check clears or GitHub is unavailable", async t => {
