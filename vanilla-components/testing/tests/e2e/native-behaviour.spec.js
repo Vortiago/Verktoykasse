@@ -5,12 +5,12 @@
 import { test, expect } from "@playwright/test";
 
 test.beforeEach(async ({ page }) => {
-  await page.goto("/preview.html");
+  // The catalogue mounts its default component in the background. In WebKit,
+  // that pending stylesheet can keep a test component's loaded sheet from applying.
+  await page.goto("/testing/fixtures/native-behaviour.html");
   await page.evaluate(() => {
-    const host = document.createElement("div");
-    host.id = "host";
+    const host = /** @type {HTMLElement} */ (document.getElementById("host"));
     Object.assign(host.style, { position: "fixed", left: "400px", top: "300px" });
-    document.body.append(host);
   });
 });
 
@@ -253,11 +253,14 @@ test("a filling collapsible panel still scrolls its own body", async ({ page }) 
     const host = /** @type {HTMLElement} */ (document.getElementById("host"));
     Object.assign(host.style, { display: "flex", flexDirection: "column", height: "200px" });
     host.append(el);
-    return { panel: el.offsetHeight, client: bodyEl.clientHeight, scroll: bodyEl.scrollHeight };
+    const geometry = { panel: el.offsetHeight, client: bodyEl.clientHeight, scroll: bodyEl.scrollHeight };
+    bodyEl.scrollTop = 100;
+    return { ...geometry, bodyScrollTop: bodyEl.scrollTop };
   });
   expect(box.panel, "the panel fills its column").toBe(200);
   expect(box.client).toBeLessThan(200);
   expect(box.scroll).toBeGreaterThan(900);
+  expect(box.bodyScrollTop, "the body itself scrolls").toBe(100);
 });
 
 test("a checklist row exposes its state, and reports a toggle", async ({ page }) => {
