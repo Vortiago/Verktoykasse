@@ -1,13 +1,12 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
+  answerEntries,
   clip,
-  findToolInput,
   firstAndNewest,
   priorInputs,
-  questionAnswers,
   toolPart,
-  userMessages,
+  userEntries,
   withoutCredentials,
   type Message,
 } from "../evidence.ts"
@@ -25,6 +24,8 @@ const call = (id: string, name: string, input: Record<string, unknown>, text?: s
   state: text === undefined ? { status: "running", input } : { status: "completed", input, content: [{ type: "text", text }] },
 })
 
+const userMessages = (messages: Message[]) => userEntries(messages).map(({ message }) => message)
+
 test("takes the user's messages, and not assistant text or synthetic messages", () => {
   const messages: Message[] = [
     user("1", "Fix the bug"),
@@ -40,7 +41,7 @@ test("takes the user's messages, and not assistant text or synthetic messages", 
 test("counts an answer to the question tool as the user's words", () => {
   const messages = [assistant("2", call("c1", "question", { questions: [] }, 'User answered "Push it?" = "Yes"'))]
   assert.deepEqual(userMessages(messages), ['[answer to a question] User answered "Push it?" = "Yes"'])
-  assert.deepEqual(questionAnswers(messages), userMessages(messages))
+  assert.deepEqual(answerEntries(messages), userEntries(messages))
 })
 
 test("keeps the selected options with their targets and a free-form answer, one question at a time", () => {
@@ -127,13 +128,6 @@ test("finds the full input of the call under review", () => {
   assert.equal(toolPart(messages, source)?.name, "shell")
   assert.deepEqual(toolPart(messages, source)?.state?.input, { command: "npm ci", workdir: "app" })
   assert.equal(toolPart(messages, { ...source, id: "z" }), undefined)
-})
-
-test("a history reader with only a call id can identify a unique input, never an ambiguous one", () => {
-  const first = assistant("1", call("a", "shell", { command: "npm test" }))
-  const second = assistant("2", call("a", "shell", { command: "npm ci" }))
-  assert.deepEqual(findToolInput([first], "a"), { tool: "shell", input: { command: "npm test" } })
-  assert.equal(findToolInput([first, second], "a"), undefined)
 })
 
 test("marks what it cuts, and keeps both ends", () => {

@@ -3,11 +3,11 @@ import { test } from "node:test"
 import { groupPullRequests, olderLabel } from "./display.ts"
 import type { PullRequestState } from "./github.ts"
 
-const pr = (number: number, state?: PullRequestState) => ({ url: `https://github.com/octo/repo/pull/${number}`, state })
+const pr = (number: number, state: PullRequestState) => ({ url: `https://github.com/octo/repo/pull/${number}`, state })
 
 test("open work comes first, then the two newest finished pull requests", () => {
   const [one, two, three, four, five, six, seven] = [
-    pr(1, "merged"), pr(2, "open"), pr(3, "abandoned"), pr(4, "merged"), pr(5, "draft"), pr(6, "merged"), pr(7),
+    pr(1, "merged"), pr(2, "open"), pr(3, "abandoned"), pr(4, "merged"), pr(5, "draft"), pr(6, "merged"), pr(7, "open"),
   ]
   assert.deepEqual(groupPullRequests(Object.freeze([one, two, three, four, five, six, seven])), {
     visible: [two, five, seven, six, four],

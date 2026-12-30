@@ -13,7 +13,7 @@ import { isSameModel } from "./settings.js";
  *   `followed` is false for a session to leave alone, such as a subagent or an archived one.
  * @property {(model: ModelRef) => Promise<{ window: import("./limits.js").Window, ttl?: string } | undefined>} readModel
  * @property {(sessionID: string) => Promise<boolean>} hasRunningSubagent
- * @property {(sessionID: string, messageID: string) => Promise<{ model: ModelRef, sentAt: number } | undefined>} [readRequest]
+ * @property {(sessionID: string, messageID: string) => Promise<{ model: ModelRef, sentAt: number } | undefined>} readRequest
  * @property {(sessionID: string) => Promise<void>} compact Asks for a compaction and does not wait for it.
  * @property {(entry: Record<string, unknown> & { event: string }) => void} log
  */
@@ -212,7 +212,7 @@ export function createCompactor({ host, settingsFor, changed }) {
     async turnEnded(sessionID) {
       const reply = orphaned.get(sessionID);
       if (reply) {
-        const request = await host.readRequest?.(sessionID, reply.messageID);
+        const request = await host.readRequest(sessionID, reply.messageID);
         if (orphaned.get(sessionID) !== reply) return;
         orphaned.delete(sessionID);
         if (!request || switched.has(request.model.providerID)) return;

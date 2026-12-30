@@ -109,15 +109,6 @@ const MAX_RECENT_CALLS = 15
 const MAX_CALL_INPUT = 400
 const READ_ONLY_TOOLS = new Set(["read", "glob", "grep", "skill", "question"])
 
-// OpenCode can still have the previous history reader in memory while it loads a local edit.
-export function userMessages(messages: readonly Message[]): UserMessage[] {
-  return userEntries(messages).map(({ message }) => message)
-}
-
-export function questionAnswers(messages: readonly Message[]): UserMessage[] {
-  return answerEntries(messages).map(({ message }) => message)
-}
-
 export function userEntries(messages: readonly Message[]): UserEntry[] {
   return messages.flatMap((message) => [
     ...typedText(message).map((text) => ({ message: text, time: message.time?.created })),
@@ -171,15 +162,13 @@ export function firstAndNewest<T>(messages: readonly T[], limit: number): T[] {
 }
 
 /** Call ids can repeat across assistant messages. */
-export function toolPart(messages: readonly Message[], source?: ToolSource | string) {
+export function toolPart(messages: readonly Message[], source?: ToolSource) {
   if (!source) return
-  const id = typeof source === "string" ? source : source.id
-  const scope = typeof source === "string" ? messages : messages.filter((message) => message.id === source.messageID)
-  const parts = scope.flatMap(toolParts).filter((part) => part.id === id)
+  const parts = messages.filter(({ id }) => id === source.messageID).flatMap(toolParts).filter(({ id }) => id === source.id)
   return parts.length === 1 ? parts[0] : undefined
 }
 
-export function findToolInput(messages: readonly Message[], source?: ToolSource | string) {
+export function findToolInput(messages: readonly Message[], source?: ToolSource) {
   const part = toolPart(messages, source)
   return part?.name ? { tool: part.name, input: part.state?.input } : undefined
 }

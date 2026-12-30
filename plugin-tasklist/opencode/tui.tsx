@@ -2,7 +2,7 @@
 // asks the server for the list, so it works against a remote server.
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import { ErrorBoundary, For, Show, createMemo, createSignal, on } from "solid-js"
-import { click } from "../sidecar-core/click.ts"
+import { OlderRows } from "../sidecar-core/older-rows.tsx"
 import { modelLabel } from "../sidecar-core/settings.js"
 import { useWatch } from "../sidecar-core/use-watch.tsx"
 import { watchSession } from "../sidecar-core/watch.ts"
@@ -23,40 +23,6 @@ function TaskRows(props: { tasks: WireTask[] }) {
   )
 }
 
-function OlderTasks(props: { tasks: WireTask[] }) {
-  const context = usePlugin()
-  const [expanded, setExpanded] = createSignal(false)
-  const [hovered, setHovered] = createSignal(false)
-  const toggle = () => { setExpanded(value => !value) }
-  context.keymap.layer(() => ({
-    mode: "global",
-    commands: [{
-      id: "tasklist-sidecar.toggle-older",
-      title: "Toggle older completed tasks",
-      group: "Tasks",
-      palette: true,
-      run: toggle,
-    }],
-  }))
-
-  return (
-    <box flexDirection="column" flexShrink={0}>
-      <text
-        selectable={false}
-        fg={hovered() ? context.theme.text.base : context.theme.text.muted}
-        onMouseOver={() => setHovered(true)}
-        onMouseOut={() => setHovered(false)}
-        onMouse={click(toggle)}
-      >
-        {olderLabel(props.tasks.length, expanded())}
-      </text>
-      <Show when={expanded()}>
-        <TaskRows tasks={props.tasks} />
-      </Show>
-    </box>
-  )
-}
-
 function Tasks(props: { readonly sessionID: string }) {
   const context = usePlugin()
   const rpc = context.client.rpc(TasklistSidecar)
@@ -72,9 +38,6 @@ function Tasks(props: { readonly sessionID: string }) {
       directory: path,
       read: async () => await rpc.list({ sessionID }, { location: { directory: path } }) as WireList,
       show: setList,
-      lost() {
-        // The server half may be absent, or the server may be down. Keep the last list.
-      },
     })
   })
 
@@ -89,7 +52,12 @@ function Tasks(props: { readonly sessionID: string }) {
         <Show when={list()?.tasks.length} fallback={<text fg={muted()}>No tasks</text>}>
           <TaskRows tasks={groups().visible} />
           <Show when={groups().older.length > 0 && listKey()} keyed>
-            <OlderTasks tasks={groups().older} />
+            <OlderRows
+              command={{ id: "tasklist-sidecar.toggle-older", title: "Toggle older completed tasks", group: "Tasks" }}
+              label={isExpanded => olderLabel(groups().older.length, isExpanded)}
+            >
+              <TaskRows tasks={groups().older} />
+            </OlderRows>
           </Show>
         </Show>
         <Show when={list()?.problem}>

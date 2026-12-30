@@ -1,4 +1,5 @@
-import type { FailedCheck, GitHubEvent, PullRequest, ReadPullRequest } from "./github.ts"
+import { readPullRequest, type FailedCheck, type GitHubCommand, type GitHubEvent, type PullRequest } from "./github.ts"
+import { readFailedSteps } from "./job-log.ts"
 
 interface Entry {
   pullRequest: PullRequest
@@ -23,11 +24,11 @@ interface MonitorHost {
   load(sessionID: string): Followed | Promise<Followed>
   /** Applies the change to the newest saved value, because links can arrive during a poll. */
   change(sessionID: string, change: (followed: Followed) => Followed): Promise<unknown>
-  /** Saves why the job failed, and returns the path of the file. */
-  saveLog(url: string, jobID: string, signal: AbortSignal): Promise<string>
+  /** Returns the path of a file that the main model can read. */
+  saveFile(name: string, text: string): Promise<string>
   notify(sessionID: string, text: string, signal: AbortSignal): Promise<boolean>
-  update(sessionID: string, changed: boolean, problem?: string): void
-  read: ReadPullRequest
+  update(sessionID: string, changed: boolean, problem?: string): void | Promise<void>
+  gh: GitHubCommand
 }
 
 export const POLL_MS = 60_000
@@ -40,15 +41,25 @@ const MAX_NAMED = 5
 const READ_PROBLEM = "Some GitHub data could not be read. Check gh access."
 const NOTIFY_PROBLEM = "Could not notify this session. The update will be retried."
 
-export function createMonitor({ load, change, saveLog, notify, update, read }: MonitorHost, signal: AbortSignal) {
+export function createMonitor({ load, change, saveFile, notify, update, gh }: MonitorHost, signal: AbortSignal) {
+  /** When GitHub says that a pull request was created. It never changes, so one answer serves every later call. */
+  const created = new Map<string, number>()
   const active = new Map<string, { controller: AbortController; work: Promise<void> }>()
+
+  const isCreatedBy = (url: string, { startedAt }: CallTime) => (created.get(url) ?? Infinity) >= startedAt - CLOCK_SLACK_MS
+
+  async function read(url: string, stop: AbortSignal) {
+    const observed = await readPullRequest(url, stop, gh).catch(() => undefined)
+    if (observed) created.set(url, observed.createdAt)
+    return observed
+  }
 
   /** Follows the links that their tool call created. */
   async function found(sessionID: string, urls: string[], time: CallTime) {
     let isNew = false
     await change(sessionID, followed => {
       // A link that already waits keeps the time of its first call.
-      const added = urls.filter(url => !followed.requests[url] && !followed.candidates[url])
+      const added = urls.filter(url => !followed.requests[url] && !followed.candidates[url] && isCreatedBy(url, time))
       isNew = added.length > 0
       if (!isNew) return followed
       return { ...followed, candidates: { ...followed.candidates, ...Object.fromEntries(added.map(url => [url, time])) } }
@@ -77,12 +88,11 @@ export function createMonitor({ load, change, saveLog, notify, update, read }: M
     let problem: string | undefined
     let changed = false
 
-    for (const [url, { startedAt, returnedAt }] of Object.entries(candidates)) {
-      const observed = await read(url, stop).catch(() => undefined)
+    for (const [url, time] of Object.entries(candidates)) {
+      const observed = await read(url, stop)
       if (stop.aborted) return
-      if (!observed && Date.now() - returnedAt < CANDIDATE_MS) continue
-      const isCreated = observed !== undefined && observed.createdAt >= startedAt - CLOCK_SLACK_MS
-      const entry = isCreated && collect({ pullRequest: observed.pullRequest, notified: [], pending: [] }, observed)
+      if (!observed && Date.now() - time.returnedAt < CANDIDATE_MS) continue
+      const entry = observed && isCreatedBy(url, time) && collect({ pullRequest: observed.pullRequest, notified: [], pending: [] }, observed)
       await change(sessionID, followed => {
         const { [url]: _, ...others } = followed.candidates
         return { requests: entry ? { ...followed.requests, [url]: entry } : followed.requests, candidates: others }
@@ -97,8 +107,8 @@ export function createMonitor({ load, change, saveLog, notify, update, read }: M
     for (const [url, before] of Object.entries(requests)) {
       if (stop.aborted) return
       // A merged pull request is final. Only its last notice can still be waiting.
-      if (before.pullRequest?.state === "merged" && !before.pending.length) continue
-      const observed = await read(url, stop).catch(() => undefined)
+      if (before.pullRequest.state === "merged" && !before.pending.length) continue
+      const observed = await read(url, stop)
       if (stop.aborted) return
       if (!observed || observed.incomplete) problem ??= READ_PROBLEM
       const entry = observed ? collect(before, observed) : before
@@ -108,7 +118,7 @@ export function createMonitor({ load, change, saveLog, notify, update, read }: M
       if (stop.aborted) return
       problem = await sendPending(sessionID, url, entry, stop) ?? problem
     }
-    if (!stop.aborted) update(sessionID, changed, problem)
+    if (!stop.aborted) await update(sessionID, changed, problem)
   }
 
   const save = (sessionID: string, url: string, entry: Entry) =>
@@ -141,7 +151,9 @@ export function createMonitor({ load, change, saveLog, notify, update, read }: M
   }
 
   async function describe(url: string, { name, jobID }: FailedCheck, stop: AbortSignal) {
-    const path = jobID && await saveLog(url, jobID, stop).catch(() => undefined)
+    const path = jobID && await readFailedSteps(url, jobID, stop, gh)
+      .then(text => saveFile(`github-job-${jobID}.log`, text))
+      .catch(() => undefined)
     return `  - ${name}${path ? `, log: ${path}` : ""}`
   }
 
@@ -157,7 +169,7 @@ export function createMonitor({ load, change, saveLog, notify, update, read }: M
 
 const isSame = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other)
 
-function collect(before: Entry, observed: Awaited<ReturnType<ReadPullRequest>>): Entry {
+function collect(before: Entry, observed: Awaited<ReturnType<typeof readPullRequest>>): Entry {
   const notified = new Set(before.notified)
   const pending = new Map(before.pending.map(event => [event.id, event]))
   for (const event of observed.events) {

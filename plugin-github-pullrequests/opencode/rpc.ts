@@ -3,7 +3,7 @@ import { SESSION_INPUT } from "../sidecar-core/session.ts"
 import type { PullRequest } from "../scripts/github.ts"
 
 export interface WireList {
-  pullRequests: (Pick<PullRequest, "url"> & Partial<PullRequest>)[]
+  pullRequests: PullRequest[]
   problem?: string
 }
 
@@ -24,7 +24,7 @@ export const PullRequests = Rpc.define({
                 title: { type: "string" },
                 state: { type: "string", enum: ["open", "draft", "merged", "abandoned"] },
               },
-              required: ["url"],
+              required: ["url", "title", "state"],
               additionalProperties: false,
             },
           },

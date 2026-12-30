@@ -26,7 +26,9 @@ export interface FailedCheck {
 
 /** Runs `gh` with these arguments and returns its output. */
 export type GitHubCommand = (args: string[], signal?: AbortSignal) => Promise<string>
-export type ReadPullRequest = (url: string, signal?: AbortSignal) => ReturnType<typeof readPullRequest>
+/** How each app runs it. */
+export const GH_TIMEOUT_MS = 25_000
+export const GH_ENVIRONMENT = { GH_PROMPT_DISABLED: "1" }
 
 interface Details {
   title: string

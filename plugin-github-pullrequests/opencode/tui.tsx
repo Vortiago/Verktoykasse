@@ -1,12 +1,14 @@
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import { For, Show, createMemo, createSignal, untrack } from "solid-js"
 import { click } from "../sidecar-core/click.ts"
+import { OlderRows } from "../sidecar-core/older-rows.tsx"
 import { useWatch } from "../sidecar-core/use-watch.tsx"
+import { watchSession } from "../sidecar-core/watch.ts"
 import { groupPullRequests, olderLabel } from "../scripts/display.ts"
+import type { PullRequest } from "../scripts/github.ts"
 import { pullRequestRef } from "../scripts/links.ts"
 import { openPullRequest } from "./browser.ts"
 import { PullRequests, type WireList } from "./rpc.ts"
-import { watchPullRequests } from "./watch-sidebar.ts"
 
 const STATE_COLOURS = {
   open: "success",
@@ -15,18 +17,11 @@ const STATE_COLOURS = {
   abandoned: "error",
 } as const
 
-type Request = WireList["pullRequests"][number]
-
-function PullRequestRow(props: { request: Request }) {
+function PullRequestRow(props: { request: PullRequest }) {
   const context = usePlugin()
   const ref = pullRequestRef(props.request.url)
   if (!ref) return null
   const text = () => context.theme.text
-  const state = () => props.request.state
-  const squareColour = () => {
-    const current = state()
-    return current ? text().feedback[STATE_COLOURS[current]].base : text().faint
-  }
 
   return (
     <box
@@ -40,47 +35,13 @@ function PullRequestRow(props: { request: Request }) {
       })}
     >
       <text fg={text().muted} selectable={false} wrapMode="none">
-        <span style={{ fg: squareColour() }}>▪</span>
+        <span style={{ fg: text().feedback[STATE_COLOURS[props.request.state]].base }}>▪</span>
         {/* Avoid bare hash numbers, which can be read as hex colours. */}
-        {` PR ${ref.number} · ${state() ?? "checking"}`}
+        {` PR ${ref.number} · ${props.request.state}`}
       </text>
       <text width="100%" fg={text().base} selectable={false} wrapMode="word">
         {props.request.title || ref.repository}
       </text>
-    </box>
-  )
-}
-
-function OlderPullRequests(props: { requests: Request[] }) {
-  const context = usePlugin()
-  const [expanded, setExpanded] = createSignal(false)
-  const [hovered, setHovered] = createSignal(false)
-  const toggle = () => { setExpanded(value => !value) }
-  context.keymap.layer(() => ({
-    mode: "global",
-    commands: [{
-      id: "pullrequests-sidecar.toggle-older",
-      title: "Toggle older finished pull requests",
-      group: "Pull requests",
-      palette: true,
-      run: toggle,
-    }],
-  }))
-
-  return (
-    <box flexDirection="column" flexShrink={0}>
-      <text
-        selectable={false}
-        fg={hovered() ? context.theme.text.base : context.theme.text.muted}
-        onMouseOver={() => setHovered(true)}
-        onMouseOut={() => setHovered(false)}
-        onMouse={click(toggle)}
-      >
-        {olderLabel(props.requests.length, expanded())}
-      </text>
-      <Show when={expanded()}>
-        <For each={props.requests}>{request => <PullRequestRow request={request} />}</For>
-      </Show>
     </box>
   )
 }
@@ -93,7 +54,7 @@ function Sidebar(props: { sessionID: string }) {
 
   useWatch(directory, () => setList(undefined), path => {
     const { sessionID } = props
-    return watchPullRequests({
+    return watchSession({
       data: context.data,
       updates: { on: (type, listener) => rpc().events.on(type, listener) },
       sessionID,
@@ -111,7 +72,12 @@ function Sidebar(props: { sessionID: string }) {
         <text fg={context.theme.text.base}>Pull requests</text>
         <For each={groups().visible}>{request => <PullRequestRow request={request} />}</For>
         <Show when={groups().older.length > 0}>
-          <OlderPullRequests requests={groups().older} />
+          <OlderRows
+            command={{ id: "pullrequests-sidecar.toggle-older", title: "Toggle older finished pull requests", group: "Pull requests" }}
+            label={isExpanded => olderLabel(groups().older.length, isExpanded)}
+          >
+            <For each={groups().older}>{request => <PullRequestRow request={request} />}</For>
+          </OlderRows>
         </Show>
         <Show when={list()?.problem}>
           <text fg={context.theme.text.muted}>{list()?.problem}</text>

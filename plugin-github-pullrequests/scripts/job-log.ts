@@ -14,5 +14,3 @@ export async function readFailedSteps(url: string, jobID: string, signal: AbortS
   const log = output.replaceAll("\r\n", "\n").replace(TIME, "").replace(COLOUR, "")
   return log.split(STEP_START).filter(step => step.includes("##[error]")).join("") || log
 }
-
-export const logFileName = (jobID: string) => `github-job-${jobID}.log`

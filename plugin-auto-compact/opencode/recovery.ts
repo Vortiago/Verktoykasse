@@ -2,7 +2,7 @@
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { createCompactor, Host } from "../core/compactor.js"
 import type { createWindows } from "./windows.ts"
-import { isBusy, isOwnRootSession } from "../sidecar-core/session.ts"
+import { isBusy, isOwnRootSession, listSessions } from "../sidecar-core/session.ts"
 import { isSameModel } from "../core/settings.js"
 import { cacheLifetime, contextSize, idleMinimum, turnEndLimit } from "../core/limits.js"
 
@@ -25,20 +25,14 @@ export async function recoverTimers(recovery: Recovery) {
     models.set(key, result)
     return result
   }
-  let cursor: string | undefined
-  do {
-    const page = await ctx.session.list({ directory: ctx.location.directory, parentID: null, archived: false, cursor })
-    for (const session of page.data) {
-      if (signal.aborted) return
-      if (touched.has(session.id)) continue
-      try {
-        await recoverSession(recovery, session, readModel)
-      } catch (error) {
-        if (!signal.aborted) host.log({ event: "error", during: "idle recovery", sessionID: session.id, error: String(error) })
-      }
+  for await (const session of listSessions(ctx, { directory: ctx.location.directory, parentID: null, archived: false }, signal)) {
+    if (touched.has(session.id)) continue
+    try {
+      await recoverSession(recovery, session, readModel)
+    } catch (error) {
+      if (!signal.aborted) host.log({ event: "error", during: "idle recovery", sessionID: session.id, error: String(error) })
     }
-    cursor = page.cursor?.next ?? undefined
-  } while (cursor && !signal.aborted)
+  }
 }
 
 async function recoverSession(recovery: Recovery, session: Session, readModel: Host["readModel"]) {

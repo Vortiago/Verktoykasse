@@ -1,6 +1,6 @@
 // The server sends changes. Only the visible countdown ticks locally.
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { contextSize } from "../core/limits.js"
 import { isSameModel } from "../core/settings.js"
 import { modelColumns, modelGroups, rows, type ModelLimits, type Native, type Status } from "../core/sidebar.js"
@@ -174,19 +174,19 @@ function Panel(props: { sessionID: string }) {
             <text selectable={false} fg={context.theme.text.muted}>Compaction</text>
             <text selectable={false} fg={hovered() ? context.theme.text.base : context.theme.text.muted}>Models ›</text>
           </box>
-          <For each={rows(measured(status()), native(), context.data.session.status(props.sessionID) === "running", now())}>
+          <Index each={rows(measured(status()), native(), context.data.session.status(props.sessionID) === "running", now())}>
             {(row) => (
               <box flexDirection="row" justifyContent="space-between">
-                <text selectable={false} fg={context.theme.text.base}>{row.label.padEnd(10)}</text>
-                <Show when={row.progress !== undefined}>
-                  <Meter progress={row.progress ?? 0} />
+                <text selectable={false} fg={context.theme.text.base}>{row().label.padEnd(10)}</text>
+                <Show when={row().progress !== undefined}>
+                  <Meter progress={row().progress ?? 0} />
                 </Show>
-                <text selectable={false} fg={row.progress === undefined ? context.theme.text.muted : context.theme.text.base}>
-                  {row.value.padStart(10)}
+                <text selectable={false} fg={row().progress === undefined ? context.theme.text.muted : context.theme.text.base}>
+                  {row().value.padStart(10)}
                 </text>
               </box>
             )}
-          </For>
+          </Index>
         </box>
       )}
     </Show>

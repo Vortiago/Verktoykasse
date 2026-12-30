@@ -36,13 +36,22 @@ export function ruleFor(action: string, resource: string, rules: readonly Rule[]
 
 /** OpenCode's own matching: a pattern that ends in ` *` also matches the command with no arguments. */
 function matches(text: string, pattern: string): boolean {
+  let expression = expressions.get(pattern)
+  if (!expression) expressions.set(pattern, expression = toExpression(pattern))
+  return expression.test(text.replaceAll("\\", "/"))
+}
+
+/** One review can check the same rules thousands of times. */
+const expressions = new Map<string, RegExp>()
+
+function toExpression(pattern: string) {
   const escaped = pattern
     .replaceAll("\\", "/")
     .replace(/[.+^${}()|[\]]/g, "\\$&")
     .replaceAll("*", ".*")
     .replaceAll("?", ".")
     .replace(/ \.\*$/, "( .*)?")
-  return new RegExp(`^${escaped}$`, process.platform === "win32" ? "si" : "s").test(text.replaceAll("\\", "/"))
+  return new RegExp(`^${escaped}$`, process.platform === "win32" ? "si" : "s")
 }
 
 /** True for a rule about a whole tool, such as OpenCode's own rule that allows everything. */

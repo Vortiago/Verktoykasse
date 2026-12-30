@@ -44,16 +44,14 @@ export const register: Register = on => {
   on("ui.render", { plugin: "pullrequests-sidecar", component: "card" }, async ($, e) => {
     const { Box, Button, Link, Text } = $.ui.resolve(e)
     const view = await read($, saved)
-    const { visible, older } = groupPullRequests(
-      Object.entries(view?.requests ?? {}).map(([url, { pullRequest }]) => ({ ...pullRequest, url })),
-    )
+    const { visible, older } = groupPullRequests(Object.values(view?.requests ?? {}).map(({ pullRequest }) => pullRequest))
     if (!visible.length) return <Box />
     const isExpanded = await read($, isOlderShown)
     const row = ({ url, title, state }: typeof visible[number]) => {
       const ref = pullRequestRef(url)
       return (
         <Box flexDirection="column">
-          <Text dimColor><Text color={state && STATE_COLOURS[state]}>▪</Text> PR {ref?.number} · {state ?? "checking"}</Text>
+          <Text dimColor><Text color={STATE_COLOURS[state]}>▪</Text> PR {ref?.number} · {state}</Text>
           <Link href={url} label={title || ref?.repository} />
         </Box>
       )

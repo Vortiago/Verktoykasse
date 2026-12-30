@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { setImmediate } from "node:timers/promises"
 import { after, test, type TestContext } from "node:test"
 import type { Context } from "@opencode/plugin/promise/plugin"
-import type { ReadPullRequest } from "../scripts/github.ts"
+import { fakeGh, JOB_LOG, type FakePullRequest } from "../scripts/fake-gh.ts"
 import { followPullRequests } from "./index.ts"
 import type { WireList } from "./rpc.ts"
 
@@ -33,7 +33,7 @@ type SessionTime = { created: number; updated: number; busy?: number; idle?: num
 
 async function start(
   t: TestContext,
-  read: ReadPullRequest,
+  github: (url: string) => FakePullRequest,
   contexts = new Map<string, object[]>(),
   time: SessionTime = { created: 1, updated: 1 },
   fixture: { childWorkspaceID?: string; fork?: boolean } = {},
@@ -80,7 +80,7 @@ async function start(
       },
     },
   }
-  const stop = await followPullRequests(ctx as unknown as Context, read, async () => "the log")
+  const stop = await followPullRequests(ctx as unknown as Context, fakeGh(github))
   let stopped: Promise<void> | undefined
   const shutdown = () => stopped ??= (async () => { await stop?.(); await writer.close() })()
   t.after(shutdown)
@@ -98,17 +98,12 @@ async function start(
 
 const opened = { url, title: "An example", state: "open" } as const
 /** GitHub, where only the first link is new. */
-const readOpened: ReadPullRequest = async found => ({
-  pullRequest: { ...opened, url: found }, events: [], createdAt: found === url ? Date.now() : 1, incomplete: false,
-})
+const readOpened = (found: string): FakePullRequest => ({ title: opened.title, createdAt: found === url ? Date.now() : 1 })
 const response = (...content: object[]) => ({ id: "response", type: "assistant", time: { created: 2 }, content })
 const linkEvent = { content: [{ type: "text", text: url }] }
 
 test("a child's creation shows on the parent and delivers one synthetic notice that can steer or resume it", async t => {
-  const app = await start(t, async found => ({
-    ...await readOpened(found),
-    events: [{ id: "comment:1", kind: "review" }, { id: "check:1", kind: "ci", name: "gate/lint", jobID: "34" }],
-  }))
+  const app = await start(t, found => ({ ...readOpened(found), comments: [1], failedJobs: ["lint"] }))
   app.contexts.set(app.childID, [
     { id: "user", type: "user", time: { created: 1 }, text: otherURL },
     response({ type: "text", text: otherURL }, tool("created", url), tool("unrelated", otherURL)),
@@ -130,12 +125,12 @@ test("a child's creation shows on the parent and delivers one synthetic notice t
   assert.equal(update.metadata?.sidecar, true)
   assert.match(update.text, /1 new review or discussion update/)
   assert.match(update.text, /1 new failing CI check:\n  - gate\/lint, log: /)
-  assert.equal(readFileSync(join(home, "opencode", "github-job-34.log"), "utf8"), "the log")
+  assert.equal(readFileSync(join(home, "opencode", "github-job-34.log"), "utf8"), JOB_LOG)
 })
 
 test("a tool call counts from its start, and a command that fails afterwards still created its pull request", async t => {
   const now = Date.now()
-  const app = await start(t, async found => ({ ...await readOpened(found), createdAt: now - 8 * MINUTE }))
+  const app = await start(t, found => ({ ...readOpened(found), createdAt: now - 8 * MINUTE }))
   app.contexts.set(app.rootID, [response(
     tool("watched", url, { ran: now - 9 * MINUTE, completed: now, exit: 1 }),
     tool("viewed", otherURL, { completed: now }),
@@ -169,7 +164,7 @@ test("reload catches up on an active root's missed tool result, and keeps the li
 })
 
 test("a link that GitHub could not date is asked about again after a reload", async t => {
-  const before = await start(t, async () => { throw new Error("GitHub unavailable") })
+  const before = await start(t, () => { throw new Error("GitHub unavailable") })
   before.contexts.set(before.rootID, [response(tool("created", url))])
   await before.emit("session.tool.success", before.rootID, linkEvent)
   assert.deepEqual(await before.list(), { pullRequests: [] })
@@ -189,7 +184,7 @@ test("a sweep finds a missed result in an idle child, and skips old results and 
     tool("unrelated", otherURL, { completed: now }),
     tool("created", `${url}\n`, { completed: now }),
   )]]])
-  const app = await start(t, async found => { reads.push(found); return readOpened(found) }, contexts, { created: 1, updated: now, idle: now })
+  const app = await start(t, found => { reads.push(found); return readOpened(found) }, contexts, { created: 1, updated: now, idle: now })
   await setImmediate()
   assert.deepEqual(await app.list(), { pullRequests: [opened] })
   assert.deepEqual(await app.list(app.childID), { pullRequests: [] })

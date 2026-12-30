@@ -2,15 +2,14 @@ import { mkdir, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { Plugin } from "@opencode/plugin"
+import type { SessionInfo } from "@opencode/client"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { createFileStore } from "../sidecar-core/file-store.js"
 import { claimLocation } from "../sidecar-core/ownership.ts"
 import { reminderMetadata } from "../sidecar-core/reminder.ts"
-import { isOwnRootSession } from "../sidecar-core/session.ts"
-import { readPullRequest, type ReadPullRequest } from "../scripts/github.ts"
-import { logFileName, readFailedSteps } from "../scripts/job-log.ts"
+import { isOwnRootSession, listSessions } from "../sidecar-core/session.ts"
 import { resultLinks } from "../scripts/links.ts"
-import { createMonitor, POLL_MS, type Followed } from "../scripts/monitor.ts"
+import { createMonitor, NOTHING_FOLLOWED, POLL_MS, type Followed } from "../scripts/monitor.ts"
 import { gh } from "./gh.ts"
 import { linkedResults } from "./messages.ts"
 import { PullRequests } from "./rpc.ts"
@@ -32,20 +31,12 @@ export default Plugin.define({
   setup: ctx => followPullRequests(ctx),
 })
 
-const readWithGh: ReadPullRequest = (url, signal) => readPullRequest(url, signal, gh)
-const readLogWithGh = (url: string, jobID: string, signal: AbortSignal) => readFailedSteps(url, jobID, signal, gh)
-
-export async function followPullRequests(ctx: Context, read = readWithGh, readLog = readLogWithGh) {
+export async function followPullRequests(ctx: Context, command = gh) {
   const { directory, workspaceID } = ctx.location
   const { signal, takeOver, release } = claimLocation(ID, ctx.location)
   const workspace = workspaceID === undefined ? "local" : `workspace-${encodeURIComponent(workspaceID)}`
-  const stateDirectory = join(homedir(), ".opencode", ID, workspace)
-  const requests = createFileStore(join(stateDirectory, "tracked"))
-  const candidates = createFileStore(join(stateDirectory, "candidates"))
-  const load = (sessionID: string): Followed => ({
-    requests: requests.load(sessionID)?.data ?? {},
-    candidates: candidates.load(sessionID)?.data ?? {},
-  })
+  const store = createFileStore(join(homedir(), ".opencode", ID, workspace))
+  const load = (sessionID: string): Followed => store.load(sessionID)?.data ?? NOTHING_FOLLOWED
   const problems = new Map<string, string>()
   /** Results that a look has handed to the monitor. */
   const handled = new Set<string>()
@@ -66,9 +57,11 @@ export async function followPullRequests(ctx: Context, read = readWithGh, readLo
     return location.directory === directory && location.workspaceID === workspaceID
   }
 
+  const isFollowed = (info: SessionInfo) => inLocation(info) && isOwnRootSession(info, directory)
+
   async function follows(sessionID: string, stop = signal) {
     const info = await session(sessionID, stop)
-    return !stop.aborted && info && inLocation(info) && isOwnRootSession(info, directory)
+    return !stop.aborted && info && isFollowed(info)
   }
 
   const rpc = await ctx.rpc.register(PullRequests, {
@@ -77,8 +70,8 @@ export async function followPullRequests(ctx: Context, read = readWithGh, readLo
       // A failed lookup is an RPC error. Only an out-of-scope session has an empty list here.
       const info = await ctx.session.get({ sessionID }, { signal })
       signal.throwIfAborted()
-      if (!inLocation(info) || !isOwnRootSession(info, directory)) return { pullRequests: [] }
-      const pullRequests = Object.entries(load(sessionID).requests).map(([url, { pullRequest }]) => pullRequest ?? { url })
+      if (!isFollowed(info)) return { pullRequests: [] }
+      const pullRequests = Object.values(load(sessionID).requests).map(({ pullRequest }) => pullRequest)
       const problem = problems.get(sessionID)
       return { pullRequests, ...(problem ? { problem } : {}) }
     },
@@ -93,21 +86,18 @@ export async function followPullRequests(ctx: Context, read = readWithGh, readLo
   }
 
   const monitor = createMonitor({
-    load, read,
+    load, gh: command,
     async change(sessionID, change) {
       const before = load(sessionID)
       const after = change(before)
-      // The new list goes first, so a stop in between only asks GitHub once more.
-      if (after.requests !== before.requests) requests.save(sessionID, { seen: [], data: after.requests })
-      if (after.candidates !== before.candidates) candidates.save(sessionID, { seen: [], data: after.candidates })
+      if (after !== before) store.save(sessionID, { seen: [], data: after })
     },
-    async saveLog(url, jobID, stop) {
-      const log = await readLog(url, jobID, stop)
+    async saveFile(name, text) {
       // The temporary folder of OpenCode, which an agent reads without asking.
       const folder = join(tmpdir(), "opencode")
       await mkdir(folder, { recursive: true })
-      const path = join(folder, logFileName(jobID))
-      await writeFile(path, log, { mode: 0o600 })
+      const path = join(folder, name)
+      await writeFile(path, text, { mode: 0o600 })
       return path
     },
     async notify(sessionID, text, stop) {
@@ -162,13 +152,12 @@ export async function followPullRequests(ctx: Context, read = readWithGh, readLo
   async function followEvents() {
     for await (const event of ctx.event.subscribe({ types: [...EVENTS], signal })) {
       if (signal.aborted) return
-      if (event.location && (event.location.directory !== directory || event.location.workspaceID !== workspaceID)) continue
+      if (event.location && !inLocation({ location: event.location })) continue
       const { sessionID } = event.data
       switch (event.type) {
         case "session.deleted":
           stopFollowing(sessionID)
-          requests.removeState(sessionID)
-          candidates.removeState(sessionID)
+          store.removeState(sessionID)
           break
         case "session.archived":
         case "session.moved":
@@ -189,30 +178,19 @@ export async function followPullRequests(ctx: Context, read = readWithGh, readLo
   /** Finds results that finished while no event could reach the plugin. */
   async function sweepRecent() {
     const since = Date.now() - RECENT_MS
-    let cursor: string | undefined
-    do {
-      // Omit parentID to include children; OpenCode orders the pages by time.updated.
-      const page = await ctx.session.list({ directory, archived: false, order: "desc", cursor }, { signal })
-      for (const { id, time } of page.data) {
-        if (signal.aborted || time.updated < since) return
-        if (swept.get(id) === time.updated) continue
-        await look(id)
-        swept.set(id, time.updated)
-      }
-      cursor = page.cursor?.next ?? undefined
-    } while (cursor && !signal.aborted)
+    // Without a parentID the list includes the children. The latest update comes first.
+    for await (const { id, time } of listSessions(ctx, { directory, archived: false, order: "desc" }, signal)) {
+      if (time.updated < since) return
+      if (swept.get(id) === time.updated) continue
+      await look(id)
+      swept.set(id, time.updated)
+    }
   }
 
   async function pollSaved() {
-    let cursor: string | undefined
-    do {
-      const page = await ctx.session.list({ directory, parentID: null, archived: false, cursor }, { signal })
-      for (const info of page.data) {
-        if (signal.aborted) return
-        if (inLocation(info) && isOwnRootSession(info, directory)) await monitor.poll(info.id).catch(report)
-      }
-      cursor = page.cursor?.next ?? undefined
-    } while (cursor && !signal.aborted)
+    for await (const info of listSessions(ctx, { directory, parentID: null, archived: false }, signal)) {
+      if (isFollowed(info)) await monitor.poll(info.id).catch(report)
+    }
   }
 
   let isSweeping = false

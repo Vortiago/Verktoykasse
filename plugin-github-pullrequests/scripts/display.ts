@@ -4,7 +4,7 @@ import type { PullRequest } from "./github.ts"
 /** Each one takes two or more lines. */
 const RECENT_FINISHED = 2
 
-export function groupPullRequests<T extends Partial<PullRequest>>(pullRequests: readonly T[]) {
+export function groupPullRequests<T extends Pick<PullRequest, "state">>(pullRequests: readonly T[]) {
   const isFinished = ({ state }: T) => state === "merged" || state === "abandoned"
   const finished = pullRequests.filter(isFinished).reverse()
   return {

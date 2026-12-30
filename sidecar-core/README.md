@@ -29,9 +29,10 @@ from this directory.
 | `generate.ts` | one prompt to the sidecar's model |
 | `file-store.js`, `json-files.ts` | the saved state and the log of each session |
 | `ownership.ts` | one running copy per location, also after a reload without cleanup |
-| `session.ts` | which sessions to follow, and the schema for a session ID |
+| `session.ts` | which sessions to follow, the pages of the session list, and the schema for a session ID |
 | `reminder.ts` | a mark on a prompt that a sidecar sends, so no plugin takes it for the user's words |
-| `watch.ts`, `use-watch.tsx` | terminal state that follows the server, without late or stale reads |
+| `watch.ts`, `use-watch.tsx` | terminal state that follows the server, without late or stale reads, and with a few retries |
+| `older-rows.tsx` | the line that shows or hides the older entries of a list |
 | `click.ts`, `dialog.ts`, `dialog-frame.tsx` | clicks, and a large dialog with a header and a scrolling body |
 
 `claude-code/` holds the same for Claude Code:

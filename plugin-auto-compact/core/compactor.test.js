@@ -33,7 +33,7 @@ function start({ options = {}, session = {}, ttl, compact, readModel, readReques
         return state.session;
       },
       readModel: readModel ?? (async () => ({ window: state.window, ttl })),
-      readRequest,
+      readRequest: readRequest ?? (async () => undefined),
       hasRunningSubagent: async () => state.subagents,
       compact: async (sessionID) => {
         await compact?.();
