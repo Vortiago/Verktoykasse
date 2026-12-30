@@ -78,13 +78,13 @@ export async function registerThreads(
   await ctx.tool.transform(editor => {
     editor.add({
       name: "spawn_thread",
-      description: "Delegate to one restricted thread in an approved project. Routine sandbox work is unattended by default. Reuse the request ID and original work policy on retry.",
+      description: "Delegate to one restricted thread in an approved project. Routine sandbox work is unattended by default. Reuse the exact ref, request ID and work policy on retry.",
       options: { codemode: false },
       input: {
         type: "object", additionalProperties: false, required: ["project", "model", "requestID", "task"],
         properties: {
           project: { type: "string", pattern: projectPattern, description: "Trusted project name on the host" },
-          model: { type: "string", pattern: modelPattern, description: "Exact host-approved provider/model#effort" },
+          model: { type: "string", pattern: modelPattern, description: "Exact provider/model#effort from the live host inventory" },
           requestID: { type: "string", pattern: projectPattern, description: "Stable task name within this coordinator" },
           title: { type: "string", minLength: 1, maxLength: 72, description: "Short assignment title, for example GitHub PR watcher" },
           task: message,

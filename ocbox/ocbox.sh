@@ -5,7 +5,7 @@ umask 077
 here=$(dirname "$(readlink -f "$0")")
 state=${XDG_STATE_HOME:-$HOME/.local/state}/ocbox
 profile=''
-# Keep in step with model-ref.ts. The launcher also compares the complete ref with the host profile.
+# Keep in step with model-ref.ts.
 readonly model_pattern='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*#[A-Za-z0-9_-]+$'
 
 usage() {
@@ -27,7 +27,8 @@ Usage: bash ocbox.sh build [--project NAME]
        bash ocbox.sh allow-work WORKER
 
 Run build and spawn in a Git project with a reviewed .opencode/Containerfile.
-Use --project for host inference, a restricted network, and unattended
+Use --project with an exact --model provider/model#effort for host inference,
+a restricted network, and unattended
 sandbox work. Use --ask-work to opt out. Draft PRs require separate approval
 via --allow-draft-pr and an approved profile.
 OCBOX_CONFIG selects a dedicated provider and ordinary networking instead.
@@ -100,40 +101,33 @@ activate_proxy() {
 }
 
 start_proxy() {
-  jq -ce --arg requested "$requested" --arg pattern "$model_pattern" --argjson draft "$allow_draft" '
-    .model as $default
-    | if $requested != "" and $requested != $default then error("expected the approved model and effort") else . end
-    | select(.model | strings | test($pattern))
-    | {model,repository,reviewModel,searxng,draftPR:($draft and .draftPR == true)}
-  ' "$profile" >"$record/route.json" || fail 'expected an approved model and effort (provider/model#effort)'
+  jq -ce --arg model "$requested" --argjson draft "$allow_draft" '
+    {$model,repository,reviewModel,searxng,draftPR:($draft and .draftPR == true)}
+  ' "$profile" >"$record/route.json" || fail 'could not read the project profile'
   mkdir "$record/relay"
-  jq --arg plugin "$here/proxy" '{plugins:[$plugin]} +
-    if .model | startswith("openai/") then {
-      providers:{openai:{settings:{encoding:"none",transport:"http"}}}
-    } else {} end' "$record/route.json" >"$record/relay/opencode.json"
+  jq -n --arg plugin "$here/proxy" '{plugins:[$plugin]}' >"$record/relay/opencode.json"
   activate_proxy
   proxy_port=$(jq -er '.port | numbers | select(. > 0 and . <= 65535)' "$record/relay.json")
-  local location ref
-  location=$(jq -rn --arg path "$record/relay" '$path | @uri')
-  ref=$(jq -er .model "$record/route.json")
-  wait_for_host_model "/api/model?location%5Bdirectory%5D=$location" "$ref" >"$record/worker-model.json"
+  wait_for_host_model >"$record/worker-model.json"
   jq -es '.[0] | {port,token} + {git:($route[0].repository != null)}' \
     --slurpfile route "$record/route.json" "$record/relay.json" >"$record/seed/proxy.json"
 }
 
 wait_for_host_model() {
-  local deadline=$((SECONDS + 5)) inventory
+  local deadline=$((SECONDS + 5)) selected error token
+  token=$(jq -er '.token | strings' "$record/relay.json")
   while (( SECONDS < deadline )); do
-    # The path is an argument to the timed shell, never part of its script.
-    # shellcheck disable=SC2016
-    inventory=$(timeout 3 bash -c 'opencode api get "$1"' _ "$1") ||
+    selected=$(curl -qfsS --noproxy '*' --max-time 3 --config - "http://127.0.0.1:$proxy_port/v1/model" \
+      <<<"header = \"Authorization: Bearer $token\"") ||
       fail 'could not read the host model inventory'
-    if jq -e '.data == []' <<<"$inventory" >/dev/null; then
+    if jq -e '.retry == true' <<<"$selected" >/dev/null; then
       sleep 0.25
       continue
     fi
-    jq -ce --arg ref "$2" -f "$here/host-model.jq" <<<"$inventory" ||
-      fail 'approved host model unavailable with tools, the requested effort and a supported protocol'
+    error=$(jq -er '.error // ""' <<<"$selected") || fail 'invalid host model response'
+    [[ -z $error ]] || fail "$error"
+    jq -ce 'select(.path == "/responses" or .path == "/chat/completions")' <<<"$selected" ||
+      fail 'invalid host model response'
     return
   done
   fail 'host model inventory stayed empty during startup'
@@ -413,6 +407,9 @@ spawn() {
     [[ -n ${2:-} ]] || fail 'expected --model provider/model#effort'
     requested=$2
     shift 2
+  fi
+  if [[ -n $profile && ! $requested =~ $model_pattern ]]; then
+    fail 'project launches require --model provider/model#effort'
   fi
   if [[ -n $profile ]]; then allow_work=true; fi
   case ${1:-} in
@@ -759,7 +756,7 @@ case ${1:-} in
     exec node "$here/background/run.ts" ;;
   overview)
     [[ $# == 1 && ${OPENCODE_SESSION_ID:-} =~ ^ses_[a-zA-Z0-9]+$ ]] || fail 'expected a coordinator session for overview'
-    coordinator_overview "$OPENCODE_SESSION_ID" "$model_pattern"
+    coordinator_overview "$OPENCODE_SESSION_ID"
     exit 0 ;;
   conversation) [[ $# == 2 || ($# == 3 && -n $3) ]] || fail 'expected conversation WORKER [CURSOR]' ;;
   review)

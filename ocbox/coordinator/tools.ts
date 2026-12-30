@@ -4,6 +4,7 @@ import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { assertPermission, checkTarget, invoke, thread, type Target } from "../threads.ts"
 import { coordinatorCards, deliverSubmission } from "../questions/host.ts"
 import { asksCurrentBranch, cardsFor, instructionEvidence, ownedThread, permitsAutomaticAnswer, submit, type Evidence } from "../questions/state.ts"
+import { findWorkerModels } from "../worker-models.ts"
 
 export const coordinatorTools = new Set(["list_threads", "thread_messages", "thread_review", "coordinator_plan", "answer_question"])
 const maxPlanLength = 32_000
@@ -65,11 +66,18 @@ export async function registerCoordinatorTools(ctx: Plugin.Context, launcher: st
     })
     editor.add({
       name: "list_threads",
-      description: "List approved project names and models, plus the threads owned by this session.",
+      description: "List approved project names and your threads. Pass modelQuery to look up usable worker models in live OpenCode instead.",
       options: { codemode: false },
-      input: { type: "object", properties: {}, additionalProperties: false },
-      async execute(_input, call) {
+      input: { type: "object", additionalProperties: false, properties: {
+        modelQuery: { type: "string", maxLength: 160, description: "Substring of the display name or exact ref; empty lists the first 30 matches." },
+      } },
+      async execute(input, call) {
         await authorise(call, "list_threads")
+        const { modelQuery } = input as { modelQuery?: string }
+        if (modelQuery !== undefined) {
+          if (typeof modelQuery !== "string" || modelQuery.length > 160) throw new Error("Expected a model query of at most 160 characters")
+          return result(await findWorkerModels(ctx, modelQuery.trim()))
+        }
         return result(await invoke(launcher, call, "", ["overview"]))
       },
     })

@@ -13,8 +13,7 @@ test("the host fixes the provider request and strips routing and stored conversa
     service_tier: "priority", store: true, stream: false, headers: { Authorization: "other" },
   })
   assert.deepEqual(request, {
-    model: selection.id, input, tools, instructions: "", stream: true, store: false,
-    reasoning: { effort: "medium" }, include: ["reasoning.encrypted_content"],
+    input, tools, instructions: "", stream: true, store: false, include: ["reasoning.encrypted_content"],
   })
 })
 

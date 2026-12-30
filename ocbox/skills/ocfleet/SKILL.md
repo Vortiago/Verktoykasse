@@ -3,6 +3,7 @@ Pass on the user's goal and constraints. The thread owns investigation, implemen
 Send follow-ups to the same thread. For launch only, report the thread ID and stop.
 
 Use `spawn_thread` with the approved project name, `provider/model#effort`, a stable `requestID` and the whole task.
+Honor the user's exact model and effort. Otherwise use `list_threads` with `modelQuery` in Coordinator, or native `tools.opencode.models` in Build, to find live OpenCode choices. Choose a tool-capable model and named variant on a supported adapter: `@opencode/ai/providers/openai-compatible` (HTTP Chat Completions) or OpenAI Responses.
 Give `title` a short name for the assignment that still fits after a follow-up, such as “GitHub PR watcher”.
 Ask the thread to use `ask_question` for choices and plain text for other blockers.
 Routine edits, shell, skills and `execute` are unattended by default in approved restricted workers. Omit `allowWork` unless the user requests ask-only (`false`). This does not approve access changes or PR publication.

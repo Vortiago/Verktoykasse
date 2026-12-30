@@ -4,7 +4,7 @@ source "$(dirname "$0")/fixture.sh"
 export OPENCODE_SESSION_ID=ses_owner XDG_CONFIG_HOME="$tmp/config"
 profiles="$XDG_CONFIG_HOME/ocbox/projects"
 mkdir -p "$profiles"
-echo '{"model":"openai/example#low","directory":"/private","reviewModel":"private"}' >"$profiles/Demo.json"
+echo '{"directory":"/private","reviewModel":"private"}' >"$profiles/Demo.json"
 ln -s "$profiles/Demo.json" "$profiles/Other.json"
 launch=$(ocbox spawn --title 'Review changes')
 worker=$(jq -er .worker <<<"$launch")
@@ -14,7 +14,7 @@ OCBOX_SESSION=$(jq -er .session <<<"$launch")
 export OCBOX_SESSION
 view=$(ocbox overview)
 jq -e --arg worker "$worker" --arg session "$OCBOX_SESSION" '
-  .projects == [{project:"Demo",model:"openai/example#low"}] and
+  .projects == [{project:"Demo"}] and
   (.threads | length == 1 and .[0].worker == $worker and .[0].session == $session)' <<<"$view" >/dev/null
 [[ $view != *private* && $view != *"$tmp"* && $view != *endpoint* ]]
 OPENCODE_SESSION_ID=ses_other ocbox overview | jq -e '.threads == []' >/dev/null

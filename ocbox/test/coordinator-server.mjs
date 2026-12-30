@@ -116,7 +116,8 @@ async function configure(home, baseURL, install, extensions) {
     plugins: [...(install ? [plugin] : []), ...extensions], model: "fixture/local",
     providers: { fixture: {
       name: "Fixture", package: "@opencode/ai/providers/openai-compatible",
-      settings: { baseURL, apiKey: "fixture" }, models: { local: { name: "Local" } },
+      settings: { baseURL, apiKey: "fixture" }, models: { local: { name: "Offline Small Model",
+        capabilities: { tools: true }, variants: [{ id: "fixture-effort" }] } },
     } },
   }
   await writeFile(join(folder, "opencode.json"), JSON.stringify(config))
@@ -173,6 +174,10 @@ test("a private session switches agents, restricts tools and protects automatic 
   assert.ok(!(await turn("synthetic", "UNLABELLED_AUTOMATIC_UPDATE")).includes("spawn_thread"))
   assert.match(JSON.stringify(requests[0].messages), /You are the Coordinator/)
   assert.match(await callTool("list_threads", {}), /"threads":\[\]/)
+  const choices = { models: [{ ref: "fixture/local#fixture-effort", name: "Offline Small Model" }] }
+  for (const modelQuery of ["fixture/local", "small model"]) {
+    assert.deepEqual(JSON.parse(await callTool("list_threads", { modelQuery })), choices)
+  }
   assert.match(await callTool("coordinator_plan", { text: "Verify the assignment" }), /"saved":true/)
   assert.match(await callTool("coordinator_plan", {}), /Verify the assignment/)
   const sample = join(home, "sample.txt")
@@ -202,6 +207,9 @@ test("a private session switches agents, restricts tools and protects automatic 
   assert.deepEqual(await turn("synthetic", "AUTOMATIC_UPDATE"), [])
   const build = await turn("prompt", "HUMAN_REQUEST")
   assert.ok(build.includes("shell") && !build.includes("coordinator_plan"))
+  assert.ok(!build.includes("list_threads"))
+  const models = await callTool("execute", { code: "return await tools.opencode.models()" })
+  assert.match(models, /fixture.*local/)
   assert.ok(!JSON.stringify(requests).includes("RACING_THREAD_REPORT"))
   await api(`${session}/agent`, { agent: "coordinator" })
   assert.match(await callTool("coordinator_plan", {}), /Verify the assignment/)

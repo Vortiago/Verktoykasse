@@ -22,16 +22,16 @@ Save a trusted profile as `~/.config/ocbox/projects/Demo.json`:
 ```json
 {
   "directory": "/path/to/Demo",
-  "model": "openai/model#medium",
   "repository": "owner/Demo",
   "reviewModel": "provider/reviewer#low"
 }
 ```
 
-Use the exact `provider/model#effort` available on your host, with tool support. Built-in `openai` keeps its Responses path.
-For a custom provider, configure and authenticate `@opencode/ai/providers/openai-compatible` in host OpenCode, available to relay locations, with streaming HTTP Chat Completions.
-Set the effort on the named host variant (for example, `settings.reasoningEffort`). Workers receive only a loopback adapter and scoped token.
-Omit `reviewModel` to disable reviewed web requests.
+Remove any legacy worker `model` from profiles; it is ignored. Keep `reviewModel` if you use reviewed web requests.
+Choose an exact `provider/model#effort` per launch. Coordinator uses `list_threads` with `modelQuery` (display name or ID); Build uses native `tools.opencode.models`.
+The selected model must be available to relay locations, enabled and tool-capable, with a named native variant.
+Relays support uncompressed streaming HTTP: `@opencode/ai/providers/openai-compatible` (Chat Completions) and `@opencode/ai/providers/openai/responses` (including the OpenAI adapter's Responses default). Responses uses HTTP in the private relay location. Anthropic is unsupported.
+Set effort on the host variant (for example `settings.reasoningEffort`). Host credentials and settings stay on the host.
 
 Build the image after each recipe change:
 
@@ -87,8 +87,10 @@ Rebuild the project image before launching new profiled threads with `ask_questi
 
 ## Launcher commands
 
+Set `model` to the exact host ref before launching a profiled worker. `--model` is required for `--project`.
+
 ```bash
-worker=$(bash "$launcher" spawn --project Demo --title 'Installation guide' -- 'Summarise README.md.' | jq -er .worker)
+worker=$(bash "$launcher" spawn --project Demo --model "$model" --title 'Installation guide' -- 'Summarise README.md.' | jq -er .worker)
 bash "$launcher" result "$worker"
 bash "$launcher" requests "$worker"
 bash "$launcher" send "$worker" 'Which tools does it require?'

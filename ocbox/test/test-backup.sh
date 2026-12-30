@@ -5,29 +5,12 @@ export XDG_CONFIG_HOME="$tmp/config"
 export test_remote="$here/remote.ts" upstream="$tmp/upstream.git"
 git clone --bare -q . "$upstream"
 mkdir -p "$XDG_CONFIG_HOME/ocbox/projects"
-jq -n --arg directory "$PWD" '{$directory,model:"openai/fixture#medium",repository:"example/project",draftPR:true}' \
+jq -n --arg directory "$PWD" '{$directory,repository:"example/project",draftPR:true}' \
   >"$XDG_CONFIG_HOME/ocbox/projects/backup.json"
-
-# Advertise a local fixture model in the seed before copying it into the container.
-podman() {
-  if [[ $1 == cp && -f ${2:-}/opencode.json ]]; then
-    local config="$2/opencode.json"
-    jq '.providers.openai.models.fixture = {name:"Offline fixture",capabilities:{tools:true},variants:[{id:"medium"}]}' \
-      "$config" >"$config.tmp"
-    mv "$config.tmp" "$config"
-  fi
-  command podman "$@"
-}
-export -f podman
 
 # The launcher calls this in a child shell instead of contacting the signed-in service.
 # shellcheck disable=SC2329
 opencode() {
-  if [[ $1 == api && $2 == get && $3 == /api/model\?location%5Bdirectory%5D=* ]]; then
-    echo '{"data":[{"providerID":"openai","id":"fixture","enabled":true,"capabilities":{"tools":true,"input":["text"]},
-      "limit":{"context":16000,"output":2000},"variants":[{"id":"medium"}]}]}'
-    return
-  fi
   local location
   location=$(jq -rn --arg path "$record/relay" '$path | @uri')
   [[ $1 == api && $2 == get && $3 == "/api/plugin?location%5Bdirectory%5D=$location" ]] || return 1
@@ -51,7 +34,7 @@ stop_remote() {
   cleanup
 }
 trap stop_remote EXIT
-launch=$(ocbox spawn --project backup) || { cat "$XDG_STATE_HOME/remote.log" >&2; exit 1; }
+launch=$(ocbox spawn --project backup --model fixture/echo#medium) || { cat "$XDG_STATE_HOME/remote.log" >&2; exit 1; }
 worker=$(jq -er .worker <<<"$launch")
 branch=$(jq -er .branch <<<"$launch")
 session=$(jq -er .session <<<"$launch")

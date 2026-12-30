@@ -2,6 +2,7 @@
 # Opt in separately: this uses the signed-in host's model and a disposable Git project.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
+model=${OCBOX_MODEL:?set OCBOX_MODEL to an exact provider/model#effort}
 work=("$@")
 unattended=true
 case ${1:-} in
@@ -27,9 +28,8 @@ echo "$token" >note.txt
 echo 'cmp note.txt copy.txt' >check.sh
 git add note.txt check.sh
 git -c user.name=Test -c user.email=test@example.org commit -qm 'test: add a private note'
-model=openai/gpt-6.2-sol#medium
-jq -n --arg directory "$PWD" --arg containerfile "$here/../.opencode/Containerfile" --arg model "$model" \
-  '{$directory,$containerfile,$model}' >"$scratch/config/ocbox/projects/check.json"
+jq -n --arg directory "$PWD" --arg containerfile "$here/../.opencode/Containerfile" \
+  '{$directory,$containerfile}' >"$scratch/config/ocbox/projects/check.json"
 task='Use the read tool to read /workspace/note.txt. Reply only with the exact contents, without formatting.'
 if [[ $unattended == true ]]; then task="Load the opencode skill first with the skill tool. $task"; fi
 launch() {

@@ -4,8 +4,9 @@
 | .[2] as $workerModel
 | .[1] | {settings:{
     apiKey:.token, baseURL:"http://127.0.0.1:\(.port)/v1", transport:"http", encoding:"none"
-  }} + (if $ref.provider == "openai" then {} else {
-    package:"@opencode/ai/providers/openai-compatible",
-    models:{($ref.id):(($workerModel | objects) + {name:$ref.id,variants:[{id:$ref.effort}]})}
-  } end)
+  },
+    package:(if $workerModel.path == "/responses" then "@opencode/ai/providers/openai/responses"
+      else "@opencode/ai/providers/openai-compatible" end),
+    models:{($ref.id):($workerModel | {limit,capabilities} + {name:$ref.id,variants:[{id:$ref.effort}]})}
+  }
 | {model:$model,providers:{($ref.provider):.}}

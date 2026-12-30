@@ -15,7 +15,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-record=$(bash ocbox.sh spawn --project "$project")
+record=$(bash ocbox.sh spawn --project "$project" --model "${OCBOX_MODEL:?set OCBOX_MODEL to an exact provider/model#effort}")
 worker=$(jq -er .worker <<<"$record")
 jq -e '.allowWork == true' <<<"$record" >/dev/null
 podman inspect "$worker" | jq -e '.[0].Mounts == []' >/dev/null

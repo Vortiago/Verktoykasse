@@ -1,11 +1,11 @@
-// The worker supplies the conversation. The host chooses the model, endpoint and account.
+// The worker supplies the conversation. Host OpenCode controls the endpoint and account.
 import type { Model, Plugin } from "@opencode/plugin"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { once } from "node:events"
+import type { InferencePath } from "../worker-models.ts"
 
 type Selection = { id: string, variant: string }
 export type InferenceModel = Model.Ref & Selection & { wireID: string }
-export const inferencePath = (provider: string) => provider === "openai" ? "/responses" : "/chat/completions"
 const maxInputBytes = 16 * 1024 * 1024
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -36,13 +36,11 @@ export function modelRequest(model: Selection, value: unknown) {
     throw new Error("Expected the approved model, effort and worker-local tools")
   }
   return {
-    model: model.id,
     instructions: typeof value.instructions === "string" ? value.instructions : "",
     input: value.input,
     tools: value.tools ?? [],
     stream: true,
     store: false,
-    reasoning: { effort: model.variant },
     include: ["reasoning.encrypted_content"],
   }
 }
@@ -110,10 +108,8 @@ export function chatConversation(model: Selection, value: unknown) {
   return { messages: value.messages.map(chatMessage), tools: value.tools === undefined ? undefined : tools, tool_choice }
 }
 
-function hostChatBody(wireID: string, host: unknown, conversation: ReturnType<typeof chatConversation>) {
-  if (!object(host) || host.model !== wireID || !Array.isArray(host.messages) || host.stream !== true) {
-    throw new Error("Expected the host's approved streamed Chat Completions request")
-  }
+function hostChatBody(host: Record<string, unknown>, conversation: ReturnType<typeof chatConversation>) {
+  if (!Array.isArray(host.messages)) throw new Error("Expected the host's Chat Completions request")
   // Keep the native adapter's variant parameters, including provider-specific effort.
   const body: Record<string, unknown> = { ...host, ...conversation }
   // The relay is stateless and only supplies worker-local function tools.
@@ -135,16 +131,16 @@ async function readInput(request: IncomingMessage) {
 
 // OpenCode's transient generation returns text only. Its HTTP hooks preserve streamed tool calls
 // for the worker without running any tool on the host or forwarding provider headers.
-export async function infer(ctx: Plugin.Context, model: InferenceModel, request: IncomingMessage, response: ServerResponse) {
+export async function infer(ctx: Plugin.Context, model: InferenceModel, path: InferencePath,
+  request: IncomingMessage, response: ServerResponse) {
   const { wireID, ...ref } = model
-  const path = inferencePath(model.providerID)
   const chat = path === "/chat/completions"
   let conversation: ReturnType<typeof chatConversation> | undefined
-  let responsesBody: string | undefined
+  let responses: ReturnType<typeof modelRequest> | undefined
   try {
     const value = await readInput(request)
     if (chat) conversation = chatConversation(model, value)
-    else responsesBody = JSON.stringify(modelRequest(model, value))
+    else responses = modelRequest(model, value)
   } catch {
     response.writeHead(400).end("Expected a supported worker request for the approved model and effort")
     return
@@ -160,18 +156,27 @@ export async function infer(ctx: Plugin.Context, model: InferenceModel, request:
   const scope = { providerID: model.providerID }
   const hooks: Array<{ dispose(): Promise<void> }> = []
   try {
+    hooks.push(await ctx.session.hook("experimental.ws.handshake", event => {
+      if (event.sessionID === sessionID) throw new Error("Worker inference requires HTTP")
+    }, scope))
     hooks.push(await ctx.session.hook("http.request", async event => {
       if (event.sessionID !== sessionID) return
       if (event.kind !== "generate" || event.model.providerID !== model.providerID ||
           event.model.id !== model.id || event.model.variant !== model.variant) {
         throw new Error("Unexpected model selection for worker inference")
       }
-      if (event.request.method !== "POST" || !new URL(event.request.url).pathname.endsWith(path)) {
-        throw new Error("The approved model uses an unsupported HTTP inference protocol")
+      const encoding = event.request.headers.get("content-encoding")
+      if (event.request.method !== "POST" || !new URL(event.request.url).pathname.endsWith(path) ||
+          (encoding && encoding !== "identity")) {
+        throw new Error("The selected model uses an unsupported HTTP inference protocol")
       }
-      const body = conversation
-        ? JSON.stringify(hostChatBody(wireID, await event.request.clone().json(), conversation))
-        : responsesBody
+      const native: unknown = await event.request.clone().json()
+      if (!object(native) || native.model !== wireID || native.stream !== true) {
+        throw new Error("Expected the host's selected streamed model")
+      }
+      const body = JSON.stringify(conversation
+        ? hostChatBody(native, conversation)
+        : { ...responses, model: wireID, reasoning: native.reasoning })
       const headers = new Headers(event.request.headers)
       headers.delete("content-length")
       event.request = new Request(event.request, { headers, body })

@@ -38,14 +38,14 @@ grep -q 'unavailable.*missing/no-such-model' "$tmp/error"
 unset OCBOX_CONFIG
 export XDG_CONFIG_HOME="$tmp/config"
 mkdir -p "$XDG_CONFIG_HOME/ocbox/projects"
-jq -n --arg directory "$PWD" '{directory:$directory,model:"openai/gpt-6.2-sol#medium",repository:"example/project"}' \
+jq -n --arg directory "$PWD" '{$directory,repository:"example/project"}' \
   >"$XDG_CONFIG_HOME/ocbox/projects/example.json"
 if ocbox spawn --project ../example 'test' >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
 grep -q 'project name' "$tmp/error"
 if ocbox spawn --project missing 'test' >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
 grep -q 'unknown project' "$tmp/error"
-if ocbox spawn --project example --model openai/other#high 'test' >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
-grep -q 'approved model' "$tmp/error"
+if ocbox spawn --project example 'test' >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
+grep -q 'require --model' "$tmp/error"
 [[ ! -s $tmp/out && -z $(find "$XDG_STATE_HOME/ocbox" -mindepth 1 -print -quit) ]]
 
 fail_port_lookup() (

@@ -7,18 +7,68 @@ import { createServer } from "node:http"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { gitRemote } from "./git.ts"
-import { infer, inferencePath } from "./model.ts"
-import { isProfileModel } from "../model-ref.ts"
+import { infer } from "./model.ts"
+import { isWorkerModel } from "../model-ref.ts"
+import { inferencePath, workerInferencePath } from "../worker-models.ts"
 import { pullRequest } from "./pull-request.ts"
 import { fetchPage, packageURL, publicRead, search } from "./web.ts"
 
 async function start(ctx: Plugin.Context, record: string) {
   const { repository, model: ref, reviewModel, searxng, draftPR } = JSON.parse(await readFile(join(record, "route.json"), "utf8"))
-  if (!isProfileModel(ref)) throw new Error("Expected provider/model#effort")
-  const model = Model.Ref.parse(ref)
+  if (!isWorkerModel(ref)) throw new Error("Expected provider/model#effort")
+const model = Model.Ref.parse(ref)
   if (!model.variant) throw new Error("Expected a model effort")
   const variant = model.variant
-  const path = inferencePath(model.providerID)
+  const http = { transport: "http", encoding: "none" } as const
+  await ctx.provider.transform(editor => {
+    const source = editor.get(model.providerID)
+    if (inferencePath(source?.models.get(model.id)?.package ?? source?.provider.package) !== "/responses") return
+    // The host account stays native; only this private location uses the relay's HTTP encoding.
+    editor.update(model.providerID, provider => {
+      provider.settings = { ...provider.settings, ...http }
+    })
+  })
+  async function loadSelection() {
+    const { data: inventory } = await ctx.model.list()
+    if (!inventory.length) return { error: "host model inventory is empty", retry: true }
+    const entry = inventory.find(item => item.providerID === model.providerID && item.id === model.id)
+    if (!entry?.enabled) return { error: "host model is unknown or disabled" }
+    if (!entry.capabilities.tools) return { error: "host model does not support tools" }
+    const effort = entry.variants.find(item => item.id === variant)
+    if (!effort) return { error: "host model does not offer the requested effort" }
+    const { data: provider } = await ctx.provider.get({ providerID: model.providerID })
+    const path = workerInferencePath(entry, effort, provider)
+    if (!path) {
+      return { error: "host model does not use a supported HTTP inference protocol (uncompressed Chat Completions or Responses)" }
+    }
+    const { modelID: wireID, limit, capabilities } = entry
+    return { wireID, path, shape: { path, limit, capabilities: {
+      tools: true, input: capabilities.input.filter(media => media === "text" || media === "image"), output: ["text"],
+    } } }
+  }
+  // The SDK has no single-model read. Keep only this route's selection until the native inventory rebuilds.
+  let selection: ReturnType<typeof loadSelection> | undefined
+  await ctx.model.transform(editor => {
+    selection = undefined
+    const entry = editor.get(model.providerID, model.id)
+    if (!entry || inferencePath(entry.package ?? editor.provider.get(model.providerID)?.provider.package) !== "/responses") return
+    editor.update(model.providerID, model.id, item => {
+      item.settings = { ...item.settings, ...http }
+      const effort = item.variants.find(item => item.id === variant)
+      if (effort) effort.settings = { ...effort.settings, ...http }
+    })
+  })
+  async function selectedModel() {
+    const pending = selection ??= loadSelection()
+    let ready = false
+    try {
+      const result = await pending
+      ready = !!result.shape
+      return result
+    } finally {
+      if (!ready && selection === pending) selection = undefined
+    }
+  }
   if (repository && (typeof repository !== "string" || !/^[\w-]+\/[\w-][\w.-]*$/.test(repository))) throw new Error("Expected a GitHub owner/repository")
   const branch = `ocfleet/${basename(record).slice(6)}`
   const remote = repository && await gitRemote(join(record, "remote.git"), `https://github.com/${repository}.git`, branch)
@@ -44,17 +94,19 @@ async function start(ctx: Plugin.Context, record: string) {
       return
     }
     try {
-      if (request.method === "POST" && request.url === `/v1${path}`) {
+      if (request.method === "GET" && request.url === "/v1/model") {
+        // The launcher needs only this worker's adapter shape, never host settings.
+        const selected = await selectedModel()
+        return response.end(JSON.stringify(selected.shape ?? selected))
+      } else if (request.method === "POST" && (request.url === "/v1/responses" || request.url === "/v1/chat/completions")) {
         // Leave room for the thread, its two sidecars and an overlapping maintenance request.
         if (generations >= 4) return response.writeHead(429).end("Too many model requests")
         generations++
         try {
-          const { data } = await ctx.model.list()
-          const entry = data.find(item => item.providerID === model.providerID && item.id === model.id &&
-            item.enabled && item.capabilities.tools && item.variants.some(item => item.id === variant) &&
-            (path === "/responses" || item.package === "@opencode/ai/providers/openai-compatible"))
-          if (!entry) return response.writeHead(503).end("Approved host model or effort unavailable")
-          await infer(ctx, { ...model, variant, wireID: entry.modelID }, request, response)
+          const selected = await selectedModel()
+          if (!selected.shape) return response.writeHead(503).end(selected.error)
+          if (request.url !== `/v1${selected.path}`) return response.writeHead(404).end()
+          await infer(ctx, { ...model, variant, wireID: selected.wireID }, selected.path, request, response)
         } finally {
           generations--
         }
