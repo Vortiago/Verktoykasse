@@ -1,11 +1,11 @@
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import { For, Show, createMemo, createSignal } from "solid-js"
+import { For, Show, createMemo, createSignal, untrack } from "solid-js"
 import { click } from "../../sidecar-core/click.ts"
 import { useWatch } from "../../sidecar-core/use-watch.tsx"
-import { watchSession } from "../../sidecar-core/watch.ts"
 import { pullRequestRef } from "../../jobs/pullrequests.ts"
 import { openPullRequest } from "./browser.ts"
 import { PullRequests, type WireList } from "./rpc.ts"
+import { watchPullRequests } from "./watch-sidebar.ts"
 
 const STATE_COLOURS = {
   open: "success",
@@ -26,39 +26,43 @@ function PullRequestRow(props: { request: WireList["pullRequests"][number] }) {
   }
 
   return (
-    <text
-      fg={text().muted}
-      selectable={false}
-      wrapMode="none"
+    <box
+      width="100%"
+      flexDirection="column"
+      flexShrink={0}
       onMouse={click(() => {
         void openPullRequest(ref.url).catch(() => context.ui.toast.show({
           title: "Could not open pull request", message: ref.url, variant: "error",
         }))
       })}
     >
-      <span style={{ fg: squareColour() }}>▪</span>
-      {/* A bare #145 can be interpreted as a hex colour by terminal clients. */}
-      {` PR ${ref.number} · ${state() ?? "checking"} · ${props.request.title || ref.repository}`}
-    </text>
+      <text fg={text().muted} selectable={false} wrapMode="none">
+        <span style={{ fg: squareColour() }}>▪</span>
+        {/* Avoid bare hash numbers, which can be read as hex colours. */}
+        {` PR ${ref.number} · ${state() ?? "checking"}`}
+      </text>
+      <text width="100%" fg={text().base} selectable={false} wrapMode="word">
+        {props.request.title || ref.repository}
+      </text>
+    </box>
   )
 }
 
 function Sidebar(props: { sessionID: string }) {
   const context = usePlugin()
-  const rpc = context.client.rpc(PullRequests)
+  const rpc = () => untrack(() => context.client.rpc(PullRequests))
   const [list, setList] = createSignal<WireList>()
   const directory = createMemo(() => context.data.session.get(props.sessionID)?.location.directory)
 
   useWatch(directory, () => setList(undefined), path => {
     const { sessionID } = props
-    return watchSession({
+    return watchPullRequests({
       data: context.data,
-      updates: rpc.events,
+      updates: { on: (type, listener) => rpc().events.on(type, listener) },
       sessionID,
       directory: path,
-      read: async () => await rpc.list({ sessionID }, { location: { directory: path } }) as unknown as WireList,
+      read: async signal => await rpc().list({ sessionID }, { signal, location: { directory: path } }) as unknown as WireList,
       show: setList,
-      lost() {}, // Keep the last list during reconnects.
     })
   })
 

@@ -293,3 +293,10 @@ test("an effort setting without a model applies to OpenCode's default", async t 
   assert.equal(app.models.length, 1)
   assert.deepEqual(app.models[0].model, { providerID: "test-provider", id: "default-model", variant: "low" })
 })
+
+test("the list RPC distinguishes lookup failure from a valid empty list", async t => {
+  const app = await start(t, readOpened)
+  await assert.rejects(app.list("unavailable"), /Session not found/)
+  assert.deepEqual(await app.list(), { pullRequests: [] })
+  assert.deepEqual(await app.list(app.childID), { pullRequests: [] })
+})

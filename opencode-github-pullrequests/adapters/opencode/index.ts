@@ -90,7 +90,10 @@ export async function followPullRequests(ctx: Context, read?: typeof readPullReq
   const rpc = await ctx.rpc.register(PullRequests, {
     async list(input) {
       const { sessionID } = input as { sessionID: string }
-      if (!(await follows(sessionID))) return { pullRequests: [] }
+      // A failed lookup is an RPC error. Only an out-of-scope session has an empty list here.
+      const info = await ctx.session.get({ sessionID }, { signal })
+      signal.throwIfAborted()
+      if (!inLocation(info) || !isOwnRootSession(info, directory)) return { pullRequests: [] }
       const pullRequests: WireList["pullRequests"] = Object.entries(load(sessionID))
         .map(([url, entry]) => entry.pullRequest ?? { url })
       const problem = problems.get(sessionID)
