@@ -2,7 +2,11 @@
 
 Follow the GitHub pull requests that your [OpenCode](https://opencode.ai) or
 Claude Code session creates. The sidebar shows each as **open**, **draft**,
-**merged**, or **abandoned** (closed without merging). Each entry shows its state and number above the title. Long titles wrap.
+**merged**, or **abandoned** (closed without merging). Each entry shows its state
+and number above the title. Long titles wrap.
+
+Open pull requests and drafts come first, then the two newest finished ones. Click
+**▸ older finished PRs** to show or hide the rest.
 
 Both apps read GitHub with the `gh` CLI. Authenticate it on the machine that runs
 the session, with access to the repositories you use.

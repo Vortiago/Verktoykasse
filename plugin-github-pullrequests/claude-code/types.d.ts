@@ -11,6 +11,6 @@ export interface PullRequestsView {
 
 declare module "claude-code" {
   interface PluginState {
-    "pullrequests-sidecar": { view: Shaped<PullRequestsView | null> }
+    "pullrequests-sidecar": { view: Shaped<PullRequestsView | null>; isOlderShown: boolean }
   }
 }

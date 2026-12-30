@@ -1,11 +1,13 @@
 // The Claude Code half: the hooks that find pull requests, and the card that shows them.
 import { atom, read, update } from "claude-code"
 import type { Register } from "claude-code"
+import { groupPullRequests, olderLabel } from "../scripts/display.ts"
 import { pullRequestRef } from "../scripts/links.ts"
 import { drawSidecarPane, openSidecarPane } from "../sidecar-core/claude-code/pane.tsx"
 import { attachPullRequests, createPullRequestFollower } from "./follow-pullrequests.ts"
 
 const saved = atom({ plugin: "pullrequests-sidecar", key: "view" } as const, null, { shape: "view-1" })
+const isOlderShown = atom({ plugin: "pullrequests-sidecar", key: "isOlderShown" } as const, false)
 const STATE_COLOURS = { open: "success", draft: "warning", merged: "claude", abandoned: "error" } as const
 
 export const register: Register = on => {
@@ -40,23 +42,34 @@ export const register: Register = on => {
   })
 
   on("ui.render", { plugin: "pullrequests-sidecar", component: "card" }, async ($, e) => {
-    const { Box, Link, Text } = $.ui.resolve(e)
+    const { Box, Button, Link, Text } = $.ui.resolve(e)
     const view = await read($, saved)
-    const requests = Object.entries(view?.requests ?? {})
-    if (!requests.length) return <Box />
+    const { visible, older } = groupPullRequests(
+      Object.entries(view?.requests ?? {}).map(([url, { pullRequest }]) => ({ ...pullRequest, url })),
+    )
+    if (!visible.length) return <Box />
+    const isExpanded = await read($, isOlderShown)
+    const row = ({ url, title, state }: typeof visible[number]) => {
+      const ref = pullRequestRef(url)
+      return (
+        <Box flexDirection="column">
+          <Text dimColor><Text color={state && STATE_COLOURS[state]}>▪</Text> PR {ref?.number} · {state ?? "checking"}</Text>
+          <Link href={url} label={title || ref?.repository} />
+        </Box>
+      )
+    }
     return (
       <Box flexDirection="column" marginBottom={1}>
         <Text bold>Pull requests</Text>
-        {requests.map(([url, { pullRequest }]) => {
-          const ref = pullRequestRef(url)
-          const state = pullRequest?.state
-          return (
-            <Box flexDirection="column">
-              <Text dimColor><Text color={state && STATE_COLOURS[state]}>▪</Text> PR {ref?.number} · {state ?? "checking"}</Text>
-              <Link href={url} label={pullRequest?.title || ref?.repository} />
-            </Box>
-          )
-        })}
+        {visible.map(row)}
+        {older.length > 0 && (
+          <Button
+            key="older" plain dimColor
+            label={olderLabel(older.length, isExpanded)}
+            onPress={() => update($, isOlderShown, shown => !shown)}
+          />
+        )}
+        {isExpanded && older.map(row)}
         {view?.problem && <Text color="warning">{view.problem}</Text>}
       </Box>
     )

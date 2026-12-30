@@ -2,6 +2,7 @@ import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import { For, Show, createMemo, createSignal, untrack } from "solid-js"
 import { click } from "../sidecar-core/click.ts"
 import { useWatch } from "../sidecar-core/use-watch.tsx"
+import { groupPullRequests, olderLabel } from "../scripts/display.ts"
 import { pullRequestRef } from "../scripts/links.ts"
 import { openPullRequest } from "./browser.ts"
 import { PullRequests, type WireList } from "./rpc.ts"
@@ -14,7 +15,9 @@ const STATE_COLOURS = {
   abandoned: "error",
 } as const
 
-function PullRequestRow(props: { request: WireList["pullRequests"][number] }) {
+type Request = WireList["pullRequests"][number]
+
+function PullRequestRow(props: { request: Request }) {
   const context = usePlugin()
   const ref = pullRequestRef(props.request.url)
   if (!ref) return null
@@ -48,6 +51,40 @@ function PullRequestRow(props: { request: WireList["pullRequests"][number] }) {
   )
 }
 
+function OlderPullRequests(props: { requests: Request[] }) {
+  const context = usePlugin()
+  const [expanded, setExpanded] = createSignal(false)
+  const [hovered, setHovered] = createSignal(false)
+  const toggle = () => { setExpanded(value => !value) }
+  context.keymap.layer(() => ({
+    mode: "global",
+    commands: [{
+      id: "pullrequests-sidecar.toggle-older",
+      title: "Toggle older finished pull requests",
+      group: "Pull requests",
+      palette: true,
+      run: toggle,
+    }],
+  }))
+
+  return (
+    <box flexDirection="column" flexShrink={0}>
+      <text
+        selectable={false}
+        fg={hovered() ? context.theme.text.base : context.theme.text.muted}
+        onMouseOver={() => setHovered(true)}
+        onMouseOut={() => setHovered(false)}
+        onMouse={click(toggle)}
+      >
+        {olderLabel(props.requests.length, expanded())}
+      </text>
+      <Show when={expanded()}>
+        <For each={props.requests}>{request => <PullRequestRow request={request} />}</For>
+      </Show>
+    </box>
+  )
+}
+
 function Sidebar(props: { sessionID: string }) {
   const context = usePlugin()
   const rpc = () => untrack(() => context.client.rpc(PullRequests))
@@ -66,11 +103,16 @@ function Sidebar(props: { sessionID: string }) {
     })
   })
 
+  const groups = createMemo(() => groupPullRequests(list()?.pullRequests ?? []))
+
   return (
     <Show when={list()?.pullRequests.length}>
       <box flexDirection="column" flexShrink={0}>
         <text fg={context.theme.text.base}>Pull requests</text>
-        <For each={list()?.pullRequests}>{request => <PullRequestRow request={request} />}</For>
+        <For each={groups().visible}>{request => <PullRequestRow request={request} />}</For>
+        <Show when={groups().older.length > 0}>
+          <OlderPullRequests requests={groups().older} />
+        </Show>
         <Show when={list()?.problem}>
           <text fg={context.theme.text.muted}>{list()?.problem}</text>
         </Show>
