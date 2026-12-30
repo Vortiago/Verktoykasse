@@ -40,7 +40,9 @@ bash "$launcher" build --project Demo
 > @ocfleet Start a Demo thread with GPT-6.2 Sol at medium effort. Summarise README.md and show me the reply.
 
 The coordinator uses `spawn_thread`, `thread_result` and `send_thread`. Reuse the same request ID for a retry.
-Open **Workers** or type `/workers` to see progress and permission waits. Threads cannot wake an idle coordinator.
+Open **Workers** or type `/workers` to see progress and permission waits.
+**Idle** means the turn ended. Press `r` to choose an assignment to **Resolve** or **Reopen**.
+A follow-up reopens the assignment when the thread accepts it. Threads cannot wake an idle coordinator.
 
 The launcher also works directly:
 
@@ -52,6 +54,7 @@ bash "$launcher" send "$worker" 'Which tools does it require?'
 ```
 
 For `null`, check again without resending. Use `reply WORKER REQUEST_ID once|reject` for pending permissions.
+Use `result WORKER --thread` for activity and resolution. Use `resolve WORKER` or `reopen WORKER` to change resolution.
 **`destroy WORKER` discards the thread and its files.**
 
 ## Access

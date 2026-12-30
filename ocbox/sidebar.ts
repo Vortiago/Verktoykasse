@@ -1,17 +1,16 @@
 // The local TUI reads only the launcher's view of the current coordinator.
 import { execFile } from "node:child_process"
-import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { launcherPath, type ResolutionAction } from "./threads.ts"
 
 const run = promisify(execFile)
-const launcher = fileURLToPath(new URL("./ocbox.sh", import.meta.url))
 // Each refresh starts Podman for every worker. Allow two refresh intervals for a slow read.
 const refreshMs = 5_000
 const readTimeoutMs = 2 * refreshMs
 
 const activity = {
-  busy: "Working", idle: "Idle", succeeded: "Replied", failed: "Failed", interrupted: "Interrupted",
-  permission: "Waiting for permission",
+  busy: "Working", idle: "Idle", failed: "Failed", interrupted: "Interrupted",
+  permission: "Waiting for permission", unknown: "Container running",
 }
 export const taskLabels = {
   pending: "Pending", in_progress: "In progress", waiting: "Waiting", blocked: "Blocked", completed: "Done",
@@ -23,7 +22,8 @@ export type Worker = {
   project: string
   model: string
   status: string
-  activity: keyof typeof activity | "unknown"
+  activity: keyof typeof activity
+  resolvedAt: number | null
   headline: string
   pitch: string
   measurements: string
@@ -33,6 +33,12 @@ export type Worker = {
 function line(value: unknown) {
   if (typeof value !== "string") return ""
   return value.replace(/\s+/gu, " ").replace(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim()
+}
+
+function parseActivity(value: unknown): Worker["activity"] {
+  if (value === "succeeded") return "idle"
+  if (typeof value !== "string" || !Object.hasOwn(activity, value)) return "unknown"
+  return value as Worker["activity"]
 }
 
 function tasks(entries: unknown): Task[] {
@@ -73,7 +79,8 @@ export function parseWorkers(output: string): Worker[] {
     workers.push({
       worker: item.worker, session: item.session, project: line(item.project), model: line(item.model),
       status: line(item.status) || "unknown",
-      activity: typeof item.activity === "string" && Object.hasOwn(activity, item.activity) ? item.activity : "unknown",
+      activity: parseActivity(item.activity),
+      resolvedAt: Number.isSafeInteger(item.resolvedAt) && item.resolvedAt >= 0 ? item.resolvedAt : null,
       headline: line(item.headline),
       pitch: typeof item.pitch === "string" ? item.pitch.split("\n").map(line).join("\n") : "",
       measurements: measurements(item.results),
@@ -83,19 +90,33 @@ export function parseWorkers(output: string): Worker[] {
   return workers
 }
 
+function isActive(worker: Worker) {
+  return worker.activity === "busy" || worker.activity === "permission"
+}
+
+export function isResolved(worker: Worker) {
+  return worker.resolvedAt !== null && !isActive(worker)
+}
+
+export function resolutionAction(worker: Worker): ResolutionAction | undefined {
+  if (isActive(worker)) return
+  if (worker.resolvedAt !== null) return "reopen"
+  if (worker.status === "running" && worker.activity !== "unknown") return "resolve"
+}
+
 export function progress(worker: Worker) {
+  if (isResolved(worker)) return "Resolved"
   if (worker.status !== "running") return `Container ${worker.status}`
-  const state = worker.activity === "unknown" ? "Container running" : activity[worker.activity]
-  if (!worker.tasks.length) return state
+  if (!worker.tasks.length) return activity[worker.activity]
   const done = worker.tasks.filter(task => task.status === "completed").length
-  const parts = [state, `${done}/${worker.tasks.length}`]
+  const parts = [activity[worker.activity], `${done}/${worker.tasks.length}`]
   if (worker.tasks.some(task => task.status === "blocked")) parts.push("blocked")
   else if (worker.tasks.some(task => task.status === "waiting")) parts.push("waiting")
   return parts.join(" · ")
 }
 
 export async function readWorkers(sessionID: string, signal: AbortSignal) {
-  const { stdout } = await run("bash", [launcher, "monitor", sessionID], { signal, timeout: readTimeoutMs })
+  const { stdout } = await run("bash", [launcherPath, "monitor", sessionID], { signal, timeout: readTimeoutMs })
   return parseWorkers(stdout)
 }
 

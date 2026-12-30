@@ -13,7 +13,8 @@ Usage: bash ocbox.sh build [--project NAME]
        bash ocbox.sh list [--threads]
        bash ocbox.sh monitor COORDINATOR_SESSION
        bash ocbox.sh messages WORKER COORDINATOR_SESSION WORKER_SESSION [CURSOR]
-       bash ocbox.sh send WORKER TASK | result WORKER | destroy WORKER
+       bash ocbox.sh send WORKER TASK | result WORKER [--thread] | destroy WORKER
+       bash ocbox.sh resolve WORKER | reopen WORKER
        bash ocbox.sh requests WORKER | reply WORKER REQUEST_ID once|reject
        bash ocbox.sh sync-work WORKER
 
@@ -381,7 +382,8 @@ select_worker() {
   record="$state/$1"
   [[ ! -L $record && -f $record/metadata.json ]] || fail "unknown worker: $1"
   container=$(<"$record/container")
-  session=$(jq -er .session "$record/metadata.json")
+  session=$(jq -er --arg worker "$1" 'select(.worker == $worker) | .session' "$record/metadata.json") ||
+    fail 'worker record does not match'
   [[ $session =~ ^ses_[a-zA-Z0-9]+$ ]] || fail 'invalid worker session'
   model=$(jq -r .model "$record/metadata.json")
 }
@@ -398,7 +400,7 @@ select_owned_worker() {
 
 requests() {
   api "session/$session/permission" |
-    jq -ec --arg session "$session" '[.data[] | select(.sessionID == $session) | {id,action,resources}]'
+    jq -ec --arg session "$session" '.data | arrays | [.[] | select(.sessionID == $session) | {id,action,resources}]'
 }
 
 waiting_for_permission() {
@@ -494,7 +496,7 @@ messages() {
 result() {
   local pending
   # Queued prompts have no message yet. The last idle marker still belongs to the previous turn.
-  pending=$(api "session/$session/inbox" | jq -er '.data | length')
+  pending=$(api "session/$session/inbox" | jq -er '.data | arrays | length') || return 1
   if (( pending )); then
     echo null
     return
@@ -506,6 +508,52 @@ result() {
       {text: [$reply.content[] | select(.type == "text") | .text] | join("\n"),
        error: ($end.error // $reply.error)}
     else {text:"", error:$end.error} end'
+}
+
+thread_result() {
+  local pending waiting=false
+  pending=$(requests)
+  if [[ $pending != '[]' ]]; then waiting=true; fi
+  {
+    result
+    echo "$pending"
+    jq -Rsc --argjson meta "$(<"$record/metadata.json")" --arg status running \
+      --argjson waitingForPermission "$waiting" -f "$here/monitor.jq" \
+      < <(sidecar_files "$container" "$session" tasklist-sidecar/sessions)
+  } | jq -esc 'select(length == 3) | . as [$reply,$requests,$thread] | $thread | {activity,resolvedAt,$reply,$requests}'
+}
+
+save_resolution() {
+  jq -ec --arg session "$session" --argjson resolvedAt "$1" '
+    select(.session == $session) | .resolvedAt = $resolvedAt
+  ' "$record/metadata.json" >"$record/metadata.tmp"
+  mv "$record/metadata.tmp" "$record/metadata.json"
+}
+
+lock_thread() {
+  # Serialise follow-ups with resolution so a late write cannot close a new turn.
+  exec 8>"$record/thread.lock"
+  flock -w 30 8 || fail 'another thread update is pending'
+}
+
+resolve_thread() {
+  if jq -e '.resolvedAt != null' "$record/metadata.json" >/dev/null; then return; fi
+  endpoint=$(worker_endpoint)
+  requests | jq -e 'length == 0' >/dev/null || fail 'expected a thread without pending permissions'
+  result | jq -e '. != null' >/dev/null || fail 'expected a finished turn with no queued messages'
+  save_resolution "$(date +%s%3N)"
+}
+
+reopen_thread() {
+  if jq -e '.resolvedAt != null' "$record/metadata.json" >/dev/null; then save_resolution null; fi
+}
+
+send_follow_up() {
+  local prompt
+  endpoint=$(worker_endpoint)
+  prompt=$(send_task "$1") || fail 'could not confirm follow-up admission'
+  reopen_thread
+  echo "$prompt"
 }
 
 case ${1:-} in
@@ -523,7 +571,8 @@ case ${1:-} in
     exit 0 ;;
   messages) [[ $# == 4 || ($# == 5 && -n $5) ]] || fail 'expected messages WORKER COORDINATOR_SESSION WORKER_SESSION [CURSOR]' ;;
   send) [[ $# == 3 ]] || fail 'expected send WORKER TASK' ;;
-  result|destroy|requests|sync-work) [[ $# == 2 ]] || fail "expected $1 WORKER" ;;
+  result) [[ $# == 2 || ($# == 3 && $3 == --thread) ]] || fail 'expected result WORKER [--thread]' ;;
+  resolve|reopen|destroy|requests|sync-work) [[ $# == 2 ]] || fail "expected $1 WORKER" ;;
   reply) [[ $# == 4 ]] || fail 'expected reply WORKER REQUEST_ID once|reject' ;;
   *) usage >&2; exit 1 ;;
 esac
@@ -549,12 +598,18 @@ case $action in
   list) list_workers ;;
   messages) messages "$@" ;;
   destroy) select_owned_worker "$1"; remove_worker ;;
-  send|result|requests|reply|sync-work)
+  send|resolve|reopen)
+    select_owned_worker "$1"
+    lock_thread
+    if [[ $action == send ]]; then send_follow_up "$2"; exit 0; fi
+    if [[ $action == resolve ]]; then resolve_thread; else reopen_thread; fi
+    jq -c '{worker,session,resolvedAt}' "$record/metadata.json" ;;
+  result|requests|reply|sync-work)
     select_owned_worker "$1"
     endpoint=$(worker_endpoint)
     case $action in
-      send) send_task "$2" ;;
-      result) result ;;
+      result)
+        if [[ ${2:-} == --thread ]]; then thread_result; else result; fi ;;
       requests) requests ;;
       reply) reply "$2" "$3" ;;
       sync-work) sync_work ;;

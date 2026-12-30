@@ -18,7 +18,7 @@ podman run --rm --pull=never --network=none --cap-drop=all \
   shellcheck --version
 '
 cd ocbox
-tar -cf - ocbox.sh image/ocbox-start image/ocfleet-web proxy/pre-receive package.json sidebar.ts test/*.sh test/model.cjs test/sidebar.test.ts |
+tar -cf - ocbox.sh image/ocbox-start image/ocfleet-web proxy/pre-receive package.json sidebar.ts threads.ts test/*.sh test/model.cjs test/sidebar.test.ts |
   podman run -i --rm --pull=never --network=none --cap-drop=all \
     --security-opt=no-new-privileges --entrypoint /bin/bash "$image" -ec '
     tar -xf -

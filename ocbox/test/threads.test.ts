@@ -72,23 +72,37 @@ test("follow-ups and results require both IDs and return pending requests", asyn
   const { execute } = await tools(t, `
     [[ $OCBOX_SESSION == ses_worker && $2 == ocbox-a1234567 ]]
     case $1 in
-      result) echo null ;;
-      requests) echo '[{"id":"per_one","action":"edit"}]' ;;
+      result) [[ $3 == --thread ]] && echo '{"activity":"permission","resolvedAt":null,
+        "reply":null,"requests":[{"id":"per_one","action":"edit"}],"endpoint":"private"}' ;;
       send) [[ $3 == "Please continue" ]] && echo '{"id":"msg_prompt"}' ;;
     esac
   `)
   assert.deepEqual(await execute("send_thread", { ...target, text: "Please continue" }), { ...target, promptID: "msg_prompt" })
-  assert.deepEqual(await execute("thread_result", target), { ...target, reply: null, requests: [{ id: "per_one", action: "edit" }] })
+  assert.deepEqual(await execute("thread_result", target), {
+    ...target, activity: "permission", resolvedAt: null, reply: null, requests: [{ id: "per_one", action: "edit" }],
+  })
   await assert.rejects(execute("thread_result", { ...target, session: "ses_wrong" }), /could not confirm result/)
 })
 
-test("a previous reply cannot hide a pending permission", async t => {
-  const { execute } = await tools(t, `
-    case $1 in
-      result) echo '{"text":"Ready","error":null}' ;;
-      requests) echo '[{"id":"per_one","action":"skill"}]' ;;
-    esac
+test("the coordinator can explicitly resolve and reopen its own assignment", async t => {
+  const { execute, permissions } = await tools(t, `
+    [[ $# == 2 && $OCBOX_SESSION == ses_worker && $2 == ocbox-a1234567 ]]
+    if [[ $1 == resolve ]]; then resolvedAt=123; elif [[ $1 == reopen ]]; then resolvedAt=null; else exit 1; fi
+    echo '{"worker":"ocbox-a1234567","session":"ses_worker","endpoint":"private","resolvedAt":'"$resolvedAt"'}'
   `)
-  const result = await execute("thread_result", target)
-  assert.deepEqual(result.requests, [{ id: "per_one", action: "skill" }])
+  const change = (action: string) => execute("set_thread_resolution", { ...target, action })
+  assert.deepEqual(await change("resolve"), { ...target, resolvedAt: 123 })
+  assert.deepEqual(await change("reopen"), { ...target, resolvedAt: null })
+  assert.equal(permissions.length, 2)
+  assert.ok(permissions.every(request => request.action === "set_thread_resolution" && request.resources[0] === target.worker))
+  await assert.rejects(change("destroy"), /resolve or reopen/)
+})
+
+test("a resolution response must match the selected thread and action", async t => {
+  const { execute } = await tools(t, `
+    echo '{"worker":"ocbox-a1234567","session":"ses_other","resolvedAt":123}'
+  `)
+  await assert.rejects(execute("set_thread_resolution", { ...target, action: "resolve" }), /Could not confirm resolve/)
+  await assert.rejects(execute("set_thread_resolution", { ...target, session: "ses_other", action: "reopen" }), /Could not confirm reopen/)
+  await assert.rejects(execute("set_thread_resolution", { ...target, session: "", action: "reopen" }), /valid worker session/)
 })

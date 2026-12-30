@@ -22,6 +22,19 @@ printf '%s\0' '{}' '{"data":{"list":{"tasks":[{"subject":"Bad","status":"invalid
   jq -Rsc --argjson meta '{"session":"ses_one"}' --arg status running -f "$here/../monitor.jq" |
   jq -e '.hasTaskList == false and .tasks == []' >/dev/null
 
+listed_thread() {
+  printf '%s\0' "$1" '{}' |
+    jq -Rsc --argjson meta '{"session":"ses_one"}' --arg coordinator ses_parent --arg status running -f "$here/../monitor.jq"
+}
+listed_thread '{"id":"ses_one","idleSince":42,"outcome":"succeeded","resolvedAt":42}' |
+  jq -e '.activity == "idle" and has("resolvedAt") and .resolvedAt == null and (has("completedAt") | not)' >/dev/null
+listed_thread '{"id":"ses_one","idleSince":42,"outcome":"interrupted"}' |
+  jq -e '.activity == "interrupted" and .resolvedAt == null' >/dev/null
+listed_thread '{"id":"ses_one","idleSince":42,"outcome":"succeeded","busySince":51}' |
+  jq -e '.activity == "busy"' >/dev/null
+listed_thread '{"id":"ses_other","idleSince":42,"outcome":"succeeded"}' |
+  jq -e '.activity == "unknown"' >/dev/null
+
 first=$(OPENCODE_SESSION_ID=ses_one ocbox spawn)
 second=$(OPENCODE_SESSION_ID=ses_two ocbox spawn)
 worker=$(jq -er .worker <<<"$first")
@@ -77,9 +90,9 @@ ocbox list | jq -es 'length == 2 and all(has("endpoint") and (has("headline") or
 ocbox list --threads | jq -es --argjson first "$first" --argjson second "$second" '
   length == 2 and
   any(.[]; . == (($first | del(.endpoint)) + {coordinator:"ses_one", status:"running",
-    activity:"busy", completed:1, total:2})) and
+    activity:"busy", resolvedAt:null, completed:1, total:2})) and
   any(.[]; . == (($second | del(.endpoint)) + {coordinator:"ses_two", status:"running",
-    activity:"unknown", completed:0, total:0}))' >/dev/null
+    activity:"unknown", resolvedAt:null, completed:0, total:0}))' >/dev/null
 [[ $(podman exec "$worker" stat -c %X "$summary") == 1 ]]
 
 podman exec "$worker" bash -ec '

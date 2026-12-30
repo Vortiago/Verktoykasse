@@ -4,7 +4,8 @@ import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import type { PanelInput } from "@opencode/plugin/tui/context"
 import type { MouseEvent } from "@opentui/core"
 import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
-import { progress, taskLabels, watchWorkers, type Worker } from "./sidebar.ts"
+import { isResolved, progress, resolutionAction, taskLabels, watchWorkers, type Worker } from "./sidebar.ts"
+import { setResolution } from "./threads.ts"
 
 const panelName = "ocbox.workers"
 
@@ -18,11 +19,16 @@ function click(action: () => void) {
 
 function useWorkers(sessionID: () => string) {
   const [workers, setWorkers] = createSignal<Worker[] | null | undefined>(null)
+  const [revision, setRevision] = createSignal(0)
   createEffect(() => {
+    const id = sessionID()
     setWorkers(null)
-    onCleanup(watchWorkers(sessionID(), setWorkers))
+    createEffect(() => {
+      revision()
+      onCleanup(watchWorkers(id, setWorkers))
+    })
   })
-  return workers
+  return { workers, refresh: () => setRevision(value => value + 1) }
 }
 
 function title(worker: Worker) {
@@ -33,6 +39,7 @@ function Status(props: { worker: Worker }) {
   const context = usePlugin()
   function colour() {
     const { text } = context.theme
+    if (isResolved(props.worker)) return text.muted
     if (props.worker.activity === "failed") return text.feedback.error.base
     if (props.worker.activity === "permission") return text.feedback.warning.base
     if (props.worker.tasks.some(task => task.status === "blocked")) return text.feedback.warning.base
@@ -62,7 +69,7 @@ function Row(props: { worker: Worker, open: (worker: string) => void }) {
 
 function Sidebar(props: { sessionID: string, open: (worker?: string) => void }) {
   const context = usePlugin()
-  const workers = useWorkers(() => props.sessionID)
+  const { workers } = useWorkers(() => props.sessionID)
   function heading() {
     const list = workers()
     if (list === undefined) return "Workers unavailable"
@@ -117,16 +124,46 @@ function Details(props: { worker: Worker }) {
 
 function Panel(props: { panel: PanelInput, first?: string }) {
   const context = usePlugin()
-  const workers = useWorkers(() => props.panel.sessionID)
+  const { workers, refresh } = useWorkers(() => props.panel.sessionID)
   const ordered = createMemo(() => (workers() ?? []).toSorted((a, b) =>
     Number(b.worker === props.first) - Number(a.worker === props.first)))
-  context.keymap.layer(() => ({ commands: [{ bind: "escape", run: props.panel.close }] }))
+  const options = createMemo(() => ordered().flatMap(worker => {
+    const action = resolutionAction(worker)
+    if (!action) return []
+    const label = action === "resolve" ? "Resolve" : "Reopen"
+    return [{ title: `${label} · ${worker.worker.slice(6)} · ${title(worker)}`, value: { worker, action } }]
+  }))
+  const [saving, setSaving] = createSignal(false)
+  async function chooseAssignment() {
+    if (saving() || !options().length) return
+    const sessionID = props.panel.sessionID
+    const choice = await context.ui.dialog.select({ title: "Resolve or reopen an assignment", options: options() })
+    if (!choice || sessionID !== props.panel.sessionID) return
+    setSaving(true)
+    try {
+      await setResolution({ sessionID }, choice.worker, choice.action)
+    } catch (error) {
+      context.ui.toast.show({ variant: "error", message: error instanceof Error ? error.message : "Could not update assignment" })
+    } finally {
+      setSaving(false)
+      refresh()
+    }
+  }
+  context.keymap.layer(() => ({ commands: [
+    { bind: "escape", run: props.panel.close },
+    { bind: "r", run: chooseAssignment },
+  ] }))
   return (
     <box flexGrow={1} paddingX={1} gap={1}>
       <box flexDirection="row" justifyContent="space-between">
         <text fg={context.theme.text.base}><strong>Container sessions</strong></text>
         <text selectable={false} fg={context.theme.text.muted} onMouseUp={click(props.panel.close)}>Close · esc</text>
       </box>
+      <Show when={options().length}>
+        <text selectable={false} fg={context.theme.text.base} onMouseUp={click(chooseAssignment)}>
+          {saving() ? "Saving…" : "Resolve or reopen · r"}
+        </text>
+      </Show>
       <Show when={!ordered().length}>
         <text fg={context.theme.text.muted}>
           {workers() === null ? "Reading workers…" : workers() ? "No workers for this session." : "Workers unavailable."}

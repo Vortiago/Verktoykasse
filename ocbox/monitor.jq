@@ -4,7 +4,7 @@ def activity($state):
   elif $state.id != $meta.session then "unknown"
   elif ($state.busySince | type) == "number" then "busy"
   elif ($state.idleSince | type) != "number" then "unknown"
-  elif $state.outcome == "succeeded" or $state.outcome == "failed" or $state.outcome == "interrupted" then $state.outcome
+  elif $state.outcome == "failed" or $state.outcome == "interrupted" then $state.outcome
   else "idle" end;
 
 def tasks:
@@ -25,7 +25,7 @@ def results:
 
 split("\u0000")[:3] | map(try fromjson catch null) as [$state, $list, $summary]
 | (try ($list | tasks) catch []) as $tasks
-| $meta | {worker, session, project, model, branch, allowWork: (.allowWork // false), $status,
+| $meta | {worker, session, project, model, branch, allowWork: (.allowWork // false), $status, resolvedAt,
            activity: (try activity($state) catch "unknown")}
 # Only monitor returns sidecar text. The listing contains the parent ID and counts.
 | if $ARGS.named | has("coordinator") then

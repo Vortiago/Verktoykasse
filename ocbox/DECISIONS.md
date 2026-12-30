@@ -8,6 +8,20 @@ The thread owns investigation, implementation, tests and delivery. Route follow-
 On a launch-only request, confirm the thread and stop. If the launch fails, report the blocker. Never substitute local work or subagents.
 Closing the terminal leaves delegated work running within approved limits. Permission changes still require approval.
 
+## 30 December 2026: activity and resolution
+
+Atle follows the [Idle and Resolved distinction in Claude Code Projects](https://code.claude.com/docs/en/claude-projects#see-what-needs-you-in-overview).
+A normal turn ends in **Idle**, including a reply with no checklist. Only an explicit decision marks the assignment **Resolved**.
+Keep the container status, thread activity, checklist and assignment resolution separate. A pull request has no effect on resolution.
+
+The host saves `resolvedAt` in the worker's record. The timestamp is in Unix milliseconds. A missing or null value leaves the assignment open.
+`monitor`, `list --threads` and `result WORKER --thread` expose the same activity and resolution.
+The dashboard reads the listing and groups resolved threads by `resolvedAt`. Working threads and permission waits stay visible.
+An accepted follow-up clears the timestamp. A failed send or a retry of the original launch keeps it.
+
+OpenCode displays a [queued prompt](https://opencode.ai/docs/build/plugins/server/#sessions) from another coordinator as a pending user message until the current turn ends.
+Check the published result directly for routine status updates. Use `steer` for a requested report so the next model step receives it.
+
 ## 29 December 2026: model and repository access
 
 Atle chose the signed-in host OpenCode for model calls. Keep provider credentials on the host.

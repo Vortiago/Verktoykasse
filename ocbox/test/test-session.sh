@@ -99,15 +99,40 @@ if ocbox messages "$worker" ses_other "$session" >"$tmp/out" 2>/dev/null; then e
 if ocbox messages "$worker" "$OPENCODE_SESSION_ID" "$other_session" >"$tmp/out" 2>/dev/null; then exit 1; fi
 [[ ! -s $tmp/out ]]
 [[ $(ocbox result "$other_worker") == null ]]
-for action in result destroy requests sync-work; do
+for action in result destroy requests sync-work resolve reopen; do
   if OPENCODE_SESSION_ID=ses_other ocbox "$action" "$worker" >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
   grep -q coordinator "$tmp/error"
   [[ ! -s $tmp/out ]]
+  if OCBOX_SESSION="$other_session" ocbox "$action" "$worker" >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
+  grep -q 'worker session' "$tmp/error"
+  [[ ! -s $tmp/out ]]
 done
 if OPENCODE_SESSION_ID=ses_other ocbox send "$worker" 'Wrong owner' >/dev/null 2>&1; then exit 1; fi
-if OCBOX_SESSION="$other_session" ocbox result "$worker" >/dev/null 2>&1; then exit 1; fi
 if ocbox sync-work "$worker" >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
 grep -q 'restricted worker' "$tmp/error"
+
+reject_resolution() {
+  if ocbox resolve "$1" >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
+  grep -q "$2" "$tmp/error"
+  [[ ! -s $tmp/out ]]
+}
+reject_resolution "$other_worker" 'finished turn'
+earliest=$(date +%s%3N)
+resolution=$(OCBOX_SESSION="$session" ocbox resolve "$worker")
+resolved_at=$(jq -er --argjson first "$first" --argjson earliest "$earliest" --argjson now "$(date +%s%3N)" '
+  select(. == {worker:$first.worker,session:$first.session,resolvedAt})
+  | .resolvedAt | numbers | select(. >= $earliest and . <= $now)' <<<"$resolution")
+[[ $(ocbox resolve "$worker") == "$resolution" ]]
+ocbox list --threads | jq -es --arg worker "$worker" --argjson at "$resolved_at" '
+  length == 2 and all(.[]; .resolvedAt == (if .worker == $worker then $at else null end))' >/dev/null
+ocbox monitor "$OPENCODE_SESSION_ID" | jq -es --arg worker "$worker" --argjson at "$resolved_at" '
+  any(.[]; .worker == $worker and .activity == "idle" and .resolvedAt == $at)' >/dev/null
+ocbox result "$worker" --thread | jq -e --argjson at "$resolved_at" '
+  . == {activity:"idle",resolvedAt:$at,reply:{text:"received blue-607", error:null},requests:[]}' >/dev/null
+ocbox reopen "$worker" | jq -e 'has("resolvedAt") and .resolvedAt == null' >/dev/null
+ocbox reopen "$worker" | jq -e '.resolvedAt == null' >/dev/null
+echo 'ok: explicit resolution is idempotent, survives launcher calls and belongs to one thread'
+
 request -f -K - "$url/api/session/$session/permission" --json '{"action":"skill","resources":["opencode"]}' \
   <<<"user = opencode:$(<"$record/password")" | jq -e '.data.effect == "ask"' >/dev/null
 permission=$(ocbox requests "$worker" | jq -er 'select(length == 1) | .[0] | select(.action=="skill") | .id')
@@ -116,6 +141,9 @@ ocbox monitor "$OPENCODE_SESSION_ID" | jq -es --arg worker "$worker" '
   all(.[]; .worker == $worker or .activity != "permission")' >/dev/null
 ocbox list --threads | jq -es --arg worker "$worker" '
   any(.[]; .worker == $worker and .activity == "permission" and (has("resources") | not))' >/dev/null
+reject_resolution "$worker" 'pending permissions'
+ocbox result "$worker" --thread | jq -e --arg id "$permission" '
+  .activity == "permission" and .resolvedAt == null and .requests[0].id == $id and .reply.text == "received blue-607"' >/dev/null
 ocbox reply "$worker" "$permission" once
 ocbox monitor "$OPENCODE_SESSION_ID" | jq -es 'all(.[]; .activity != "permission")' >/dev/null
 echo 'ok: a pending permission is visible only on its thread and clears on reply'
@@ -129,10 +157,12 @@ ocbox requests "$worker" | jq -e 'length == 0' >/dev/null
 request -f -K - "$url/api/session/$session/prompt" --json '{"text":"queued","resume":false}' \
   <<<"user = opencode:$(<"$record/password")" >/dev/null
 [[ $(ocbox result "$worker") == null ]]
+reject_resolution "$worker" 'finished turn'
 send_prompt "$worker" "$session" hold-green-403
 send_prompt "$other_worker" "$other_session" yellow-812
 check_reply "$other_worker" yellow-812
 [[ $(ocbox result "$worker") == null ]]
+reject_resolution "$worker" 'finished turn'
 ocbox messages "$worker" "$OPENCODE_SESSION_ID" "$session" | jq -e '
   any(.data[]; .type == "user" and .text == "Reply with the token: hold-green-403")
   and (tostring | contains("yellow-812") | not)' >/dev/null
@@ -141,6 +171,21 @@ check_reply "$worker" hold-green-403
 check_reply "$other_worker" yellow-812
 echo 'ok: two authenticated sessions route independent replies in reverse completion order'
 
+reject_prompt() (
+  # A refused submission must leave the assignment resolved.
+  # shellcheck disable=SC2329
+  curl() {
+    if [[ $* == */prompt* ]]; then return 22; fi
+    command curl "$@"
+  }
+  export -f curl
+  ocbox send "$worker" 'Refused follow-up'
+)
+resolution=$(ocbox resolve "$worker")
+if reject_prompt >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
+grep -q 'follow-up admission' "$tmp/error"
+[[ $(ocbox resolve "$worker") == "$resolution" ]]
+
 # Fill one page without starting another model turn for each note.
 for n in {1..25}; do
   request -f -K - "$url/api/session/$session/synthetic" --json "{\"text\":\"Note $n\",\"resume\":false}" \
@@ -148,6 +193,9 @@ for n in {1..25}; do
 done
 send_prompt "$worker" "$session" red-509
 check_reply "$worker" red-509
+ocbox result "$worker" --thread | jq -e '
+  .resolvedAt == null and .reply.text == "received red-509" and .requests == []' >/dev/null
+echo 'ok: an accepted follow-up reopens the assignment and a failed send preserves it'
 page=$(ocbox messages "$worker" "$OPENCODE_SESSION_ID" "$session")
 cursor=$(jq -er '.cursor.next' <<<"$page")
 earlier=$(ocbox messages "$worker" "$OPENCODE_SESSION_ID" "$session" "$cursor")
@@ -163,7 +211,7 @@ for _ in {1..30}; do
   if jq -es --arg first "$session" --arg second "$other_session" '
     (map(.session) | sort) == ([$first,$second] | sort) and all(.[];
       (if .session == $second then "yellow token" else "token" end) as $item
-      | .activity == "succeeded" and .hasTaskList
+      | .activity == "idle" and .resolvedAt == null and .hasTaskList
       and .headline == "Checking the \($item)" and .pitch == "The worker checked the \($item)."
       and .tasks == [{"subject":"Check the \($item)","status":"completed"}])' <<<"$view" >/dev/null; then
     echo 'ok: both workers publish their own tasks and summaries with the selected test model'

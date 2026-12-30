@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # One plugin entry provides the coordinator skill and sidebar in a private OpenCode session.
 set -euo pipefail
-plugin=$(cd "$(dirname "$0")/.." && pwd)
+source_dir=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 cd "$tmp"
+tmp=$(pwd -P)
+plugin="$tmp/ocbox"
 
 isolated() {
   env -i HOME="$tmp" PATH="$PATH" TERM=xterm-256color "$@"
@@ -31,7 +33,26 @@ expect_text() {
   exit 1
 }
 
-mkdir -p .config/opencode
+mkdir -p .config/opencode "$plugin"
+cp -r "$source_dir"/{package.json,index.ts,threads.ts,sidebar.ts,tui.tsx,skills} "$plugin/"
+# The terminal runs in a private home with no Podman state. Only the launcher is a fixture.
+cat >"$plugin/ocbox.sh" <<'FIXTURE'
+set -eu
+[[ -f $HOME/coordinator ]] || exit 0
+if [[ $1 == monitor ]]; then
+  [[ $2 == "$(<"$HOME/coordinator")" ]]
+else
+  [[ $OPENCODE_SESSION_ID == "$(<"$HOME/coordinator")" && $OCBOX_SESSION == ses_test && $2 == ocbox-12345678 ]]
+  case $1 in
+    resolve) echo 123 >"$HOME/resolved" ;;
+    reopen) rm "$HOME/resolved" ;;
+    *) exit 1 ;;
+  esac
+fi
+at=null
+if [[ -e $HOME/resolved ]]; then at=$(<"$HOME/resolved"); fi
+jq -cn --argjson resolvedAt "$at" '{worker:"ocbox-12345678",session:"ses_test",status:"running",headline:"Answer only",activity:"idle",$resolvedAt}'
+FIXTURE
 jq -n --arg plugin "$plugin" '{plugins:[$plugin]}' >.config/opencode/opencode.json
 echo '{"highlights":false}' >.config/opencode/cli.json
 body=$(jq -cn --arg directory "$tmp" '{title:"Sidebar test",location:{$directory}}')
@@ -44,15 +65,33 @@ isolated opencode api --standalone get "/api/session/$session/message" | jq -e \
     and (.text | contains($instructions | rtrimstr("\n")) and ((index("coordinator") // length) < index("spawn "))
       and contains("bash \($launcher | @sh)") and contains("monitor \"$OPENCODE_SESSION_ID\"")
       and contains("spawn_thread") and contains("send_thread") and contains("thread_result")
-      and contains("allowWork") and contains("requestID") and contains("messages ")))' >/dev/null
+      and contains("set_thread_resolution") and contains("allowWork") and contains("requestID") and contains("messages ")))' >/dev/null
 [[ ! -e .config/opencode/skills/ocfleet ]]
 echo 'ok: the plugin supplies the ocfleet skill and the local launcher without a separate install'
 terminal new-session -d -s ocbox -x 160 -y 40 opencode --standalone --session "$session"
 expect_text 'Workers · 0 +/workers'
-terminal send-keys -t ocbox -l /workers
-expect_text '/workers +Show container sessions'
-terminal send-keys -t ocbox Enter
+open_panel() {
+  terminal send-keys -t ocbox -l /workers
+  expect_text '/workers +Show container sessions'
+  terminal send-keys -t ocbox Enter
+}
+open_panel
 expect_text 'No workers for this session\.'
 terminal send-keys -t ocbox Escape
 expect_text 'Workers · 0 +/workers'
 echo 'ok: the empty sidebar shows the worker count and opens the session panel'
+
+echo "$session" >"$tmp/coordinator"
+open_panel
+expect_text 'Resolve or reopen · r'
+terminal send-keys -t ocbox r
+expect_text 'Resolve · 12345678 · Answer only'
+terminal send-keys -t ocbox Enter
+expect_text 'Resolved'
+[[ -s $tmp/resolved ]]
+terminal send-keys -t ocbox r
+expect_text 'Reopen · 12345678 · Answer only'
+terminal send-keys -t ocbox Enter
+expect_text 'Idle'
+[[ ! -e $tmp/resolved ]]
+echo 'ok: the terminal resolves and reopens a thread without a checklist'

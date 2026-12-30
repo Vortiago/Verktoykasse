@@ -6,6 +6,8 @@ Use `spawn_thread` with the approved project name, `provider/model#effort`, a st
 Request questions in plain text. With sandbox work approval, set `allowWork` for automatic edits, shell, skills and `execute`.
 Tell the thread to use npm, Git and `ocfleet-web fetch HTTPS_URL` or `ocfleet-web search QUERY` for network access.
 Keep the returned `worker` and `session`. Retry with the same request ID. Use `send_thread` and `thread_result` with both IDs.
+Idle means the turn ended. Use `set_thread_resolution` only when the user asks to resolve or reopen an assignment. An accepted follow-up reopens it.
+For a requested report to another coordinator, use immediate delivery so it arrives at the next step.
 If launch is blocked, report what is missing and stop. Never substitute local work, a subagent or another model.
 
 - `monitor "$OPENCODE_SESSION_ID"` lists your threads.

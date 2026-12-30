@@ -1,7 +1,7 @@
 // Exercise the visible rows and the lifetime of a sidebar without a terminal.
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { parseWorkers, progress, watchWorkers, type Worker } from "../sidebar.ts"
+import { parseWorkers, progress, resolutionAction, watchWorkers, type Worker } from "../sidebar.ts"
 
 const worker = {
   worker: "ocbox-12345678", session: "ses_one", project: "/test/project", model: "fixture/echo",
@@ -21,11 +21,36 @@ test("a running container alone says nothing about the session", () => {
   assert.equal(progress(stopped), "Container exited")
 })
 
-test("blocked tasks stay open even when the worker has replied", () => {
+test("a reply and a finished checklist both leave the assignment open", () => {
+  const entries = parseWorkers(rows(
+    { ...worker, activity: "succeeded" },
+    { ...worker, activity: "idle", resolvedAt: null, tasks: [{ status: "completed", subject: "Test" }] },
+  ))
+  assert.deepEqual(entries.map(progress), ["Idle", "Idle · 1/1"])
+  assert.deepEqual(entries.map(resolutionAction), ["resolve", "resolve"])
+})
+
+test("only a valid host timestamp marks an assignment resolved", () => {
+  const entries = parseWorkers(rows(...[0, 1234, -1, 1.5, "1234", true].map(resolvedAt =>
+    ({ ...worker, activity: "idle", resolvedAt }))))
+  assert.deepEqual(entries.map(progress), ["Resolved", "Resolved", "Idle", "Idle", "Idle", "Idle"])
+  assert.deepEqual(entries.map(resolutionAction), ["reopen", "reopen", "resolve", "resolve", "resolve", "resolve"])
+})
+
+test("working and permission waits remain visible during a follow-up", () => {
+  const entries = parseWorkers(rows(
+    { ...worker, resolvedAt: 1234 },
+    { ...worker, activity: "permission", resolvedAt: 1234 },
+  ))
+  assert.deepEqual(entries.map(progress), ["Working", "Waiting for permission"])
+  assert.deepEqual(entries.map(resolutionAction), [undefined, undefined])
+})
+
+test("blocked tasks stay visible after the worker replies", () => {
   const [entry] = parseWorkers(rows({ ...worker, activity: "succeeded", tasks: [
     { status: "completed", subject: "Compile" }, { status: "blocked", subject: "Ask for access" },
   ] }))
-  assert.equal(progress(entry), "Replied · 1/2 · blocked")
+  assert.equal(progress(entry), "Idle · 1/2 · blocked")
 })
 
 test("a permission wait takes priority over task progress", () => {

@@ -2,9 +2,11 @@
 import type { Plugin } from "@opencode/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { execFile } from "node:child_process"
+import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 
 const run = promisify(execFile)
+export const launcherPath = fileURLToPath(new URL("./ocbox.sh", import.meta.url))
 const projectPattern = "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"
 const modelPattern = "^openai/[A-Za-z0-9._-]+#[A-Za-z0-9_-]+$"
 const workerPattern = "^ocbox-[A-Za-z0-9]{8}$"
@@ -16,6 +18,8 @@ const thread = {
 }
 
 type Target = { worker: string, session: string }
+type Caller = { sessionID: string, signal?: AbortSignal }
+export type ResolutionAction = "resolve" | "reopen"
 type Launch = { project: string, model: string, task: string, requestID: string, allowWork?: boolean }
 
 function check(value: string, pattern: string, name: string) {
@@ -28,6 +32,11 @@ function checkMessage(text: string) {
   }
 }
 
+function checkTarget({ worker, session }: Target) {
+  check(worker, workerPattern, "worker")
+  check(session, sessionPattern, "worker session")
+}
+
 async function assertPermission(ctx: Plugin.Context, call: ToolContext, action: string, resource: string, metadata: object) {
   check(call.sessionID, sessionPattern, "coordinator session")
   await ctx.permission.assert({
@@ -36,7 +45,7 @@ async function assertPermission(ctx: Plugin.Context, call: ToolContext, action: 
   })
 }
 
-async function invoke(launcher: string, call: ToolContext, session: string, args: string[]) {
+async function invoke(launcher: string, call: Caller, session: string, args: string[]) {
   const env = { ...process.env, OPENCODE_SESSION_ID: call.sessionID, OCBOX_SESSION: session }
   try {
     const { stdout } = await run("bash", [launcher, ...args], { env, signal: call.signal, timeout: 120_000 })
@@ -49,7 +58,18 @@ async function invoke(launcher: string, call: ToolContext, session: string, args
   }
 }
 
-export async function registerThreads(ctx: Plugin.Context, launcher: string) {
+export async function setResolution(call: Caller, { worker, session }: Target, action: ResolutionAction, launcher = launcherPath) {
+  check(call.sessionID, sessionPattern, "coordinator session")
+  checkTarget({ worker, session })
+  if (action !== "resolve" && action !== "reopen") throw new Error("Expected resolve or reopen")
+  const result = await invoke(launcher, call, session, [action, worker])
+  const { resolvedAt } = result
+  const valid = action === "reopen" ? resolvedAt === null : Number.isSafeInteger(resolvedAt) && resolvedAt >= 0
+  if (!valid || result.worker !== worker || result.session !== session) throw new Error(`Could not confirm ${action} for ${worker}`)
+  return { worker, session, resolvedAt }
+}
+
+export async function registerThreads(ctx: Plugin.Context, launcher = launcherPath) {
   await ctx.tool.transform(editor => {
     editor.add({
       name: "spawn_thread",
@@ -78,8 +98,7 @@ export async function registerThreads(ctx: Plugin.Context, launcher: string) {
         if (allowWork) args.push("--allow-work")
         const result = await invoke(launcher, call, "", [...args, "--request-id", requestID, "--", task])
         const { worker, session, branch, revision, reused = false } = result
-        check(worker, workerPattern, "worker")
-        check(session, sessionPattern, "worker session")
+        checkTarget({ worker, session })
         if (result.model !== model || result.allowWork !== allowWork || branch !== `ocfleet/${worker.slice(6)}`) {
           throw new Error(`Unexpected launch record for ${worker}. Check the original thread.`)
         }
@@ -88,7 +107,7 @@ export async function registerThreads(ctx: Plugin.Context, launcher: string) {
     })
     editor.add({
       name: "send_thread",
-      description: "Send a follow-up to an existing Podman thread owned by this coordinator.",
+      description: "Send a follow-up to your Podman thread. An accepted follow-up reopens a resolved assignment.",
       options: { codemode: false },
       input: {
         type: "object", additionalProperties: false, required: ["worker", "session", "text"],
@@ -96,8 +115,7 @@ export async function registerThreads(ctx: Plugin.Context, launcher: string) {
       },
       async execute(input, call) {
         const { worker, session, text } = input as Target & { text: string }
-        check(worker, workerPattern, "worker")
-        check(session, sessionPattern, "worker session")
+        checkTarget({ worker, session })
         checkMessage(text)
         await assertPermission(ctx, call, "send_thread", worker, { session, text })
         const reply = await invoke(launcher, call, session, ["send", worker, text])
@@ -106,19 +124,31 @@ export async function registerThreads(ctx: Plugin.Context, launcher: string) {
     })
     editor.add({
       name: "thread_result",
-      description: "Read the latest reply, failure or pending permissions of your Podman thread.",
+      description: "Read your thread's activity, resolution, latest reply and pending permissions. Idle means the turn ended.",
       options: { codemode: false },
       input: { type: "object", additionalProperties: false, required: ["worker", "session"], properties: thread },
       async execute(input, call) {
         const { worker, session } = input as Target
-        check(worker, workerPattern, "worker")
-        check(session, sessionPattern, "worker session")
+        checkTarget({ worker, session })
         await assertPermission(ctx, call, "thread_result", worker, { session })
-        const [reply, requests] = await Promise.all([
-          invoke(launcher, call, session, ["result", worker]),
-          invoke(launcher, call, session, ["requests", worker]),
-        ])
-        return { content: JSON.stringify({ worker, session, reply, requests }) }
+        const { reply, requests, activity, resolvedAt } = await invoke(launcher, call, session, ["result", worker, "--thread"])
+        return { content: JSON.stringify({ worker, session, activity, resolvedAt, reply, requests }) }
+      },
+    })
+    editor.add({
+      name: "set_thread_resolution",
+      description: "Resolve or reopen an assignment only when the user explicitly asks. A reply or a finished checklist leaves it open.",
+      options: { codemode: false },
+      input: {
+        type: "object", additionalProperties: false, required: ["worker", "session", "action"],
+        properties: { ...thread, action: { type: "string", enum: ["resolve", "reopen"] } },
+      },
+      async execute(input, call) {
+        const { worker, session, action } = input as Target & { action: ResolutionAction }
+        checkTarget({ worker, session })
+        await assertPermission(ctx, call, "set_thread_resolution", worker, { session, action })
+        const result = await setResolution(call, { worker, session }, action, launcher)
+        return { content: JSON.stringify(result) }
       },
     })
   })
