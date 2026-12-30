@@ -4,9 +4,8 @@ import { readdir } from "node:fs/promises"
 import { readWorker } from "../background/worker.ts"
 import { optional, state, workerID, type Binding } from "../background/records.ts"
 import { invoke, launcherPath, type Target } from "../threads.ts"
-import { cardsFor, forgetSubmission, observeQuestions, optionsInText, ownedThread, ownedThreads, pendingSubmissions, submit, titledCardsFor } from "./state.ts"
+import { cardsFor, forgetSubmission, isBulkAnswer, observeQuestions, optionsInText, ownedThread, ownedThreads, pendingSubmissions, submit, titledCardsFor, visibleQuestionLimit } from "./state.ts"
 
-export const visibleQuestionLimit = 4
 export const chatCandidateKey = "ocfleet.question-candidate"
 
 export async function deliverSubmission(thread: Binding, id: string, signal?: AbortSignal) {
@@ -77,13 +76,14 @@ export async function refreshCoordinatorCards(owner: string, signal: AbortSignal
 
 export function draftID() { return randomUUID() }
 
-export async function threadChat(owner: string, target: Target, key: string, text: string, displayed?: string[]) {
+export async function threadChat(owner: string, target: Target, key: string, text: string, displayed: string[]) {
   if (!text.trim() || text.length > 24_000 || text.includes("\0")) throw new Error("Expected a message of 1 to 24000 characters")
   const thread = await ownedThread(owner, target)
-  const cards = await cardsFor(thread)
-  const candidates = displayed ? cards.filter(card => displayed.includes(card.id)).map(card => ({ ...card, state: "open" as const })) : cards
-  const choices = optionsInText(text, candidates)
-  const id = await submit(thread, { key: `chat:${key}`, text, choices, author: "user", ordinary: true, reopen: true })
+  if (isBulkAnswer(text) && !await discover(thread, AbortSignal.timeout(2_000))) {
+    throw new Error("The thread is unavailable; could not verify the question group")
+  }
+  const id = await submit(thread, { key: `chat:${key}`, text, choices: [], draftCards: displayed,
+    author: "user", ordinary: true, reopen: true })
   if (id) await deliverSubmission(thread, id)
 }
 

@@ -771,11 +771,15 @@ exec "${cli}" "$@"
   assert.match(audit.messageID, /^msg_/)
   assert.equal(automaticFollowUp.needsUser, true)
   await idle(first, a.session)
+  const losingDraft = "Use CSV for the archival export and add a regression test."
+  await assert.rejects(trustedUI("threadChat", owner, a, "automatic-winner", losingDraft, [aFormat.id, archiveFormat.id]),
+    /JSON · Coordinator/)
+  assert.ok(!(await messages(first, a.session, "user")).some(message => message.text === losingDraft))
 
   // The other thread's same question is still pending. The trusted composer sends the full text once.
   const mixedText = "Use JSON for the export and add a test."
   const mixedKey = "fixture-draft"
-  await trustedUI("threadChat", owner, b, mixedKey, mixedText)
+  await trustedUI("threadChat", owner, b, mixedKey, mixedText, [bFormat.id])
   await idle(second, b.session)
   assert.equal((await trustedUI("threadView", owner, b)).cards[0].answer.author, "user")
   assert.equal((await messages(second, b.session, "user")).filter(message => message.text === mixedText).length, 1)
@@ -788,7 +792,8 @@ exec "${cli}" "$@"
 
   const repeated = await ask(second, secondModel, b,
     { text: "Add a summary?", options: yesNo }, { text: "Add an example?", options: yesNo })
-  assert.equal(repeated.filter(card => card.state === "open").length, 2)
+  const initialGroup = repeated.filter(card => card.state === "open").map(card => card.id)
+  assert.equal(initialGroup.length, 2)
   await host.api(`session/${owner}/prompt`, { text: "Not sure, yes or no." })
   await idle(host, owner)
   assert.equal((await trustedUI("threadView", owner, b)).cards.filter(card => card.state === "open").length, 2)
@@ -807,8 +812,13 @@ exec "${cli}" "$@"
   assert.equal((await trustedUI("threadView", owner, b)).cards.filter(card => card.state === "open").length, 2)
   const unprocessed = (await host.api(`session/${owner}/prompt`, { text: group, resume: false })).data
   assert.equal((await trustedUI("threadView", owner, b)).cards.filter(card => card.state === "open").length, 2)
-  await ask(second, secondModel, b, { text: "Add an appendix?", options: yesNo },
+  await raise(second, secondModel, b, { text: "Add an appendix?", options: yesNo },
     { text: "Add diagrams?", options: yesNo }, { text: "Include a glossary?", options: yesNo })
+  await assert.rejects(trustedUI("threadChat", owner, b, "changed-group", "Yes to all", initialGroup), /group changed/)
+  const oversized = (await trustedUI("threadView", owner, b)).cards.filter(card => card.state === "open")
+  assert.equal(oversized.length, 5)
+  await assert.rejects(trustedUI("threadChat", owner, b, "hidden-group", "Yes to all", oversized.map(card => card.id)),
+    /No unambiguous group/)
   await host.api(`session/${owner}/inbox/${unprocessed.id}`, undefined, "DELETE")
   const oversizedGroup = `Yes to all: ${(await trustedUI("threadView", owner, b)).cards
     .filter(card => card.state === "open").map(card => `#${card.id.slice(-8)}`).join(", ")}`
@@ -824,6 +834,21 @@ exec "${cli}" "$@"
   assert.equal((await messages(second, b.session, "user")).filter(message => message.text === group).length, 1)
   assert.equal((await second.api(`session/${b.session}/permission`)).data[0].id, unrelatedPermission.id)
   await second.api(`session/${b.session}/permission/${unrelatedPermission.id}/reply`, { decision: "reject" })
+  const remaining = (await trustedUI("threadView", owner, b)).cards.filter(card => card.state === "open").map(card => card.id)
+  await trustedUI("threadChat", owner, b, "unchanged-group", "Yes to all", remaining)
+  await idle(second, b.session)
+  assert.equal((await trustedUI("threadView", owner, b)).cards.filter(card => card.state === "open").length, 0)
+  assert.equal((await messages(second, b.session, "user")).filter(message => message.text === "Yes to all").length, 1)
+
+  const lateMixed = "Use JSON for the export and add a regression test."
+  const [refreshedFormat] = (await ask(second, secondModel, b, format)).filter(card => card.state === "open")
+  const firstEdit = [refreshedFormat.id]
+  await trustedUI("userChoice", owner, b, refreshedFormat.id, "CSV")
+  await idle(second, b.session)
+  const refreshed = (await trustedUI("threadView", owner, b)).cards.find(card => card.id === refreshedFormat.id)
+  assert.equal(refreshed.answer.option, "CSV")
+  await assert.rejects(trustedUI("threadChat", owner, b, "refreshed-mixed-draft", lateMixed, firstEdit), /CSV · User/)
+  assert.ok(!(await messages(second, b.session, "user")).some(message => message.text === lateMixed))
 
   const cards = await ask(second, secondModel, b, { text: "Publish a sample?", options: yesNo })
   const last = cards.at(-1)
@@ -841,7 +866,7 @@ exec "${cli}" "$@"
   assert.deepEqual(offline.cards.at(-1).answer, accepted)
   await b.connect()
   command("resolve", b.worker)
-  await trustedUI("threadChat", owner, b, "ordinary-reopen", "Continue with the checks.")
+  await trustedUI("threadChat", owner, b, "ordinary-reopen", "Continue with the checks.", [])
   await idle(second, b.session)
   assert.equal(JSON.parse(await readFile(join(b.path, "metadata.json"))).resolvedAt, null)
   await host.api(`debug/location?${locationQuery}`, undefined, "DELETE")

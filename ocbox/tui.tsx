@@ -5,8 +5,8 @@ import type { MouseEvent, TextareaRenderable } from "@opentui/core"
 import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js"
 import { isResolved, progress, resolutionAction, taskLabels, threadTitle, watchWorkers, type Worker } from "./sidebar.ts"
 import { setResolution, type Target } from "./threads.ts"
-import { coordinatorCards, draftID, refreshCoordinatorCards, threadChat, threadView, userChoice, visibleQuestionLimit } from "./questions/host.ts"
-import { questionCode, type CardView } from "./questions/state.ts"
+import { coordinatorCards, draftID, refreshCoordinatorCards, threadChat, threadView, userChoice } from "./questions/host.ts"
+import { questionCode, visibleQuestionLimit, type CardView } from "./questions/state.ts"
 
 const panelName = "ocbox.workers"
 
@@ -146,14 +146,21 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void }) 
   const context = usePlugin()
   const [contents, setContents] = createSignal<Awaited<ReturnType<typeof threadView>>>()
   const [sending, setSending] = createSignal(false)
+  const [draftError, setDraftError] = createSignal<string>()
+  const openCards = createMemo(() => contents()?.cards.filter(card => card.state === "open") ?? [])
   const controller = new AbortController()
   let editor: TextareaRenderable | undefined
   let draft: { id: string, text: string, cards: string[] } | undefined
   let draftCards: string[] | undefined
   let refreshing = false
   function rememberCards() {
-    if (!editor?.plainText.trim()) draftCards = undefined
-    else draftCards ??= contents()?.cards.filter(card => card.state === "open").map(card => card.id) ?? []
+    setDraftError(undefined)
+    if (!editor?.plainText) {
+      draftCards = undefined
+      draft = undefined
+    } else {
+      draftCards ??= openCards().map(card => card.id)
+    }
   }
   function selected() {
     return !controller.signal.aborted && context.ui.panel.current()?.sessionID === props.owner
@@ -173,14 +180,20 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void }) 
   async function send() {
     const text = editor?.plainText
     if (!selected() || sending() || !text?.trim()) return
-    if (draft?.text !== text) draft = { id: draftID(), text, cards: draftCards ?? [] }
+    const submission = draft?.text === text ? draft : { id: draftID(), text, cards: draftCards ?? [] }
+    draft = submission
     setSending(true)
     try {
-      await threadChat(props.owner, props.thread, draft.id, text, draft.cards)
-      if (editor?.plainText === text) editor.clear()
-      draft = undefined
+      await threadChat(props.owner, props.thread, submission.id, text, submission.cards)
+      if (draft === submission && editor?.plainText === text) {
+        editor.clear()
+        draft = undefined
+        draftCards = undefined
+      }
     } catch (error) {
-      context.ui.toast.show({ variant: "error", message: error instanceof Error ? error.message : "Could not send" })
+      if (draft === submission && editor?.plainText === text) {
+        setDraftError(error instanceof Error ? error.message : "Could not send")
+      }
     } finally {
       setSending(false)
       void refresh()
@@ -197,6 +210,21 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void }) 
           if (selected()) try { await userChoice(props.owner, props.thread, card.id, option) } finally { await refresh() }
         }} />}</For>
       </scrollbox>
+      <Show when={openCards().length > 0}>
+        <box flexShrink={0} height={Math.min(openCards().length, visibleQuestionLimit) + 1} overflow="hidden">
+          <text wrapMode="none" truncate>
+            {openCards().length > visibleQuestionLimit
+              ? `${openCards().length} open questions · name codes for bulk replies`
+              : `${openCards().length} open ${openCards().length === 1 ? "question" : "questions"} · full cards above`}
+          </text>
+          <For each={openCards().slice(0, visibleQuestionLimit)}>{card => (
+            <text height={1} flexShrink={0} wrapMode="none" truncate>{questionCode(card)} {card.text}</text>
+          )}</For>
+        </box>
+      </Show>
+      <Show when={draftError()}>
+        <text height={1} flexShrink={0} wrapMode="none" truncate fg={context.theme.text.feedback.error.base}>{draftError()}</text>
+      </Show>
       <textarea ref={node => { editor = node }} height={3} flexShrink={0} focused onContentChange={rememberCards}
         placeholder="Message this thread · Enter to send"
         keyBindings={[

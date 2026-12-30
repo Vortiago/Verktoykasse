@@ -11,6 +11,7 @@ import type { Message } from "../background/worker.ts"
 import { checkQuestion } from "./worker/shape.ts"
 
 export const questionSource = "ocfleet.question-answer"
+export const visibleQuestionLimit = 4
 export type Card = {
   id: string
   text: string
@@ -153,6 +154,8 @@ export async function observeQuestions(thread: Binding, messages: Message[], ear
 }
 
 export function questionCode(card: CardView) { return `#${card.id.slice(-8)}` }
+export function isBulkAnswer(text: string) { return /^yes\s+to\s+all\b/i.test(text.trimStart()) }
+
 export function coordinatorCandidate(text: string) {
   return /#[a-f0-9]{8}\b/i.test(text) ||
     /^(?:use|choose|keep|pick|go with)\b/i.test(text.trimStart()) && questionSubject(text).length > 0
@@ -177,11 +180,11 @@ export function optionsInText(text: string, cards: CardView[], scope: "coordinat
   if (bulk) {
     if (bulk[1]) {
       const codes = bulk[1].split(",").map(code => code.trim())
-      if (new Set(codes).size !== codes.length || codes.length > 4) return []
+      if (new Set(codes).size !== codes.length || codes.length > visibleQuestionLimit) return []
       const named = codes.map(code => open.filter(card => questionCode(card) === code))
       if (named.some(matches => matches.length !== 1)) return []
       open = named.flat()
-    } else if (scope === "coordinator" || open.length > 4) return []
+    } else if (scope === "coordinator" || open.length > visibleQuestionLimit) return []
     const yes = open.map(card => ({ id: card.id, option: card.options.find(option => option.toLowerCase() === "yes") }))
     return yes.every(item => item.option !== undefined) ? yes.map(item => ({ id: item.id, option: item.option! })) : []
   }
@@ -229,6 +232,23 @@ export function instructionEvidence(card: CardView, option: string, quote: strin
   return { kind: "instruction", messageID: history[index].id, text: quote }
 }
 
+function draftChoices(text: string, displayed: string[], cards: CardView[]) {
+  const original = cards.filter(card => displayed.includes(card.id))
+  if (original.length !== displayed.length) throw new Error("A question from this draft is no longer available")
+  if (/^yes to all[.!]?$/i.test(text.trim())) {
+    const open = cards.filter(card => card.state === "open")
+    if (original.some(card => card.state !== "open") || open.length !== original.length) {
+      throw new Error("The question group changed while you were typing. Review the cards before answering.")
+    }
+  }
+  // Match against the first-edit group, even if one of those cards has since closed.
+  const choices = optionsInText(text, original.map(card => ({ ...card, state: "open" })))
+  if (!choices.length && isBulkAnswer(text)) {
+    throw new Error("No unambiguous group to answer. Use a group of up to four open questions with a Yes option, or name its codes.")
+  }
+  return choices
+}
+
 export async function submit(thread: Binding, input: {
   key: string
   text?: string
@@ -238,6 +258,7 @@ export async function submit(thread: Binding, input: {
   reopen?: boolean
   evidence?: Evidence
   origin?: string
+  draftCards?: string[]
 }) {
   return update(thread, (ledger, assignment) => {
     const id = identity("msg", thread, input.key)
@@ -251,15 +272,21 @@ export async function submit(thread: Binding, input: {
     }
     if (ledger.deliveries[id]) return id
     if (ledger.received?.includes(id) || ledger.cards.some(card => card.answer?.promptID === id)) return
-    const reopen = !!input.reopen && !!input.ordinary && !input.choices.length && input.author === "user"
+    const cards = ledger.cards.map(card => view(card, assignment))
+    const choices = input.draftCards ? draftChoices(input.text!, input.draftCards, cards) : input.choices
+    const reopen = !!input.reopen && !!input.ordinary && !choices.length && input.author === "user"
     if (assignment.resolvedAt && !reopen) throw new Error("The assignment is resolved; reopen it explicitly first")
-    const selected = input.choices.flatMap(choice => {
+    const selected = choices.flatMap(choice => {
       const card = ledger.cards.find(item => item.id === choice.id)
+      if (input.draftCards && card?.answer) {
+        const author = card.answer.author === "user" ? "User" : "Coordinator"
+        throw new Error(`${card.answer.option} · ${author} accepted; ${questionCode(view(card, assignment))} is no longer open`)
+      }
       if (!card || view(card, assignment).state !== "open" || !card.options.includes(choice.option) ||
           (input.author === "coordinator" && card.needsUser)) return []
       return [{ card, option: choice.option }]
     })
-    if (selected.length !== input.choices.length) throw new Error("A question is no longer open or needs the user’s answer")
+    if (selected.length !== choices.length) throw new Error("A question is no longer open or needs the user’s answer")
     if (!selected.length && !input.ordinary) return
     if (Object.keys(ledger.deliveries).length >= 32) throw new Error("Too many thread submissions are awaiting delivery")
     const at = Date.now()
