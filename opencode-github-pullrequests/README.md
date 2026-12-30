@@ -2,7 +2,8 @@
 
 Follow the GitHub pull requests your OpenCode session creates. The sidebar shows
 each as **open**, **draft**, **merged**, or **abandoned** (closed without merging).
-Click a row to open the pull request in the terminal client's default browser.
+Each entry shows its state and number above the title. Long titles wrap. Click
+any line of the entry to open the PR in the terminal client's default browser.
 
 Install with OpenCode 2.6.7 or later:
 
