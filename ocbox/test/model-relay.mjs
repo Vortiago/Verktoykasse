@@ -76,6 +76,28 @@ async function sidecars(t, folder) {
   }))
 }
 
+async function relay(host, state, worker, model) {
+  const record = join(state, "ocbox", worker)
+  const directory = join(record, "relay")
+  await mkdir(directory, { recursive: true })
+  await writeFile(join(record, "route.json"), JSON.stringify({ model }))
+  const config = { plugins: [join(source, "proxy")] }
+  if (model.startsWith("openai/")) config.providers = { openai: { settings: { encoding: "none", transport: "http" } } }
+  await writeFile(join(directory, "opencode.json"), JSON.stringify(config))
+  const location = `location%5Bdirectory%5D=${encodeURIComponent(directory)}`
+  const status = await until("relay activation", async () => {
+    const api = await host(`plugin?${location}`)
+    const plugin = api?.find(item => item.id === "ocfleet-worker-proxy")
+    return ["failed", "active"].includes(plugin?.state.status) && plugin.state.status
+  })
+  if (status !== "active") assert.fail(await readFile(join(record, "relay.error"), "utf8"))
+  const inventory = await host(`model?${location}`)
+  if (model.startsWith(`${providerID}/`)) assert.equal(inventory.find(item => item.providerID === providerID && item.id === id)?.package, packageName)
+  const selected = spawnSync("jq", ["-ce", "--arg", "ref", model, "-f", join(source, "host-model.jq")],
+    { input: JSON.stringify({ data: inventory }), encoding: "utf8" })
+  return { record, selected }
+}
+
 test("custom restricted relays preserve native effort, tools and account across concurrent workers", { timeout: 90_000 }, async t => {
   const folder = await mkdtemp(join(tmpdir(), "ocfleet-model-relay-"))
   const account = "private-fixture-provider-token"
@@ -125,45 +147,34 @@ test("custom restricted relays preserve native effort, tools and account across 
 
   const plugins = await sidecars(t, folder)
   const state = join(folder, "host-state")
+  const settings = { apiKey: account, baseURL: `http://127.0.0.1:${upstream.address().port}/private`, transport: "http", encoding: "none" }
+  const models = { [id]: { modelID: wireID, name: "Offline model", capabilities: { tools: true, input: ["text"], output: ["text"] },
+    limit: { context: 400000, output: 65536 }, variants: [{ id: variant, settings: { reasoningEffort: variant } }] } }
   const host = await privateServer(t, join(folder, "host"), {
-    providers: { [providerID]: { package: packageName,
-      settings: { apiKey: account, baseURL: `http://127.0.0.1:${upstream.address().port}/private`, transport: "http", encoding: "none" },
-      models: { [id]: { modelID: wireID, name: "Offline model", capabilities: { tools: true, input: ["text"], output: ["text"] },
-        limit: { context: 400000, output: 65536 }, variants: [{ id: variant, settings: { reasoningEffort: variant } }] } },
-    } },
+    providers: {
+      [providerID]: { package: packageName, settings, models },
+      "fixture-incompatible": { package: "@opencode/ai/providers/anthropic-compatible", settings, models },
+    },
   }, state)
   await mkdir(join(state, "ocbox"), { recursive: true })
-  async function relay(worker, model) {
-    const record = join(state, "ocbox", worker)
-    const directory = join(record, "relay")
-    await mkdir(directory, { recursive: true })
-    await writeFile(join(record, "route.json"), JSON.stringify({ model }))
-    await writeFile(join(directory, "opencode.json"), JSON.stringify({ plugins: [join(source, "proxy")] }))
-    const endpoint = `plugin?location%5Bdirectory%5D=${encodeURIComponent(directory)}`
-    const status = await until("relay activation", async () => {
-      const api = await host(endpoint)
-      const plugin = api?.find(item => item.id === "ocfleet-worker-proxy")
-      return ["failed", "active"].includes(plugin?.state.status) && plugin.state.status
+  for (const [name, model] of [
+    ["ocbox-00000003", `${providerID}/${id}#unapproved`],
+    ["ocbox-00000004", `fixture-incompatible/${id}#${variant}`],
+  ]) {
+    const wrong = await relay(host, state, name, model)
+    assert.notEqual(wrong.selected.status, 0, "launcher preflight rejects an unavailable effort or protocol")
+    const wrongRelay = JSON.parse(await readFile(join(wrong.record, "relay.json"), "utf8"))
+    const wrongReply = await fetch(`http://127.0.0.1:${wrongRelay.port}/v1/chat/completions`, {
+      method: "POST", headers: { Authorization: `Bearer ${wrongRelay.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: id, messages: [{ role: "user", content: "Unapproved marker" }] }),
     })
-    const inventory = await host(`model?location%5Bdirectory%5D=${encodeURIComponent(directory)}`)
-    const selected = spawnSync("jq", ["-ce", "--arg", "ref", model, "-f", join(source, "host-model.jq")],
-      { input: JSON.stringify({ data: inventory }), encoding: "utf8" })
-    return { status, record, selected }
+    assert.equal(wrongReply.status, 503)
+    await wrongReply.text()
   }
-  const wrong = await relay("ocbox-00000003", `${providerID}/${id}#unapproved`)
-  assert.notEqual(wrong.selected.status, 0, "launcher preflight rejects an unavailable effort")
-  const wrongRelay = JSON.parse(await readFile(join(wrong.record, "relay.json"), "utf8"))
-  const wrongReply = await fetch(`http://127.0.0.1:${wrongRelay.port}/v1/chat/completions`, {
-    method: "POST", headers: { Authorization: `Bearer ${wrongRelay.token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ model: id, messages: [{ role: "user", content: "Unapproved marker" }] }),
-  })
-  assert.equal(wrongReply.status, 503)
-  await wrongReply.text()
   assert.equal(seen.length, 0)
 
   async function worker(number) {
-    const hostRelay = await relay(`ocbox-0000000${number}`, ref)
-    if (hostRelay.status !== "active") assert.fail(await readFile(join(hostRelay.record, "relay.error"), "utf8"))
+    const hostRelay = await relay(host, state, `ocbox-0000000${number}`, ref)
     assert.equal(hostRelay.selected.status, 0, hostRelay.selected.stderr)
     const ready = join(hostRelay.record, "relay.json")
     const workerModel = join(hostRelay.record, "worker-model.json")
@@ -227,4 +238,56 @@ test("custom restricted relays preserve native effort, tools and account across 
   assert.ok(peak >= 2, "separate worker relays should call the host concurrently")
   assert.ok(seen.every(call => call.body.reasoning_effort === variant && call.body.model === wireID &&
     call.path === "/private/chat/completions" && call.authorization === `Bearer ${account}`))
+})
+
+test("built-in OpenAI continues to use the host's Responses transport", { timeout: 30_000 }, async t => {
+  const folder = await mkdtemp(join(tmpdir(), "ocfleet-responses-relay-"))
+  const calls = []
+  const upstream = createServer(async (request, response) => {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    calls.push({ body: JSON.parse(Buffer.concat(chunks)), path: request.url, authorization: request.headers.authorization })
+    const text = "Offline Responses reply"
+    const item = { type: "message", id: "msg_fixture", role: "assistant", content: [{ type: "output_text", text }] }
+    response.writeHead(200, { "Content-Type": "text/event-stream" })
+    for (const [type, value] of [
+      ["response.output_item.added", { item: { ...item, content: [] } }],
+      ["response.output_text.delta", { item_id: item.id, content_index: 0, delta: text }],
+      ["response.output_item.done", { item }],
+      ["response.completed", { response: { id: "fixture", output: [item] } }],
+    ]) response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...value })}\n\n`)
+    response.end()
+  })
+  upstream.listen(0, "127.0.0.1")
+  await once(upstream, "listening")
+  t.after(async () => {
+    upstream.closeAllConnections()
+    upstream.close()
+    await rm(folder, { recursive: true, force: true })
+  })
+  const state = join(folder, "state")
+  const host = await privateServer(t, join(folder, "host"), {
+    providers: { openai: {
+      settings: { apiKey: "offline-responses-token", baseURL: `http://127.0.0.1:${upstream.address().port}/private` },
+      models: { fixture: { name: "Offline Responses fixture", capabilities: { tools: true },
+        variants: [{ id: "medium", settings: { reasoningEffort: "medium" } }] } },
+    } },
+  }, state)
+  const selected = await relay(host, state, "ocbox-00000001", "openai/fixture#medium")
+  assert.equal(selected.selected.status, 0, selected.selected.stderr)
+  const { port, token } = JSON.parse(await readFile(join(selected.record, "relay.json"), "utf8"))
+  const response = await fetch(`http://127.0.0.1:${port}/v1/responses`, {
+    method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "fixture", input: [{ type: "message", role: "user", content: "Offline probe" }] }),
+    signal: AbortSignal.timeout(10_000),
+  })
+  const text = await response.text()
+  assert.equal(response.status, 200, text)
+  assert.match(text, /Offline Responses reply/)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].path, "/private/responses")
+  assert.equal(calls[0].authorization, "Bearer offline-responses-token")
+  assert.equal(calls[0].body.model, "fixture")
+  assert.equal(calls[0].body.reasoning.effort, "medium")
+  assert.equal(calls[0].body.store, false)
 })

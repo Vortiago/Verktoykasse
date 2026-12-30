@@ -116,6 +116,8 @@ function hostChatBody(wireID: string, host: unknown, conversation: ReturnType<ty
   }
   // Keep the native adapter's variant parameters, including provider-specific effort.
   const body: Record<string, unknown> = { ...host, ...conversation }
+  // The relay is stateless and only supplies worker-local function tools.
+  for (const field of ["functions", "function_call", "web_search_options", "plugins", "previous_response_id", "conversation"]) delete body[field]
   if ("store" in body) body.store = false
   return body
 }

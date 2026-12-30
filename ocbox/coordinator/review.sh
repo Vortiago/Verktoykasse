@@ -4,13 +4,13 @@
 readonly review_page_size=24000
 
 approved_projects() {
-  local file name
+  local pattern=$1 file name
   for file in "${XDG_CONFIG_HOME:-$HOME/.config}"/ocbox/projects/*.json; do
     [[ -f $file && ! -L $file ]] || continue
     name=${file##*/}
     name=${name%.json}
     [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$ ]] || continue
-    jq -c --arg project "$name" --arg pattern "$model_pattern" '
+    jq -c --arg project "$name" --arg pattern "$pattern" '
       select(.directory | strings | startswith("/"))
       | select(.model | strings | test($pattern))
       | {$project,model}' "$file" || fail "could not read project $name"
@@ -19,7 +19,7 @@ approved_projects() {
 
 coordinator_overview() {
   local projects
-  projects=$(approved_projects | jq -cs .)
+  projects=$(approved_projects "$2" | jq -cs .)
   monitor "$1" | jq -cs --argjson projects "$projects" '
     {$projects,threads:map({worker,session,title,headline,status,activity,queued,lastOutcome,resolvedAt,model,branch,allowWork,
       needsAnswer:(.needsAnswer // 0),

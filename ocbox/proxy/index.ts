@@ -51,7 +51,8 @@ async function start(ctx: Plugin.Context, record: string) {
         try {
           const { data } = await ctx.model.list()
           const entry = data.find(item => item.providerID === model.providerID && item.id === model.id &&
-            item.enabled && item.capabilities.tools && item.variants.some(item => item.id === variant))
+            item.enabled && item.capabilities.tools && item.variants.some(item => item.id === variant) &&
+            (path === "/responses" || item.package === "@opencode/ai/providers/openai-compatible"))
           if (!entry) return response.writeHead(503).end("Approved host model or effort unavailable")
           await infer(ctx, { ...model, variant, wireID: entry.modelID }, request, response)
         } finally {

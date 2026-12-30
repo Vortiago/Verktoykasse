@@ -181,14 +181,14 @@ test("a private session switches agents, restricts tools and protects automatic 
   assert.ok(!JSON.stringify(requests).includes("HOST_FILE_MARKER"))
 
   await api(session, { permissions: [{ action: "spawn_thread", resource: "*:work", effect: "ask" }] }, "PATCH")
-  const launch = { project: "Demo", model: "openai/example#low", requestID: "demo", task: "Test the project" }
+  const launch = { project: "Demo", model: "fixture-provider/team/fixture#high", requestID: "demo", task: "Test the project" }
   queueCall("spawn_thread", launch)
   await api(`${session}/prompt`, { text: "REQUEST_WORK" })
   const pending = await eventually("approval for sandbox work", async () => {
     const { data } = await api(`${session}/permission`)
     return data.find(request => request.action === "spawn_thread")
   })
-  assert.deepEqual(pending.resources, ["Demo:openai/example#low:work"])
+  assert.deepEqual(pending.resources, ["Demo:fixture-provider/team/fixture#high:work"])
   await api(`${session}/permission/${pending.id}/reply`, { decision: "reject" })
   await eventually("the rejected launch to finish", async () => (await api(`${session}/message?order=desc&limit=1`)).data[0]?.type === "idle")
   await api(`${session}/agent`, { agent: "build" })

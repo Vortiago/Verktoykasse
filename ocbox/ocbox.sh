@@ -116,12 +116,27 @@ start_proxy() {
   local location ref
   location=$(jq -rn --arg path "$record/relay" '$path | @uri')
   ref=$(jq -er .model "$record/route.json")
-  # Custom providers may not have populated the inventory during plugin setup.
-  opencode api get "/api/model?location%5Bdirectory%5D=$location" |
-    jq -ce --arg ref "$ref" -f "$here/host-model.jq" >"$record/worker-model.json" ||
-    fail 'approved host model unavailable with tools and the requested effort'
+  wait_for_host_model "/api/model?location%5Bdirectory%5D=$location" "$ref" >"$record/worker-model.json"
   jq -es '.[0] | {port,token} + {git:($route[0].repository != null)}' \
     --slurpfile route "$record/route.json" "$record/relay.json" >"$record/seed/proxy.json"
+}
+
+wait_for_host_model() {
+  local deadline=$((SECONDS + 5)) inventory
+  while (( SECONDS < deadline )); do
+    # The path is an argument to the timed shell, never part of its script.
+    # shellcheck disable=SC2016
+    inventory=$(timeout 3 bash -c 'opencode api get "$1"' _ "$1") ||
+      fail 'could not read the host model inventory'
+    if jq -e '.data == []' <<<"$inventory" >/dev/null; then
+      sleep 0.25
+      continue
+    fi
+    jq -ce --arg ref "$2" -f "$here/host-model.jq" <<<"$inventory" ||
+      fail 'approved host model unavailable with tools, the requested effort and a supported protocol'
+    return
+  done
+  fail 'host model inventory stayed empty during startup'
 }
 
 worker_provider() {
@@ -744,7 +759,7 @@ case ${1:-} in
     exec node "$here/background/run.ts" ;;
   overview)
     [[ $# == 1 && ${OPENCODE_SESSION_ID:-} =~ ^ses_[a-zA-Z0-9]+$ ]] || fail 'expected a coordinator session for overview'
-    coordinator_overview "$OPENCODE_SESSION_ID"
+    coordinator_overview "$OPENCODE_SESSION_ID" "$model_pattern"
     exit 0 ;;
   conversation) [[ $# == 2 || ($# == 3 && -n $3) ]] || fail 'expected conversation WORKER [CURSOR]' ;;
   review)
