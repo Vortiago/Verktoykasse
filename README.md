@@ -153,6 +153,10 @@ A directory is a skill when it holds a `SKILL.md`.
   measured results. The summary updates after your message and at the end of
   the turn. Click **Refresh** for an update during a long turn.
 
+- **[opencode-github-pullrequests](opencode-github-pullrequests/README.md)**:
+  follow pull requests created by an OpenCode session, open them from the
+  sidebar, and get review and CI updates in the session.
+
 - **[sidecar-core](sidecar-core/README.md)**: the code that the OpenCode
   plugins share, and the steps to add a new sidecar. Not a plugin itself: each
   plugin carries a vendored copy of the files it uses
