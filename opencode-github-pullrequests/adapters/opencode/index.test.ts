@@ -18,10 +18,13 @@ const url = "https://github.com/octo/repo/pull/12"
 const otherURL = "https://github.com/octo/repo/pull/99"
 const location = { directory: "/work" }
 
-function tool(id: string, command: string, text: string, exit = 0, completed = Date.now()) {
+const MINUTE = 60_000
+const command = "gh pr create --repo octo/repo --base main --head docs/example --title Example --body Text"
+
+function tool(id: string, text: string, { exit = 0, completed = Date.now(), ran = completed - 1 }: { exit?: number; completed?: number; ran?: number } = {}) {
   return { type: "tool", id, name: "bash", state: {
     status: "completed", input: { command }, content: [{ type: "text", text }], metadata: { exit },
-  }, time: { created: completed - 1, completed } }
+  }, time: { created: ran, ran, completed } }
 }
 
 type SessionAPI = Context["session"]
@@ -30,14 +33,12 @@ type SessionTime = { created: number; updated: number; busy?: number; idle?: num
 async function start(
   t: TestContext,
   read: ReadPullRequest,
-  options: Context["options"] = {},
   contexts = new Map<string, object[]>(),
   time: SessionTime = { created: 1, updated: 1 },
-  fixture: { waitForGeneration?: Promise<void>; childWorkspaceID?: string; fork?: boolean } = {},
+  fixture: { childWorkspaceID?: string; fork?: boolean } = {},
 ) {
   const notifications: Parameters<SessionAPI["synthetic"]>[0][] = []
   const updates: string[] = []
-  const models: { model?: object; prompt: string }[] = []
   const contextReads: string[] = []
   const stream = new TransformStream<object, object>()
   const writer = stream.writable.getWriter()
@@ -47,8 +48,7 @@ async function start(
   let list!: (input: { sessionID: string }) => Promise<WireList>
   let types: string[] = []
   const ctx = {
-    options, location,
-    model: { default: async () => ({ data: { id: "default-model", providerID: "test-provider" } }) },
+    options: {}, location,
     session: {
       list: async ({ parentID }: { parentID?: string | null }) => ({ data: parentID === null ? [root] : [root, child] }),
       get: async ({ sessionID }: { sessionID: string }) => {
@@ -69,20 +69,6 @@ async function start(
         return stream.readable
       },
     },
-    experimental: {
-      generate: {
-        text: async (input: { model?: object; prompt: string }) => {
-          models.push(input)
-          await fixture.waitForGeneration
-          return { text: JSON.stringify({ created: [
-            { id: "response:created", url },
-            { id: "shell-result", url },
-            { id: "response:created", url: otherURL },
-            { id: "response:failed", url: otherURL },
-          ] }) }
-        },
-      },
-    },
     rpc: {
       register: async (_contract: unknown, handlers: { list: typeof list }) => {
         list = handlers.list
@@ -98,7 +84,7 @@ async function start(
   const shutdown = () => stopped ??= (async () => { await stop?.(); await writer.close() })()
   t.after(shutdown)
   return {
-    notifications, updates, models, contexts, contextReads, rootID: root.id, childID: child.id, stop: shutdown,
+    notifications, updates, contexts, contextReads, rootID: root.id, childID: child.id, stop: shutdown,
     list: (sessionID = root.id) => list({ sessionID }),
     async emit(type: string, sessionID: string, data = {}, eventLocation = location) {
       // Like the OpenCode event service, deliver only the events the plugin requested.
@@ -109,36 +95,27 @@ async function start(
   }
 }
 
-test("a child's creation shows on the parent and delivers one synthetic notice that can steer or resume it", async t => {
-  const read = t.mock.fn<ReadPullRequest>(async found => {
-    assert.equal(found, url)
-    return {
-      pullRequest: { url, title: "A draft", state: "draft" },
-      events: [{ id: "inline:1", kind: "review" }, { id: "check:1", kind: "ci" }],
-      createdAt: 0, incomplete: false,
-    }
-  })
-  const app = await start(t, read, { model: "test-provider/recognizer", effort: "low" })
-  app.contexts.set(app.childID, [
-    { id: "user", type: "user", text: otherURL },
-    { id: "response", type: "assistant", time: { created: 2 }, content: [
-      { type: "text", text: otherURL },
-      tool("created", "gh pr create --draft", url),
-      tool("failed", "gh pr create", otherURL, 1),
-      tool("unrelated", "gh pr view", otherURL),
-    ] },
-  ])
+const opened = { url, title: "An example", state: "open" } as const
+/** GitHub, where only the first link is new. */
+const readOpened: ReadPullRequest = async found => ({
+  pullRequest: { ...opened, url: found }, events: [], createdAt: found === url ? Date.now() : 1, incomplete: false,
+})
+const response = (...content: object[]) => ({ id: "response", type: "assistant", time: { created: 2 }, content })
+const linkEvent = { content: [{ type: "text", text: url }] }
 
-  await app.emit("session.execution.succeeded", app.childID, {}, { directory: "/elsewhere" })
-  assert.equal(app.models.length, 0)
-  await app.emit("session.tool.success", app.childID, { content: [{ type: "text", text: url }] })
-  assert.equal(app.models.length, 1)
-  assert.deepEqual(app.models[0].model, { providerID: "test-provider", id: "recognizer", variant: "low" })
-  assert.match(app.models[0].prompt, /gh pr create --draft/)
-  assert.match(app.models[0].prompt, /gh pr view/)
-  assert.doesNotMatch(app.models[0].prompt, /response:failed/)
-  assert.equal(read.mock.callCount(), 1)
-  assert.deepEqual(await app.list(), { pullRequests: [{ url, title: "A draft", state: "draft" }] })
+test("a child's creation shows on the parent and delivers one synthetic notice that can steer or resume it", async t => {
+  const app = await start(t, async found => ({
+    ...await readOpened(found),
+    events: [{ id: "comment:1", kind: "review" }, { id: "check:1", kind: "ci" }],
+  }))
+  app.contexts.set(app.childID, [
+    { id: "user", type: "user", time: { created: 1 }, text: otherURL },
+    response({ type: "text", text: otherURL }, tool("created", url), tool("unrelated", otherURL)),
+  ])
+  await app.emit("session.tool.success", app.childID, linkEvent, { directory: "/elsewhere" })
+  assert.deepEqual(app.contextReads, [])
+  await app.emit("session.tool.success", app.childID, linkEvent)
+  assert.deepEqual(await app.list(), { pullRequests: [opened] })
   assert.deepEqual(await app.list(app.childID), { pullRequests: [] })
   assert.ok(app.updates.length > 0 && app.updates.every(id => id === app.rootID))
   assert.equal(app.notifications.length, 1)
@@ -152,146 +129,87 @@ test("a child's creation shows on the parent and delivers one synthetic notice t
   assert.match(update.text, /1 new failing CI check/)
 })
 
-const opened = { url, title: "An example", state: "open" } as const
-const readOpened: ReadPullRequest = async () => ({ pullRequest: opened, events: [], createdAt: 0, incomplete: false })
-const command = "gh pr create --repo octo/repo --base main --head docs/example --title Example --body Text"
-const shellOutput = { output: `${url}\n`, size: url.length + 1, cursor: url.length + 1, truncated: false }
-const shellResult = {
-  type: "shell", id: "shell-result", shellID: "shell-fixture", command, status: "exited", exit: 0,
-  output: shellOutput, time: { created: 2, completed: 3 }, metadata: { background: true },
-}
-
-test("a standalone shell result is recognized on shell.ended while the main turn is still busy", async t => {
-  const app = await start(t, readOpened, {}, undefined, { created: 1, updated: Date.now(), busy: 2 })
-  app.contexts.set(app.rootID, [
-    { ...shellResult, id: "failed-shell", exit: 1 },
-    { ...shellResult, id: "pending-shell", status: "running" },
-    shellResult,
-  ])
-  await app.emit("session.shell.ended", app.rootID, {
-    shell: { id: shellResult.shellID, command, status: "exited", exit: 0, time: { started: 2, completed: 3 } },
-    output: shellOutput,
-  })
-  assert.equal(app.models.length, 1)
-  assert.match(app.models[0].prompt, /gh pr create --repo octo\/repo/)
-  assert.doesNotMatch(app.models[0].prompt, /failed-shell|pending-shell/)
+test("a tool call counts from its start, and a command that fails afterwards still created its pull request", async t => {
+  const now = Date.now()
+  const app = await start(t, async found => ({ ...await readOpened(found), createdAt: now - 8 * MINUTE }))
+  app.contexts.set(app.rootID, [response(
+    tool("watched", url, { ran: now - 9 * MINUTE, completed: now, exit: 1 }),
+    tool("viewed", otherURL, { completed: now }),
+  )])
+  await app.emit("session.tool.success", app.rootID, linkEvent)
   assert.deepEqual(await app.list(), { pullRequests: [opened] })
 })
 
-test("reload catches up on an active root's unread tool result without replaying a saved look", async t => {
+test("a standalone shell result is recognized on shell.ended while the main turn is still busy", async t => {
+  const now = Date.now()
+  const output = { output: `${url}\n`, size: url.length + 1, cursor: url.length + 1, truncated: false }
+  const shell = { type: "shell", id: "shell", shellID: "shell-fixture", command, status: "exited", exit: 0, output, time: { created: now, completed: now } }
+  const app = await start(t, readOpened, undefined, { created: 1, updated: 1, busy: 2 })
+  app.contexts.set(app.rootID, [shell, { ...shell, id: "pending", status: "running", output: undefined, time: { created: now } }])
+  await app.emit("session.shell.ended", app.rootID, { shell: { id: shell.shellID }, output })
+  assert.deepEqual(await app.list(), { pullRequests: [opened] })
+})
+
+test("reload catches up on an active root's missed tool result, and keeps the list", async t => {
   const time = { created: 1, updated: Date.now(), busy: 2 }
-  const before = await start(t, readOpened, {}, undefined, time)
+  const before = await start(t, readOpened, undefined, time)
   await before.stop()
   // The tool result was committed to /context while the watcher was not subscribed.
-  before.contexts.set(before.rootID, [{
-    id: "response", type: "assistant", time: { created: 2 },
-    content: [tool("created", command, `${url}\n`)],
-  }])
-  const reloaded = await start(t, readOpened, {}, before.contexts, time)
+  before.contexts.set(before.rootID, [response(tool("created", `${url}\n`))])
+  const reloaded = await start(t, readOpened, before.contexts, time)
   await setImmediate()
-  assert.equal(reloaded.models.length, 1)
   assert.deepEqual(await reloaded.list(), { pullRequests: [opened] })
   await reloaded.stop()
-  const again = await start(t, readOpened, {}, before.contexts, time)
-  await setImmediate()
-  assert.equal(again.models.length, 0)
+  const again = await start(t, readOpened)
   assert.deepEqual(await again.list(), { pullRequests: [opened] })
 })
 
-test("reload resumes an interrupted idle root look even outside the recent discovery window", async t => {
-  const old = Date.now() - 20 * 60_000
-  const clock = { created: 1, updated: old, idle: old }
-  const gate = Promise.withResolvers<void>()
-  t.after(() => gate.resolve())
-  const before = await start(t, readOpened, {}, undefined, clock, { waitForGeneration: gate.promise })
-  before.contexts.set(before.rootID, [{
-    id: "response", type: "assistant", time: { created: old - 1 },
-    content: [tool("created", command, `${url}\n`, 0, old)],
-  }])
-  await before.emit("session.execution.succeeded", before.rootID)
-  assert.equal(before.models.length, 1)
+test("a link that GitHub could not date is asked about again after a reload", async t => {
+  const before = await start(t, async () => { throw new Error("GitHub unavailable") })
+  before.contexts.set(before.rootID, [response(tool("created", url))])
+  await before.emit("session.tool.success", before.rootID, linkEvent)
   assert.deepEqual(await before.list(), { pullRequests: [] })
   await before.stop()
-  gate.resolve()
-
-  const history = before.contexts.get(before.rootID)!
-  history.unshift({
-    id: "older", type: "assistant", time: { created: old - 100 },
-    content: [tool("unrelated", command, otherURL, 0, old - 50)],
-  })
-  const after = await start(t, readOpened, {}, before.contexts, clock)
+  const after = await start(t, readOpened)
   await setImmediate()
-  assert.equal(after.models.length, 1)
-  assert.doesNotMatch(after.models[0].prompt, /older:unrelated/)
   assert.deepEqual(await after.list(), { pullRequests: [opened] })
-  await after.stop()
-
-  const again = await start(t, readOpened, {}, before.contexts, clock)
-  await setImmediate()
-  assert.deepEqual(again.contextReads, [])
+  assert.deepEqual(after.contextReads, [])
 })
 
-test("catch-up discovers a missed result in an idle child and skips unchanged contexts on later sweeps", async t => {
+test("a sweep finds a missed result in an idle child, and skips old results and unchanged sessions", async t => {
   t.mock.timers.enable({ apis: ["setInterval"] })
   const now = Date.now()
-  const clock = { created: 1, updated: now, idle: now }
-  const contexts = new Map<string, object[]>([[`child-${t.name}`, [{
-    id: "response", type: "assistant", time: { created: 2 },
-    content: [
-      tool("historical", command, otherURL, 0, now - 20 * 60_000),
-      tool("created", command, `${url}\n`, 0, now),
-    ],
-  }]]])
-  const app = await start(t, readOpened, {}, contexts, clock)
+  const reads: string[] = []
+  const contexts = new Map<string, object[]>([[`child-${t.name}`, [response(
+    tool("historical", "https://github.com/octo/repo/pull/7", { completed: now - 20 * MINUTE }),
+    tool("unrelated", otherURL, { completed: now }),
+    tool("created", `${url}\n`, { completed: now }),
+  )]]])
+  const app = await start(t, async found => { reads.push(found); return readOpened(found) }, contexts, { created: 1, updated: now, idle: now })
   await setImmediate()
-  assert.equal(app.models.length, 1)
-  assert.doesNotMatch(app.models[0].prompt, /response:historical/)
   assert.deepEqual(await app.list(), { pullRequests: [opened] })
   assert.deepEqual(await app.list(app.childID), { pullRequests: [] })
+  assert.deepEqual([...new Set(reads)].sort(), [url, otherURL].sort())
 
-  const reads = app.contextReads.length
-  t.mock.timers.tick(60_000)
+  const contextReads = app.contextReads.length
+  t.mock.timers.tick(MINUTE)
   await setImmediate()
-  assert.equal(app.contextReads.length, reads)
-  assert.equal(app.models.length, 1)
+  assert.equal(app.contextReads.length, contextReads)
+  assert.equal(reads.filter(found => found === otherURL).length, 1)
 })
 
-test("catch-up ignores inherited fork messages and a child in another workspace at the same path", async t => {
+test("a sweep ignores inherited fork messages and a child in another workspace at the same path", async t => {
   const now = Date.now()
   const contexts = new Map<string, object[]>([
-    [`main-${t.name}`, [{
-      id: "response", type: "assistant", time: { created: now - 50 },
-      content: [tool("created", command, url, 0, now - 40)],
-    }]],
-    [`child-${t.name}`, [{ ...shellResult, time: { created: now, completed: now } }]],
+    [`main-${t.name}`, [{ ...response(tool("created", url)), time: { created: now - 50 } }]],
+    [`child-${t.name}`, [response(tool("created", url))]],
   ])
-  const app = await start(t, readOpened, {}, contexts, { created: now, updated: now }, {
+  const app = await start(t, readOpened, contexts, { created: now, updated: now }, {
     fork: true, childWorkspaceID: "other-workspace",
   })
   await setImmediate()
   assert.deepEqual(app.contextReads, [app.rootID])
-  assert.equal(app.models.length, 0)
   assert.deepEqual(await app.list(), { pullRequests: [] })
-})
-
-test("without model options the watcher lets OpenCode choose its default", async t => {
-  const app = await start(t, async () => { throw new Error("GitHub unavailable") })
-  app.contexts.set(app.rootID, [{
-    id: "lookup", type: "assistant", content: [tool("view", "gh pr view", url)],
-  }])
-  await app.emit("session.execution.succeeded", app.rootID)
-  assert.equal(app.models.length, 1)
-  assert.equal(Object.hasOwn(app.models[0], "model"), false)
-})
-
-test("an effort setting without a model applies to OpenCode's default", async t => {
-  const app = await start(t, async () => { throw new Error("GitHub unavailable") }, { effort: "low" })
-  app.contexts.set(app.rootID, [{
-    id: "lookup", type: "assistant", content: [tool("view", "gh pr view", url)],
-  }])
-  await app.emit("session.execution.succeeded", app.rootID)
-  assert.equal(app.models.length, 1)
-  assert.deepEqual(app.models[0].model, { providerID: "test-provider", id: "default-model", variant: "low" })
 })
 
 test("the list RPC distinguishes lookup failure from a valid empty list", async t => {

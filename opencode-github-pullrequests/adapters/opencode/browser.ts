@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
-import { pullRequestRef } from "../../jobs/pullrequests.ts"
+import { pullRequestRef } from "../../scripts/links.ts"
 
 const run = promisify(execFile)
 

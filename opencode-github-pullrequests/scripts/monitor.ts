@@ -1,35 +1,59 @@
-import { pullRequestRef } from "../jobs/pullrequests.ts"
 import type { GitHubEvent, PullRequest, ReadPullRequest } from "./github.ts"
 
 interface Entry {
-  pullRequest?: PullRequest
+  pullRequest: PullRequest
   notified: string[]
   pending: GitHubEvent[]
 }
 
-export type TrackedPullRequests = Record<string, Entry>
+/** When a tool call ran. */
+export interface CallTime {
+  startedAt: number
+  returnedAt: number
+}
+
+/** What is saved for one session. Every key is the URL of a pull request. */
+export interface Followed {
+  requests: Record<string, Entry>
+  /** Links from tool results that GitHub has not dated yet. */
+  candidates: Record<string, CallTime>
+}
 
 interface MonitorHost {
-  load(sessionID: string): TrackedPullRequests | Promise<TrackedPullRequests>
+  load(sessionID: string): Followed | Promise<Followed>
   /** Applies the change to the newest saved value, because links can arrive during a poll. */
-  change(sessionID: string, change: (requests: TrackedPullRequests) => TrackedPullRequests): Promise<unknown>
+  change(sessionID: string, change: (followed: Followed) => Followed): Promise<unknown>
   notify(sessionID: string, text: string, signal: AbortSignal): Promise<boolean>
   update(sessionID: string, changed: boolean, problem?: string): void
   read: ReadPullRequest
 }
 
+export const POLL_MS = 60_000
+export const NOTHING_FOLLOWED: Followed = { requests: {}, candidates: {} }
+/** How far the clock of this machine and the one of GitHub can differ. */
+const CLOCK_SLACK_MS = 60_000
+const CANDIDATE_MS = 10 * 60_000
 const READ_PROBLEM = "Some GitHub data could not be read. Check gh access."
 const NOTIFY_PROBLEM = "Could not notify this session. The update will be retried."
 
-/** The same object if every link is already tracked. */
-export function withPullRequests(requests: TrackedPullRequests, urls: string[]) {
-  const added = urls.filter(url => pullRequestRef(url)?.url === url && !requests[url])
-  if (!added.length) return requests
-  return { ...requests, ...Object.fromEntries(added.map((url): [string, Entry] => [url, { notified: [], pending: [] }])) }
-}
-
 export function createMonitor({ load, change, notify, update, read }: MonitorHost, signal: AbortSignal) {
   const active = new Map<string, { controller: AbortController; work: Promise<void> }>()
+
+  /** Follows the links that their tool call created. */
+  async function found(sessionID: string, urls: string[], time: CallTime) {
+    let isNew = false
+    await change(sessionID, followed => {
+      // A link that already waits keeps the time of its first call.
+      const added = urls.filter(url => !followed.requests[url] && !followed.candidates[url])
+      isNew = added.length > 0
+      if (!isNew) return followed
+      return { ...followed, candidates: { ...followed.candidates, ...Object.fromEntries(added.map(url => [url, time])) } }
+    })
+    if (!isNew) return
+    // A poll that runs can be past the candidates.
+    await active.get(sessionID)?.work
+    await poll(sessionID)
+  }
 
   function poll(sessionID: string) {
     const current = active.get(sessionID)
@@ -44,41 +68,61 @@ export function createMonitor({ load, change, notify, update, read }: MonitorHos
   }
 
   async function pollSession(sessionID: string, stop: AbortSignal) {
-    const requests = Object.entries(await load(sessionID))
-    if (!requests.length) return
+    const { requests, candidates } = await load(sessionID)
+    if (stop.aborted || !Object.keys({ ...requests, ...candidates }).length) return
     let problem: string | undefined
     let changed = false
-    for (const [url, before] of requests) {
+
+    for (const [url, { startedAt, returnedAt }] of Object.entries(candidates)) {
+      const observed = await read(url, stop).catch(() => undefined)
+      if (stop.aborted) return
+      if (!observed && Date.now() - returnedAt < CANDIDATE_MS) continue
+      const isCreated = observed !== undefined && observed.createdAt >= startedAt - CLOCK_SLACK_MS
+      const entry = isCreated && collect({ pullRequest: observed.pullRequest, notified: [], pending: [] }, observed)
+      await change(sessionID, followed => {
+        const { [url]: _, ...others } = followed.candidates
+        return { requests: entry ? { ...followed.requests, [url]: entry } : followed.requests, candidates: others }
+      })
+      if (!entry) continue
+      changed = true
+      if (observed.incomplete) problem ??= READ_PROBLEM
+      if (stop.aborted) return
+      problem = await sendPending(sessionID, url, entry, stop) ?? problem
+    }
+
+    for (const [url, before] of Object.entries(requests)) {
       if (stop.aborted) return
       // A merged pull request is final. Only its last notice can still be waiting.
       if (before.pullRequest?.state === "merged" && !before.pending.length) continue
-      let observed
-      try {
-        observed = await read(url, stop)
-        if (observed.incomplete) problem ??= READ_PROBLEM
-      } catch {
-        problem ??= READ_PROBLEM
-      }
+      const observed = await read(url, stop).catch(() => undefined)
       if (stop.aborted) return
-      const entry = collect(before, observed)
+      if (!observed || observed.incomplete) problem ??= READ_PROBLEM
+      const entry = observed ? collect(before, observed) : before
       // A check can recover or disappear before the next read. Save its pending notice first.
-      if (!isSame(entry, before)) await change(sessionID, saved => ({ ...saved, [url]: entry }))
+      if (!isSame(entry, before)) await save(sessionID, url, entry)
       changed ||= !isSame(entry.pullRequest, before.pullRequest)
-      if (!entry.pending.length) continue
       if (stop.aborted) return
-      try {
-        if (!await notify(sessionID, notice(url, entry.pending), stop) || stop.aborted) continue
-      } catch {
-        problem ??= NOTIFY_PROBLEM
-        continue
-      }
-      const notified = [...entry.notified, ...entry.pending.map(event => event.id)]
-      await change(sessionID, saved => ({ ...saved, [url]: { ...entry, pending: [], notified } }))
+      problem = await sendPending(sessionID, url, entry, stop) ?? problem
     }
     if (!stop.aborted) update(sessionID, changed, problem)
   }
 
+  const save = (sessionID: string, url: string, entry: Entry) =>
+    change(sessionID, followed => ({ ...followed, requests: { ...followed.requests, [url]: entry } }))
+
+  /** Returns the problem, if there is one. */
+  async function sendPending(sessionID: string, url: string, entry: Entry, stop: AbortSignal) {
+    if (!entry.pending.length) return
+    try {
+      if (!await notify(sessionID, notice(url, entry.pending), stop) || stop.aborted) return
+    } catch {
+      return NOTIFY_PROBLEM
+    }
+    await save(sessionID, url, { ...entry, pending: [], notified: [...entry.notified, ...entry.pending.map(({ id }) => id)] })
+  }
+
   return {
+    found,
     poll,
     forget(sessionID: string) {
       active.get(sessionID)?.controller.abort()
@@ -89,8 +133,7 @@ export function createMonitor({ load, change, notify, update, read }: MonitorHos
 
 const isSame = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other)
 
-function collect(before: Entry, observed?: Awaited<ReturnType<ReadPullRequest>>): Entry {
-  if (!observed) return before
+function collect(before: Entry, observed: Awaited<ReturnType<ReadPullRequest>>): Entry {
   const notified = new Set(before.notified)
   const pending = new Map(before.pending.map(event => [event.id, event]))
   for (const event of observed.events) {

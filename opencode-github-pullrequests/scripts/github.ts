@@ -1,4 +1,4 @@
-import { pullRequestRef } from "../jobs/pullrequests.ts"
+import { pullRequestRef } from "./links.ts"
 
 const FIELDS = "title,state,isDraft,createdAt,headRefOid,comments,reviews"
 const CHECKS = "statusCheckRollup"

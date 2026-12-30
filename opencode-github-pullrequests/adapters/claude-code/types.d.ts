@@ -1,7 +1,7 @@
 // Claude Code reads this contract alone, so it repeats the types it needs.
 export interface PullRequestsView {
   requests: Record<string, {
-    pullRequest?: { url: string, title: string, state: "open" | "draft" | "merged" | "abandoned" }
+    pullRequest: { url: string, title: string, state: "open" | "draft" | "merged" | "abandoned" }
     notified: string[]
     pending: { id: string, kind: "review" | "ci" }[]
   }>

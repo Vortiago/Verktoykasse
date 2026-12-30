@@ -1,7 +1,7 @@
 // The Claude Code half: the hooks that find pull requests, and the card that shows them.
 import { atom, read, update } from "claude-code"
 import type { Register } from "claude-code"
-import { pullRequestRef } from "../../jobs/pullrequests.ts"
+import { pullRequestRef } from "../../scripts/links.ts"
 import { drawSidecarPane, openSidecarPane } from "../../sidecar-core/claude-code/pane.tsx"
 import { attachPullRequests, createPullRequestFollower } from "./follow-pullrequests.ts"
 

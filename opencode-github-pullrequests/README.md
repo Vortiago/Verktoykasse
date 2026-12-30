@@ -7,6 +7,12 @@ Claude Code session creates. The sidebar shows each as **open**, **draft**,
 Both apps read GitHub with the `gh` CLI. Authenticate it on the machine that runs
 the session, with access to the repositories you use.
 
+## What counts
+
+No model is involved. A pull request belongs to the session if a tool result names
+it, and GitHub dates it after the start of that tool call. This includes subagents.
+A result with more than ten links is a search result and does not count.
+
 ## Claude Code
 
 ```sh
@@ -19,10 +25,7 @@ the pane at any width.
 
 - The title is a link, and your terminal opens it. In tmux, turn links on with
   `set -as terminal-features ",*:hyperlinks"`.
-- A pull request shows as soon as the tool that created it returns, also in a
-  subagent.
-- No model is involved. A result that holds a pull request URL counts as a creation
-  if GitHub dates the pull request after the start of that tool call.
+- A pull request shows as soon as the tool that created it returns.
 - A pull request from before the plugin was loaded does not show.
 - The list is saved with the session. It survives a resume, and `/clear` removes it.
 - A run without a person, such as `claude -p`, follows nothing.
@@ -39,29 +42,9 @@ opencode plugin add 'github:Vortiago/Verktoykasse#main::path:opencode-github-pul
 
 On Linux, the terminal client uses `xdg-open`.
 
-The sidecar uses OpenCode's default model to recognize successful PR creation
-from tool results containing a GitHub PR URL. To choose a different model, set
-plugin options in `opencode.jsonc`:
-
-```jsonc
-{
-  "plugins": [
-    {
-      "package": "github:Vortiago/Verktoykasse#main::path:opencode-github-pullrequests",
-      "options": { "model": "provider/model", "effort": "low" }
-    }
-  ]
-}
-```
-
-Replace `provider/model` with a model available in OpenCode. Omit `effort` to
-use the model's default, or set it to a supported variant.
-
-After a reload, the sidecar checks the last 15 minutes of results in recently
-updated sessions, including their subagents. It also retries unfinished looks
-if their results are still in OpenCode's context.
-
-The session's PRs and sent notices survive server restarts.
+After a reload, the plugin checks the last 15 minutes of results in recently
+updated sessions, including their subagents. The session's PRs and sent notices
+survive server restarts.
 
 ## Updates
 
