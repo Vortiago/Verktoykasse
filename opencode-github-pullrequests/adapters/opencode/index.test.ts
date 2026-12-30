@@ -26,19 +26,20 @@ function tool(id: string, command: string, text: string, exit = 0) {
 
 type SessionAPI = Context["session"]
 
-async function start(t: TestContext, read: typeof readPullRequest) {
+async function start(t: TestContext, read: typeof readPullRequest, options: Context["options"] = {}) {
   const notifications: Parameters<SessionAPI["synthetic"]>[0][] = []
   const updates: string[] = []
-  const models: { model: object; prompt: string }[] = []
+  const models: { model?: object; prompt: string }[] = []
   const contexts = new Map<string, object[]>()
   const stream = new TransformStream<object, object>()
   const writer = stream.writable.getWriter()
-  const root = { id: "main", location, time: { created: 1 } }
-  const child = { ...root, id: "child", parentID: root.id }
+  const root = { id: `main-${t.name}`, location, time: { created: 1 } }
+  const child = { ...root, id: `child-${t.name}`, parentID: root.id }
   let list!: (input: { sessionID: string }) => Promise<WireList>
   let types: string[] = []
   const ctx = {
-    options: {}, location,
+    options, location,
+    model: { default: async () => ({ data: { id: "default-model", providerID: "test-provider" } }) },
     session: {
       list: async () => ({ data: [root] }),
       get: async ({ sessionID }: { sessionID: string }) => {
@@ -58,7 +59,7 @@ async function start(t: TestContext, read: typeof readPullRequest) {
     },
     experimental: {
       generate: {
-        text: async (input: { model: object; prompt: string }) => {
+        text: async (input: { model?: object; prompt: string }) => {
           models.push(input)
           return { text: JSON.stringify({ created: [
             { id: "response:created", url },
@@ -82,8 +83,8 @@ async function start(t: TestContext, read: typeof readPullRequest) {
   const shutdown = async () => { await stop?.(); await writer.close() }
   t.after(shutdown)
   return {
-    notifications, updates, models, contexts,
-    list: (sessionID = "main") => list({ sessionID }),
+    notifications, updates, models, contexts, rootID: root.id, childID: child.id,
+    list: (sessionID = root.id) => list({ sessionID }),
     async emit(type: string, sessionID: string, data = {}, eventLocation = location) {
       assert.ok(types.includes(type))
       await writer.write({ type, location: eventLocation, data: { sessionID, ...data } })
@@ -101,8 +102,8 @@ test("a child's creation shows on the parent and delivers one synthetic notice t
       incomplete: false,
     }
   })
-  const app = await start(t, read)
-  app.contexts.set("child", [
+  const app = await start(t, read, { model: "test-provider/recognizer", effort: "low" })
+  app.contexts.set(app.childID, [
     { id: "user", type: "user", text: otherURL },
     { id: "response", type: "assistant", time: { created: 2 }, content: [
       { type: "text", text: otherURL },
@@ -112,26 +113,46 @@ test("a child's creation shows on the parent and delivers one synthetic notice t
     ] },
   ])
 
-  await app.emit("session.execution.succeeded", "child", {}, { directory: "/elsewhere" })
+  await app.emit("session.execution.succeeded", app.childID, {}, { directory: "/elsewhere" })
   assert.equal(app.models.length, 0)
-  await app.emit("session.tool.success", "child", { content: [{ type: "text", text: url }] })
-  await app.emit("session.execution.succeeded", "child")
+  await app.emit("session.tool.success", app.childID, { content: [{ type: "text", text: url }] })
+  await app.emit("session.execution.succeeded", app.childID)
   assert.equal(app.models.length, 1)
-  assert.deepEqual(app.models[0].model, { providerID: "koishi", id: "current", variant: "low" })
+  assert.deepEqual(app.models[0].model, { providerID: "test-provider", id: "recognizer", variant: "low" })
   assert.match(app.models[0].prompt, /gh pr create --draft/)
   assert.match(app.models[0].prompt, /gh pr view/)
   assert.doesNotMatch(app.models[0].prompt, /response:failed/)
   assert.equal(read.mock.callCount(), 1)
   assert.deepEqual(await app.list(), { pullRequests: [{ url, title: "A draft", state: "draft" }] })
-  assert.deepEqual(await app.list("child"), { pullRequests: [] })
-  assert.ok(app.updates.length > 0 && app.updates.every(id => id === "main"))
+  assert.deepEqual(await app.list(app.childID), { pullRequests: [] })
+  assert.ok(app.updates.length > 0 && app.updates.every(id => id === app.rootID))
   assert.equal(app.notifications.length, 1)
   const update = app.notifications[0]
-  assert.equal(update.sessionID, "main")
+  assert.equal(update.sessionID, app.rootID)
   assert.equal(update.description, "GitHub pull request update")
   assert.equal(update.delivery, "steer")
   assert.equal(update.resume, true)
   assert.equal(update.metadata?.sidecar, true)
   assert.match(update.text, /1 new review or discussion update/)
   assert.match(update.text, /1 new failing CI check/)
+})
+
+test("without model options the watcher lets OpenCode choose its default", async t => {
+  const app = await start(t, async () => { throw new Error("GitHub unavailable") })
+  app.contexts.set(app.rootID, [{
+    id: "lookup", type: "assistant", content: [tool("view", "gh pr view", url)],
+  }])
+  await app.emit("session.execution.succeeded", app.rootID)
+  assert.equal(app.models.length, 1)
+  assert.equal(Object.hasOwn(app.models[0], "model"), false)
+})
+
+test("an effort setting without a model applies to OpenCode's default", async t => {
+  const app = await start(t, async () => { throw new Error("GitHub unavailable") }, { effort: "low" })
+  app.contexts.set(app.rootID, [{
+    id: "lookup", type: "assistant", content: [tool("view", "gh pr view", url)],
+  }])
+  await app.emit("session.execution.succeeded", app.rootID)
+  assert.equal(app.models.length, 1)
+  assert.deepEqual(app.models[0].model, { providerID: "test-provider", id: "default-model", variant: "low" })
 })

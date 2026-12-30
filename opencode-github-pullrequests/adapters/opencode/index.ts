@@ -16,7 +16,6 @@ import { creationEvidence } from "./messages.ts"
 import { PullRequests, type WireList } from "./rpc.ts"
 
 const ID = "opencode-github-pullrequests"
-const DEFAULTS = { model: "koishi/current", effort: "low" }
 const POLL_MS = 60_000
 const EVENTS = [
   "session.tool.success",
@@ -34,9 +33,21 @@ export default Plugin.define({
   setup: ctx => followPullRequests(ctx),
 })
 
+function recognitionGenerator(ctx: Context) {
+  if (ctx.options.model !== undefined) return textGenerator(ctx, readSettings(ctx.options))
+  const { effort } = ctx.options
+  if (effort !== undefined && typeof effort !== "string") throw new Error("Expected effort as text")
+  return async (prompt: string, signal: AbortSignal) => {
+    if (effort === undefined) return (await ctx.experimental.generate.text({ prompt }, { signal })).text
+    const { data: model } = await ctx.model.default(undefined, { signal })
+    if (!model) throw new Error("OpenCode has no default model for pull request recognition")
+    return textGenerator(ctx, { model: { providerID: model.providerID, id: model.id }, effort })(prompt, signal)
+  }
+}
+
 export async function followPullRequests(ctx: Context, read?: typeof readPullRequest) {
   const { directory, workspaceID } = ctx.location
-  const settings = readSettings(ctx.options, DEFAULTS)
+  const generate = recognitionGenerator(ctx)
   const { signal, takeOver, release } = claimLocation(ID, ctx.location)
   const workspace = workspaceID === undefined ? "local" : `workspace-${encodeURIComponent(workspaceID)}`
   const stateDirectory = join(homedir(), ".opencode", ID, workspace)
@@ -124,7 +135,7 @@ export async function followPullRequests(ctx: Context, read?: typeof readPullReq
       log(_sessionID, entry) {
         if ("problem" in entry && !signal.aborted) console.error(`${ID}: pull request recognition did not complete`)
       },
-      generate: textGenerator(ctx, settings),
+      generate,
     },
   })
 
