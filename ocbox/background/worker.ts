@@ -27,7 +27,7 @@ export type Request = { id: string, sessionID: string }
 export type PageHint = { size: number, retryAt: number }
 type MessagePage = { data: Message[], cursor?: { next?: string | null } }
 
-export async function readWorker(thread: Binding, signal: AbortSignal, hint: PageHint | undefined, after: number) {
+export async function connectWorker(thread: Binding, signal: AbortSignal) {
   const { stdout } = await run("podman", ["port", thread.container, "4096/tcp"], { signal, timeout: 3_000, maxBuffer: 1024 })
   const port = stdout.trim()
   if (!/^127\.0\.0\.1:[0-9]{1,5}$/.test(port)) throw new Error("Expected one loopback worker port")
@@ -48,6 +48,15 @@ export async function readWorker(thread: Binding, signal: AbortSignal, hint: Pag
     }
     return JSON.parse(Buffer.concat(chunks).toString("utf8"))
   }
+  const { data } = await get<{ data: {
+    id: string, parentID?: string, title?: string, location: { directory: string }, time: { created: number, archived?: number }
+  } }>()
+  if (data.id !== thread.session || data.location.directory !== "/workspace") throw new Error("Worker session binding changed")
+  return { data, get }
+}
+
+export async function readWorker(thread: Binding, signal: AbortSignal, hint: PageHint | undefined, after: number) {
+  const { data, get } = await connectWorker(thread, signal)
   async function messagePage(sizes: number[], type?: "user" | "idle") {
     for (const size of sizes) {
       try {
@@ -58,8 +67,6 @@ export async function readWorker(thread: Binding, signal: AbortSignal, hint: Pag
       }
     }
   }
-  const { data } = await get<{ data: { id: string, title?: string, location: { directory: string }, time: { created: number } } }>()
-  if (data.id !== thread.session || data.location.directory !== "/workspace") throw new Error("Worker session binding changed")
   const now = Date.now()
   const remembered = hint && hint.retryAt > now && pageSizes.includes(hint.size) ? hint : undefined
   const [page, { data: requests }] = await Promise.all([

@@ -38,7 +38,7 @@ function identity(prefix: string, thread: Binding, key: string) {
   return `${prefix}_${hash}`
 }
 
-async function locked<T>(path: string, operation: () => Promise<T>) {
+export async function locked<T>(path: string, operation: () => Promise<T>) {
   // Use the launcher's lock so answers, retirement and ordinary sends have one order.
   for (let attempt = 0; attempt < 40; attempt++) {
     const child = spawn("bash", ["-c", 'exec 8>"$1"; flock -n 8 || exit 75; echo locked; cat >/dev/null', "_", path],

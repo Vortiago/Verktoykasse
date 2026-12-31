@@ -25,6 +25,7 @@ Usage: bash ocbox.sh build [--project NAME]
        bash ocbox.sh requests WORKER | reply WORKER REQUEST_ID once|reject
        bash ocbox.sh sync-work WORKER
        bash ocbox.sh allow-work WORKER
+       bash ocbox.sh allow-pr-review WORKER PROJECT
 
 Run build and spawn in a Git project with a reviewed .opencode/Containerfile.
 Use --project with an exact --model provider/model#effort for host inference,
@@ -680,6 +681,28 @@ lock_thread() {
   flock -w 30 8 || fail 'another thread update is pending'
 }
 
+allow_pr_review() {
+  local config="${XDG_CONFIG_HOME:-$HOME/.config}/ocbox/projects/$1.json" repository directory
+  [[ -f $config && ! -L $config && -f $record/route.json && ! -L $record/route.json ]] ||
+    fail 'expected a project profile and a restricted worker'
+  directory=$(jq -er '.directory | strings | select(startswith("/"))' "$config")
+  directory=$(realpath -e -- "$directory")
+  [[ $directory == "$(jq -er .project "$record/metadata.json")" ]] || fail 'the profile is for a different project'
+  repository=$(jq -er '.repository | strings | select(test("^[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*$"))' "$record/route.json") ||
+    fail 'expected an attached GitHub repository'
+  jq -e '.resolvedAt == null' "$record/metadata.json" >/dev/null || fail 'expected an unresolved assignment'
+  jq -ce --arg repository "$repository" --arg owner "$owner" --arg worker "${record##*/}" \
+    --arg session "$session" --arg container "$container" '
+      select(.repository == $repository)
+      | .prReview | select(.label | strings | test("^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,49}$"))
+      | select(.check | strings | length <= 100 and test("[^[:space:]]") and (test("[[:cntrl:]]") | not))
+      | {binding:{$owner,$worker,$session,$container},$repository,label,check}
+    ' "$config" >"$record/pr-review-authority.tmp" || fail 'expected prReview.label and prReview.check for this repository'
+  same_thread
+  mv "$record/pr-review-authority.tmp" "$record/pr-review-authority.json"
+  jq -c '{worker:.binding.worker,session:.binding.session,approved:true}' "$record/pr-review-authority.json"
+}
+
 resolve_thread() {
   if jq -e '.resolvedAt != null' "$record/metadata.json" >/dev/null; then return; fi
   endpoint=$(worker_endpoint)
@@ -811,6 +834,10 @@ case ${1:-} in
   allow-work)
     [[ $# == 2 && ${OPENCODE_SESSION_ID:-} =~ ^ses_[a-zA-Z0-9]+$ && ${OCBOX_SESSION:-} =~ ^ses_[a-zA-Z0-9]+$ ]] ||
       fail 'allow-work requires the owning OPENCODE_SESSION_ID and original OCBOX_SESSION' ;;
+  allow-pr-review)
+    [[ $# == 3 && $3 =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ && ${OPENCODE_SESSION_ID:-} =~ ^ses_[a-zA-Z0-9]+$ &&
+       ${OCBOX_SESSION:-} =~ ^ses_[a-zA-Z0-9]+$ ]] ||
+      fail 'allow-pr-review requires the owner, original worker session and project profile' ;;
   resolve|reopen|destroy|requests|sync-work) [[ $# == 2 ]] || fail "expected $1 WORKER" ;;
   reply) [[ $# == 4 ]] || fail 'expected reply WORKER REQUEST_ID once|reject' ;;
   *) usage >&2; exit 1 ;;
@@ -847,6 +874,11 @@ case $action in
     same_thread
     jq -cn --arg branch "$branch" '{$branch}' ;;
   destroy) select_owned_worker "$1"; remove_worker ;;
+  allow-pr-review)
+    select_owned_worker "$1"
+    lock_thread
+    same_thread
+    allow_pr_review "$2" ;;
   send|question-send|resolve|reopen|allow-work|sync-work)
     select_owned_worker "$1"
     lock_thread

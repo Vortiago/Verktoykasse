@@ -121,5 +121,37 @@ Policy changes apply to new checks only. Each already-pending permission still n
 - npm can download registry packages. `ocfleet-web fetch HTTPS_URL` requires a low-risk approval from `reviewModel`.
 - Set `searxng` to your SearXNG base URL to enable reviewed searches with `ocfleet-web search QUERY`.
 
+### Request a PR review
+
+For a repository whose reviewer accepts a label on open drafts, add
+`prReview` to that project's host profile. Set `label` to the existing
+trigger label and `check` to the exact reviewer check name reported on
+the PR. For example:
+
+```json
+{
+  "directory": "/path/to/project",
+  "repository": "example/project",
+  "prReview": { "label": "request-review", "check": "Project review" }
+}
+```
+
+After the owner approves the action for an existing unresolved thread, run
+this on the host with the owner and original worker session IDs:
+
+```bash
+OPENCODE_SESSION_ID=ses_owner OCBOX_SESSION=ses_thread \
+  bash "$launcher" allow-pr-review "$worker" Demo
+```
+
+In the profiled worker, run `ocfleet-web request-review` after pushing the
+current commit. It takes no repository, PR, or label arguments. The host looks
+up the open same-repository draft for the assigned branch, verifies the
+original thread and pushed commit, then skips an existing label, pending
+review request, matching check, or submitted review on that commit. The label
+is attempted at most once per PR, even if the write response is lost. Use the
+PR to check an uncertain outcome. The worker image must include the updated
+`ocfleet-web` command.
+
 For a dedicated provider, omit `--project` and set `OCBOX_CONFIG` to a separate OpenCode JSON file with `model` and `providers`.
 This mode copies the selected provider settings, including credentials. It allows direct networking and can reach your private network.

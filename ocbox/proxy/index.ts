@@ -11,6 +11,7 @@ import { infer } from "./model.ts"
 import { isWorkerModel } from "../model-ref.ts"
 import { inferencePath, workerInferencePath } from "../worker-models.ts"
 import { pullRequest } from "./pull-request.ts"
+import { reviewRequestEndpoint } from "./review-request.ts"
 import { fetchPage, packageURL, publicRead, search } from "./web.ts"
 
 async function start(ctx: Plugin.Context, record: string) {
@@ -73,6 +74,7 @@ const model = Model.Ref.parse(ref)
   const branch = `ocfleet/${basename(record).slice(6)}`
   const remote = repository && await gitRemote(join(record, "remote.git"), `https://github.com/${repository}.git`, branch)
   const draft = repository && draftPR === true && pullRequest(repository, branch)
+  const requestReview = repository && reviewRequestEndpoint(record, repository)
   const ready = join(record, "relay.json")
   const previous = existsSync(ready) ? JSON.parse(await readFile(ready, "utf8")) : undefined
   const token = previous?.token ?? randomBytes(32).toString("hex")
@@ -114,6 +116,8 @@ const model = Model.Ref.parse(ref)
         await remote(request, response)
       } else if (draft && request.url === "/pull-request") {
         await draft(request, response)
+      } else if (requestReview && request.url === "/pull-request/review") {
+        await requestReview(request, response)
       } else if (request.method === "GET" && request.url?.startsWith("/fetch?")) {
         const value = new URLSearchParams(request.url.slice(7)).get("url") ?? ""
         await fetchPage(value, review, response)

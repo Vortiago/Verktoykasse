@@ -5,9 +5,14 @@ case ${1:-} in
   fetch) field=url ;;
   search) field=q ;;
   draft) field=title ;;
-  *) echo 'usage: ocfleet-web fetch HTTPS_URL | search QUERY | draft TITLE < BODY_FILE' >&2; exit 2 ;;
+  request-review) ;;
+  *) echo 'usage: ocfleet-web fetch HTTPS_URL | search QUERY | draft TITLE < BODY_FILE | request-review' >&2; exit 2 ;;
 esac
-[[ $# == 2 && -n $2 ]] || { echo "expected one value for $1" >&2; exit 2; }
+if [[ $1 == request-review ]]; then
+  [[ $# == 1 ]] || { echo 'request-review accepts no arguments' >&2; exit 2; }
+else
+  [[ $# == 2 && -n $2 ]] || { echo "expected one value for $1" >&2; exit 2; }
+fi
 proxy="$HOME/.ocfleet-proxy.json"
 [[ -f $proxy ]] || { echo 'expected a profiled worker' >&2; exit 1; }
 port=$(jq -er '.port | numbers' "$proxy")
@@ -20,6 +25,9 @@ request() {
 }
 if [[ $1 == draft ]]; then
   jq -Rs --arg title "$2" '{$title,body:.}' | request --json @- "http://127.0.0.1:$port/pull-request"
+elif [[ $1 == request-review ]]; then
+  head=$(git rev-parse --verify HEAD)
+  jq -cn --arg head "$head" '{$head}' | request --json @- "http://127.0.0.1:$port/pull-request/review"
 else
   request --get --data-urlencode "$field=$2" "http://127.0.0.1:$port/$1"
 fi

@@ -1,0 +1,209 @@
+import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test, type TestContext } from "node:test"
+import { fileURLToPath } from "node:url"
+import { requestReview, reviewGitHub, reviewRequestEndpoint } from "../proxy/review-request.ts"
+
+const repository = "example/project"
+const head = "a".repeat(40)
+
+async function fixture(t: TestContext, suffix = "00000001", number = 17) {
+  const root = await mkdtemp(join(tmpdir(), "ocfleet-pr-review-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const worker = `ocbox-${suffix}`
+  const branch = `ocfleet/${suffix}`
+  const record = join(root, worker)
+  await mkdir(record)
+  const binding = { worker, owner: "ses_owner", session: "ses_worker", container: "b".repeat(64) }
+  const authority = { binding, repository, label: "example-review", check: "Example review" }
+  const approve = () => writeFile(join(record, "pr-review-authority.json"), JSON.stringify(authority))
+  const current = { thread: { ...binding }, assignment: { resolvedAt: undefined as number | undefined } }
+  const pr = {
+    number, url: `https://github.com/${repository}/pull/${number}`,
+    state: "OPEN", isDraft: true, headRefName: branch, headRefOid: head, isCrossRepository: false,
+    labels: [] as { name: string }[], reviewRequests: [] as unknown[],
+    statusCheckRollup: [] as { name: string }[], reviews: [] as { commit: { oid: string }, state: string }[],
+  }
+  const calls: string[][] = []
+  let lost = false
+  let unavailable = false
+  let afterView = () => {}
+  let checked = head
+  let pushed = head
+  const gh = reviewGitHub(async args => {
+    calls.push(args)
+    if (args[1] === "list") {
+      if (unavailable) throw new Error("Fixture GitHub read failed")
+      return JSON.stringify([pr])
+    }
+    if (args[1] === "view") {
+      const snapshot = JSON.stringify(pr)
+      afterView()
+      return snapshot
+    }
+    if (args.includes("GET")) return JSON.stringify({ ref: `refs/heads/${branch}`, object: { sha: pushed, type: "commit" } })
+    if (lost) throw new Error("Fixture lost the GitHub response")
+    return "[]"
+  })
+  const request = requestReview(record, repository, gh,
+    async (thread, expectedBranch, expectedHead) => {
+      assert.deepEqual(thread, binding)
+      assert.equal(expectedBranch, branch)
+      return expectedHead === checked
+    }, async () => current)
+  return { request, approve, record, calls, pr, current,
+    loseResponse: () => { lost = true },
+    setUnavailable: (value: boolean) => { unavailable = value },
+    changeDuringView: (action: () => void) => { afterView = action },
+    setHead: (value: string) => { checked = value },
+    setPushedHead: (value: string) => { pushed = value },
+  }
+}
+
+const signal = () => AbortSignal.timeout(5_000)
+const mutations = (calls: string[][]) => calls.filter(args => args[0] === "api" && args.includes("POST"))
+
+test("only authorised workers can request one review each, including simultaneous PRs", async t => {
+  const first = await fixture(t)
+  const second = await fixture(t, "00000002", 28)
+  assert.equal(await first.request(head, signal()), "ineligible")
+  assert.deepEqual(first.calls, [])
+  await Promise.all([first.approve(), second.approve()])
+  const statuses = await Promise.all([
+    first.request(head, signal()), first.request(head, signal()), second.request(head, signal()),
+  ])
+  assert.deepEqual(statuses.slice(0, 2).sort(), ["attempted", "requested"])
+  assert.equal(statuses[2], "requested")
+  for (const [calls, number] of [[first.calls, 17], [second.calls, 28]] as const) {
+    assert.deepEqual(mutations(calls), [["api", "--hostname", "github.com", "--method", "POST",
+      `repos/example/project/issues/${number}/labels`, "--raw-field", "labels[]=example-review"]])
+  }
+})
+
+test("changed head, ownership, session, container, fork or draft state cannot authorise a label", async t => {
+  for (const field of ["head", "owner", "session", "container", "resolved", "fork", "draft", "remote head", "branch tip", "repository"]) {
+    await t.test(field, async t => {
+      const worker = await fixture(t)
+      await worker.approve()
+      if (field === "head") worker.changeDuringView(() => worker.setHead("c".repeat(40)))
+      if (field === "owner") worker.changeDuringView(() => { worker.current.thread.owner = "ses_else" })
+      if (field === "session") worker.current.thread.session = "ses_else"
+      if (field === "container") worker.current.thread.container = "d".repeat(64)
+      if (field === "resolved") worker.current.assignment.resolvedAt = 100
+      if (field === "fork") worker.pr.isCrossRepository = true
+      if (field === "draft") worker.pr.isDraft = false
+      if (field === "remote head") worker.pr.headRefOid = "e".repeat(40)
+      if (field === "branch tip") worker.setPushedHead("f".repeat(40))
+      if (field === "repository") worker.pr.url = "https://github.com/other/project/pull/17"
+      assert.equal(await worker.request(head, signal()), "ineligible")
+      assert.deepEqual(mutations(worker.calls), [])
+    })
+  }
+})
+
+test("existing review activity is skipped and an ambiguous label write is never repeated", async t => {
+  const worker = await fixture(t)
+  await worker.approve()
+  worker.pr.statusCheckRollup.push({ name: "Example review" })
+  assert.equal(await worker.request(head, signal()), "already covered")
+  worker.pr.statusCheckRollup.length = 0
+  worker.pr.reviews.push({ commit: { oid: head }, state: "APPROVED" })
+  assert.equal(await worker.request(head, signal()), "already covered")
+  worker.pr.reviews.length = 0
+  worker.pr.reviewRequests.push({})
+  assert.equal(await worker.request(head, signal()), "already covered")
+  worker.pr.reviewRequests.length = 0
+  worker.loseResponse()
+  await assert.rejects(worker.request(head, signal()), /lost the GitHub response/)
+  assert.equal(await worker.request(head, signal()), "attempted")
+  worker.pr.labels.push({ name: "Example-Review" })
+  assert.equal(await worker.request(head, signal()), "already covered")
+  worker.pr.labels.length = 0
+  assert.equal(await worker.request(head, signal()), "attempted")
+  assert.equal(mutations(worker.calls).length, 1)
+})
+
+test("a failed preflight read leaves the request available when GitHub recovers", async t => {
+  const worker = await fixture(t)
+  await worker.approve()
+  worker.setUnavailable(true)
+  await assert.rejects(worker.request(head, signal()), /GitHub read failed/)
+  assert.deepEqual(mutations(worker.calls), [])
+  worker.setUnavailable(false)
+  assert.equal(await worker.request(head, signal()), "requested")
+  assert.equal(mutations(worker.calls).length, 1)
+})
+
+test("the proxy endpoint accepts a commit only, never arbitrary GitHub input", async t => {
+  const worker = await fixture(t)
+  const handler = reviewRequestEndpoint(worker.record, repository, worker.request)
+  const server = createServer((request, response) => void handler(request, response))
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => { server.close() })
+  const address = server.address()
+  assert.ok(address && typeof address === "object")
+  const post = (body: object) => fetch(`http://127.0.0.1:${address.port}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  })
+  for (const body of [{ head, label: "arbitrary" }, { head, number: 42 }, { head, repository: "elsewhere/target" },
+    { head: "main" }, { head, body: "arbitrary instructions" }]) {
+    assert.equal((await post(body)).status, 400)
+  }
+  assert.deepEqual(worker.calls, [])
+  assert.equal((await post({ head })).status, 409)
+  await worker.approve()
+  const response = await post({ head })
+  assert.equal(response.status, 200)
+  assert.equal(await response.text(), "requested\n")
+})
+
+test("the host launcher grants only the configured owner and original session", async t => {
+  const root = await mkdtemp(join(tmpdir(), "ocfleet-review-authority-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const worker = "ocbox-00000001"
+  const binding = { worker, owner: "ses_owner", session: "ses_worker", container: "b".repeat(64) }
+  const state = join(root, "state")
+  const config = join(root, "config")
+  const record = join(state, "ocbox", worker)
+  const profiles = join(config, "ocbox", "projects")
+  const bin = join(root, "bin")
+  await Promise.all([record, profiles, bin].map(path => mkdir(path, { recursive: true })))
+  const directory = await realpath(root)
+  const metadata = { worker, session: binding.session, project: directory }
+  const prReview = { label: "example-review", check: "Example review" }
+  const profile = (overrides: object = {}) =>
+    writeFile(join(profiles, "Demo.json"), JSON.stringify({ directory, repository, prReview, ...overrides }))
+  // Only the launcher's rootless prerequisite is needed to write this host record.
+  await Promise.all([
+    writeFile(join(bin, "podman"), '#!/bin/sh\n[ "$1" = info ] || exit 99\nprintf "true false\\n"\n', { mode: 0o700 }),
+    // BusyBox flock lacks -w; this fixture has no competing process.
+    writeFile(join(bin, "flock"), '#!/bin/sh\n[ "$1:$2:$3" = "-w:30:8" ] || exit 99\nPATH=${PATH#*:} exec flock -n 8\n', { mode: 0o700 }),
+    writeFile(join(record, "coordinator"), `${binding.owner}\n`),
+    writeFile(join(record, "container"), `${binding.container}\n`),
+    writeFile(join(record, "metadata.json"), JSON.stringify(metadata)),
+    writeFile(join(record, "route.json"), JSON.stringify({ repository })),
+    profile(),
+  ])
+  const launcher = fileURLToPath(new URL("../ocbox.sh", import.meta.url))
+  const approve = (overrides: NodeJS.ProcessEnv = {}) => spawnSync("bash", [launcher, "allow-pr-review", worker, "Demo"], {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, XDG_STATE_HOME: state, XDG_CONFIG_HOME: config,
+      OPENCODE_SESSION_ID: binding.owner, OCBOX_SESSION: binding.session, ...overrides },
+    encoding: "utf8",
+  })
+  const authority = join(record, "pr-review-authority.json")
+  assert.equal(approve({ OPENCODE_SESSION_ID: "ses_other" }).status, 1)
+  assert.equal(approve({ OCBOX_SESSION: "ses_other" }).status, 1)
+  await profile({ repository: "other/project" })
+  assert.equal(approve().status, 1)
+  await profile()
+  await assert.rejects(readFile(authority), { code: "ENOENT" })
+  const result = approve()
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(await readFile(authority, "utf8")), { binding, repository, ...prReview })
+  await writeFile(join(record, "metadata.json"), JSON.stringify({ ...metadata, resolvedAt: 100 }))
+  assert.equal(approve().status, 1)
+})
