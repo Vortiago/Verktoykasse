@@ -46,8 +46,9 @@ export async function assertPermission(ctx: Plugin.Context, call: ToolContext, a
   })
 }
 
-export async function invoke(launcher: string, call: Caller, session: string, args: string[]) {
-  const env = { ...process.env, OPENCODE_SESSION_ID: call.sessionID, OCBOX_SESSION: session }
+export async function invoke(launcher: string, call: Caller, session: string, args: string[], recordAdmission = false) {
+  const env = { ...process.env, OPENCODE_SESSION_ID: call.sessionID, OCBOX_SESSION: session,
+    OCBOX_TOOL_ADMISSION: recordAdmission ? "1" : "" }
   try {
     const { stdout } = await run("bash", [launcher, ...args], { env, signal: call.signal, timeout: 120_000 })
     return JSON.parse(stdout)
@@ -105,7 +106,7 @@ export async function registerThreads(
           { project, model, requestID, task, title, allowWork })
         const args = ["spawn", "--project", project, "--model", model, allowWork ? "--allow-work" : "--ask-work"]
         if (title) args.push("--title", title)
-        const result = await invoke(launcher, call, "", [...args, "--request-id", requestID, "--", task])
+        const result = await invoke(launcher, call, "", [...args, "--request-id", requestID, "--", task], true)
         const { worker, session, branch, revision, reused = false } = result
         checkTarget({ worker, session })
         const launchPolicy = reused ? result.launchAllowWork ?? result.allowWork : result.allowWork
@@ -131,7 +132,7 @@ export async function registerThreads(
         await assertPermission(ctx, call, "send_thread", worker, { session, text })
         const answer = await answerID?.(call, { worker, session })
         const args = answer ? ["answer", answer.id, answer.event, String(answer.at)] : []
-        const reply = await invoke(launcher, call, session, ["send", worker, text, ...args])
+        const reply = await invoke(launcher, call, session, ["send", worker, text, ...args], true)
         return { content: JSON.stringify({ worker, session, promptID: reply.id }) }
       },
     })

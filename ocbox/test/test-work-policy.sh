@@ -80,7 +80,12 @@ curl() {
       fi
       cat "$record/native.json"
       ;;
-    session/ses_worker/prompt) echo '{"data":{"sessionID":"ses_worker","id":"msg_admitted"}}' ;;
+    session/ses_worker/prompt)
+      case $(jq -r .text <<<"$body") in
+        'Coordinator follow-up') echo '{"data":{"sessionID":"ses_worker","id":"msg_coordinated"}}' ;;
+        'Rejected follow-up') return 1 ;;
+        *) echo '{"data":{"sessionID":"ses_worker","id":"msg_admitted"}}' ;;
+      esac ;;
     *) return 1 ;;
   esac
 }
@@ -100,10 +105,15 @@ reject() {
   grep -q "$reason" "$tmp/error"
 }
 
-default=$(launch spawn --project Demo --model "$model" --request-id default -- 'Work on the task')
+default=$(OCBOX_TOOL_ADMISSION=1 launch spawn --project Demo --model "$model" --request-id default -- 'Work on the task')
 worker=$(jq -r .worker <<<"$default")
 dir="$XDG_STATE_HOME/ocbox/$worker"
 jq -e '.allowWork' <<<"$default" >/dev/null
+jq -e --arg worker "$worker" '
+  .binding | .owner == "ses_owner" and .worker == $worker and .session == "ses_worker" and (.container | length == 64)
+' "$dir/exchange.json" >/dev/null
+jq -e '.assignment | .kind == "Assignment" and .text == "Work on the task" and .promptID == "msg_admitted"' \
+  "$dir/exchange.json" >/dev/null
 jq -e '.draftPR == false' "$dir/route.json" >/dev/null
 jq -e '.data.permissions | any(.[]; .action == "skill" and .effect == "allow")' "$dir/native.json" >/dev/null
 launch spawn --project Demo --model "$model" --allow-work --request-id default -- 'Work on the task' |
@@ -159,6 +169,12 @@ launch spawn --project Demo --model "$custom_model" --ask-work --request-id cust
   jq -e --arg worker "$worker" '.reused and .worker == $worker and .allowWork' >/dev/null
 OCBOX_SESSION=ses_worker launch send "$worker" 'Continue on the same model' |
   jq -e '.sessionID == "ses_worker" and .id == "msg_admitted"' >/dev/null
+jq -e '.assignment.kind == "Recorded assignment" and .followUps == []' "$dir/exchange.json" >/dev/null
+OCBOX_SESSION=ses_worker OCBOX_TOOL_ADMISSION=1 launch send "$worker" 'Coordinator follow-up' |
+  jq -e '.sessionID == "ses_worker" and .id == "msg_coordinated"' >/dev/null
+OCBOX_SESSION=ses_worker OCBOX_TOOL_ADMISSION=1 reject 'could not confirm follow-up admission' launch send "$worker" 'Rejected follow-up'
+jq -e '.followUps | length == 1 and (.[0] | .text == "Coordinator follow-up" and .promptID == "msg_coordinated")' \
+  "$dir/exchange.json" >/dev/null
 jq -e --arg model "$custom_model" '.model == $model' "$dir/route.json" >/dev/null
 profile="$XDG_CONFIG_HOME/ocbox/projects/Demo.json"
 jq '.model = "legacy/ignored#low"' "$profile" >"$tmp/legacy"

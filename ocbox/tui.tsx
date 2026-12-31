@@ -6,6 +6,7 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCle
 import { isResolved, matchingWorkers, orderedWorkers, progress, readWorkers, resolutionAction, sidebarWorkers, taskLabels, threadTitle, watchWorkers, workerKey, type Worker } from "./sidebar.ts"
 import { setResolution, type ResolutionAction, type Target } from "./threads.ts"
 import { coordinatorCards, draftID, refreshCoordinatorCards, threadChat, threadExchange, threadView, trackThreadView, userChoice } from "./questions/host.ts"
+import { keepLatestReply, legacyAdmissions } from "./questions/exchange.ts"
 import { questionAttention, questionCode, visibleQuestionLimit, type CardView } from "./questions/state.ts"
 
 const panelName = "ocbox.workers"
@@ -222,7 +223,8 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void, cl
     refreshing = true
     try {
       const view = await threadView(props.owner, props.thread, controller.signal)
-      if (selected()) setContents(previous => ({ ...view, conversation: view.connected ? view.conversation : previous?.conversation ?? [] }))
+      if (selected()) setContents(previous => !view.connected && previous?.binding === view.binding
+        ? { ...view, conversation: previous.conversation } : view)
     } catch {
       if (selected()) setContents(undefined)
     }
@@ -257,8 +259,15 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void, cl
   return (
     <box flexGrow={1} paddingX={1}>
       <PanelHeader title={threadTitle(props.thread)} back={props.back} close={props.close} />
-      <Show when={contents()?.connected === false}><text>Worker unavailable · showing saved cards</text></Show>
-      <scrollbox flexGrow={1} flexShrink={1} minHeight={0}>
+      <Show when={contents()?.connected === false}>
+        <text>{contents()?.conversation.length ? "Worker unavailable · showing last readable text" : "Worker unavailable · showing saved cards"}</text>
+      </Show>
+      <Show when={contents()?.incomplete || contents()?.older}>
+        <text flexShrink={0} fg={context.theme.text.muted}>
+          {contents()?.incomplete ? "Some conversation history could not be read." : "Showing recent text · older history omitted."}
+        </text>
+      </Show>
+      <scrollbox flexGrow={1} flexShrink={1} minHeight={0} stickyScroll stickyStart="bottom">
         <For each={contents()?.conversation}>{message => <text>{message.role}: {message.text}</text>}</For>
         <For each={contents()?.cards}>{card => <QuestionCard card={card} choose={async option => {
           if (selected()) try { await userChoice(props.owner, props.thread, card.id, option) } finally { await refresh() }
@@ -296,18 +305,18 @@ function ExchangeView(props: { owner: string, thread: Worker, back: () => void, 
   const context = usePlugin()
   const [history, setHistory] = createSignal<Awaited<ReturnType<typeof threadExchange>> | null>()
   const controller = new AbortController()
+  const legacy = legacyAdmissions((sessionID, cursor, signal) => context.client.message.list(
+    { sessionID, type: "assistant", limit: 24, ...(cursor ? { cursor } : { order: "desc" as const }) }, { signal }))
   let reading = false
   async function read() {
     if (reading || controller.signal.aborted) return
     reading = true
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)])
-      const view = await threadExchange(props.owner, props.thread, signal, async () => {
-        const { data } = await context.client.message.list(
-          { sessionID: props.owner, order: "desc", type: "assistant", limit: 32 }, { signal })
-        return data
-      })
-      if (!controller.signal.aborted) setHistory(view)
+      const view = await threadExchange(props.owner, props.thread, signal, legacy)
+      if (!controller.signal.aborted) setHistory(previous =>
+        view.workerHistoryGap && previous?.binding === view.binding
+          ? { ...view, rows: keepLatestReply(view.rows, previous.rows) } : view)
     } catch {
       if (!controller.signal.aborted) setHistory(null)
     } finally { reading = false }
@@ -318,7 +327,10 @@ function ExchangeView(props: { owner: string, thread: Worker, back: () => void, 
   return (
     <box flexGrow={1} minHeight={0} paddingX={1} gap={1}>
       <PanelHeader title={`Exchange · ${threadTitle(props.thread)}`} back={props.back} close={props.close} />
-      <text flexShrink={0} fg={context.theme.text.muted}>Recent verified exchange; older or unlinked messages may be missing.</text>
+      <text flexShrink={0} fg={context.theme.text.muted}>
+        {history()?.incomplete ? "Some exchange history could not be read." :
+          history()?.older ? "Verified exchange · older or unlinked history omitted." : "Verified assignments, follow-ups and linked replies."}
+      </text>
       <Show when={history()?.connected === false}>
         <text flexShrink={0} fg={context.theme.text.muted}>Worker unavailable · showing host records</text>
       </Show>
@@ -328,7 +340,7 @@ function ExchangeView(props: { owner: string, thread: Worker, back: () => void, 
             "No verified exchange in recent history."}
         </text>
       </Show>
-      <scrollbox flexGrow={1} minHeight={0} scrollX={false} focused={props.focused}>
+      <scrollbox flexGrow={1} minHeight={0} scrollX={false} focused={props.focused} stickyScroll stickyStart="bottom">
         <For each={history()?.rows}>{entry => (
           <box flexShrink={0} marginBottom={1}>
             <text fg={context.theme.text.muted}>{entry.label}</text>

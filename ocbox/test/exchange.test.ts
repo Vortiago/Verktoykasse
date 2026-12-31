@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { SessionMessageInfo } from "@opencode/client"
 import type { Message } from "../background/worker.ts"
-import { coordinatorAdmissions, exchangeRows } from "../questions/exchange.ts"
+import { coordinatorAdmissions, exchangeRows, keepLatestReply, legacyAdmissions } from "../questions/exchange.ts"
+import { conversationRows, readDisplayHistory } from "../questions/history.ts"
 import type { CardView } from "../questions/state.ts"
 
 const target = { worker: "ocbox-12345678", session: "ses_fixture" }
@@ -10,6 +11,96 @@ const at = (created: number) => ({ created })
 const tool = (name: string, input: object, result: object, completed: number) => ({
   type: "tool", name, time: { created: completed - 1, completed },
   state: { status: "completed", input, content: [{ type: "text", text: JSON.stringify(result) }] },
+})
+const shellDone = (created: number): Message => ({
+  id: `msg_shell${created}`, type: "synthetic", text: "RAW_SHELL_OUTPUT", time: at(created),
+  metadata: { source: "shell", shellID: `sh_${created}`, state: "completed" },
+})
+
+test("legacy sends behind 90 assistant steps survive a failed page and refresh without polling completed scans", async () => {
+  const owner = "ses_historyFixture"
+  const binding = { ...target, owner, container: "a".repeat(64) }
+  const noise = (created: number) => ({ type: "assistant", time: at(created), content: [tool("read", {}, {}, created)] })
+  const rows = Array.from({ length: 120 }, (_, index) => noise(200 - index))
+  for (let index = 90; index < 96; index++) {
+    rows[index].content = [tool("send_thread", { ...target, text: `Verified ${index}` }, { ...target, promptID: `msg_${index}` }, 200 - index)]
+  }
+  let fail = true
+  const pages: (string | undefined)[] = []
+  const load = legacyAdmissions(async (sessionID, cursor) => {
+    pages.push(cursor)
+    if (sessionID !== owner) return { data: [] }
+    const offset = Number(cursor ?? "0")
+    if (offset === 24 && fail) { fail = false; throw new Error("fixture unavailable") }
+    return { data: rows.slice(offset, offset + 24) as unknown as SessionMessageInfo[],
+      cursor: { next: offset + 24 < rows.length ? String(offset + 24) : null } }
+  })
+  const signal = new AbortController().signal
+  const partial = await load(binding, signal)
+  assert.equal(partial.incomplete, true)
+  assert.deepEqual(partial.entries, [])
+  const recovered = await load(binding, signal)
+  assert.equal(recovered.incomplete, false)
+  assert.deepEqual(recovered.entries.map(entry => entry.text), Array.from({ length: 6 }, (_, index) => `Verified ${95 - index}`))
+  assert.deepEqual(pages, [undefined, "24", "24", "48", "72", "96"])
+  assert.deepEqual(await load(binding, signal), recovered)
+  assert.equal(pages.length, 6)
+  assert.deepEqual((await load({ ...binding, owner: "ses_unrelated" }, signal)).entries, [])
+  assert.deepEqual((await load({ ...binding, session: "ses_replaced" }, signal)).entries, [])
+})
+
+test("filtered turn boundaries link a long completed reply and Conversation keeps recent human text", async () => {
+  const assignment: Message = { id: "msg_assignment", type: "user", text: "Initial prompt", time: at(1) }
+  const raw: Message[] = [
+    assignment,
+    ...Array.from({ length: 340 }, (_, index) => ({
+      id: `msg_noise${index}`, type: "assistant", time: at(index + 2),
+      content: [{ type: "tool", text: "RAW_TOOL_OUTPUT" }, { type: "reasoning", text: "PRIVATE_REASONING" }],
+    })),
+    shellDone(342),
+    { id: "msg_completed", type: "assistant", time: at(345), content: [{ type: "text", text: "Last completed reply" }] },
+    { id: "msg_cleanup", type: "assistant", time: at(346), content: [{ type: "tool", text: "RAW_TOOL_OUTPUT" }] },
+    { id: "msg_success", type: "idle", time: at(347), outcome: "succeeded" },
+    { id: "msg_direct", type: "user", time: at(348), text: "Human input", metadata: { source: "ocfleet.coordinator-answer" } },
+    { id: "msg_failed", type: "idle", time: at(349), outcome: "failed" },
+    ...Array.from({ length: 21 }, (_, index) => ({
+      id: `msg_laterNoise${index}`, type: "assistant", time: at(350 + index), content: [{ type: "tool", text: "RAW_TOOL_OUTPUT" }],
+    })),
+  ].reverse()
+  let failed = false
+  const worker = {
+    messages: raw.slice(0, 64), history: { next: "64", mixed: true, limit: 64 },
+    async readMessages(query: URLSearchParams) {
+      const type = query.get("type")
+      if (failed && type === "user") throw new Error("typed page unavailable")
+      const offset = Number(query.get("cursor") ?? "0")
+      const messages = type ? raw.filter(message => message.type === type) : raw
+      return { data: messages.slice(offset, offset + 64), cursor: { next: offset + 64 < messages.length ? String(offset + 64) : null } }
+    },
+  } as unknown as Parameters<typeof readDisplayHistory>[0]
+  const signal = new AbortController().signal
+  const render = async () => {
+    const view = await readDisplayHistory(worker, signal, true)
+    const rows = exchangeRows([{ kind: "Assignment", at: 1, text: "Initial prompt", promptID: assignment.id }],
+      view.messages, [], view.users, view.prefix)
+    return { rows, view }
+  }
+  failed = true
+  const partial = await render()
+  assert.equal(partial.view.incomplete, true)
+  assert.deepEqual(partial.rows.map(row => row.text), ["Initial prompt"])
+  failed = false
+  const full = await render()
+  assert.equal(full.view.older, true)
+  assert.deepEqual(full.rows.map(row => row.text), ["Initial prompt", "Last completed reply"])
+  assert.deepEqual(keepLatestReply(partial.rows, full.rows), full.rows)
+  assert.deepEqual(exchangeRows([{ kind: "Assignment", at: 1, text: "Different prompt", promptID: assignment.id }],
+    full.view.messages, [], full.view.users, full.view.prefix).map(row => row.text), ["Different prompt"])
+  const conversation = await readDisplayHistory(worker, signal)
+  assert.equal(conversation.messages.length, 4 * 64)
+  assert.deepEqual(conversationRows(conversation.messages, conversation.users, []).rows.map(row => [row.role, row.text]),
+    [["Input", "Initial prompt"], ["Thread", "Last completed reply"], ["Input", "Human input"]])
+  assert.ok(conversationRows([{ ...assignment, text: "x".repeat(2000) }], [], []).rows[0].text.endsWith("…"))
 })
 
 test("exchange uses only completed native tool receipts for this worker and its original session", () => {
@@ -39,7 +130,12 @@ test("exchange shows verified inputs and completed worker replies in order witho
     { type: "assistant", id: "msg_cardReply", time: at(8), content: [{ type: "text", text: "Checked" }] },
     { type: "idle", id: "msg_cardIdle", time: at(9), outcome: "succeeded" },
     { type: "user", id: "msg_followup", time: at(10), text: "Recheck" },
-    { type: "assistant", id: "msg_pending", time: at(11), content: [{ type: "text", text: "UNFINISHED" }] },
+    { type: "synthetic", id: "msg_interrupt", time: at(11), metadata: { source: "shell" }, text: "Unrelated synthetic input" },
+    { type: "assistant", id: "msg_unrelated", time: at(12), content: [{ type: "text", text: "UNRELATED" }] },
+    { type: "idle", id: "msg_end", time: at(13), outcome: "succeeded" },
+    shellDone(14),
+    { type: "assistant", id: "msg_shellReply", time: at(15), content: [{ type: "text", text: "INDEPENDENT SHELL TURN" }] },
+    { type: "idle", id: "msg_shellIdle", time: at(16), outcome: "succeeded" },
   ]
   const cards = [
     { text: "Which guide?", answer: { author: "user", promptID: "msg_card", option: "Offline" } },

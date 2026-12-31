@@ -18,7 +18,7 @@ export type Message = {
   text?: string
   time: { created: number }
   outcome?: string
-  metadata?: { source?: unknown }
+  metadata?: { source?: unknown, shellID?: unknown, state?: unknown }
   content?: { type: string, text?: string, name?: string, id?: string,
     state?: { status?: string, content?: { type: string, text?: string }[] } }[]
 }
@@ -34,9 +34,9 @@ export async function readWorker(thread: Binding, signal: AbortSignal, hint: Pag
   const password = (await readFile(join(state, thread.worker, "password"), "utf8")).trim()
   const authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
   const session = `http://${port}/api/session/${thread.session}`
-  async function get<T>(suffix = ""): Promise<T> {
+  async function get<T>(suffix = "", readSignal = signal): Promise<T> {
     const response = await fetch(session + suffix, {
-      headers: { authorization }, signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]), redirect: "error",
+      headers: { authorization }, signal: AbortSignal.any([readSignal, AbortSignal.timeout(5_000)]), redirect: "error",
     })
     if (!response.ok || !response.body) throw new Error(`Worker OpenCode returned ${response.status}`)
     const chunks: Uint8Array[] = []
@@ -88,6 +88,8 @@ export async function readWorker(thread: Binding, signal: AbortSignal, hint: Pag
   const idleMarkers = () => markers ??= get<{ data: Message[] }>("/message?type=idle&order=desc&limit=32")
   return {
     created: data.time.created, title: typeof data.title === "string" ? data.title : undefined, messages, hasOlder: !page || !!next, pageHint,
+    history: { next, mixed: !!page, limit: size },
+    readMessages: (query: URLSearchParams, readSignal: AbortSignal) => get<MessagePage>(`/message?${query}`, readSignal),
     requests: Array.isArray(requests) ? requests.filter(request => request?.sessionID === thread.session) : undefined,
     async gapAfter(after: number, before: number) {
       const result = await idleMarkers().catch(() => undefined)

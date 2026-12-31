@@ -184,4 +184,10 @@ A follow-up question to an automatic reply needs the user. If the bounded worker
 An explicit resolution retires open cards. Reopening does not revive them. Pending worker submissions cannot cross a later resolution.
 
 Keep up to 64 cards per assignment, pruning the oldest closed cards first. The Coordinator composer shows up to four open cards at once.
-The trusted thread conversation shows the retained cards and up to twenty recent text messages. Reconciliation uses the bounded native message window.
+The trusted thread conversation shows the retained cards and up to twenty recent visible text messages, counted after tool and reasoning parts are removed. Reconciliation uses its existing bounded native message window.
+
+## Thread exchange history
+
+Record admitted assignments and up to 32 Coordinator follow-ups on the host under the worker lock. Bind these receipts to the owner, worker, original session and container. A direct CLI launch proves an assignment but not its sender; ordinary CLI sends and direct human chat stay in Conversation.
+For older threads, recover the launch receipt and scan up to six pages of 24 owner assistant messages when Exchange opens. Keep only verified admissions for this thread. Retry a failed page in place and stop polling once the scan finishes.
+Read at most four mixed worker pages plus small filtered input and turn-end pages. The filtered boundaries can link a completed reply to its opening prompt even when hundreds of tool steps separate them. Native shell completions can continue that turn; unrelated input and idle markers break the link. Show gaps and shortened text; do not infer sender from worker metadata or show tool output or reasoning. Display reads never send or retry prompts.

@@ -1,11 +1,11 @@
 // Trusted host interactions share the worker binding and native prompt admission.
 import { randomUUID } from "node:crypto"
-import type { SessionMessageInfo } from "@opencode/client"
 import { readWorker } from "../background/worker.ts"
 import type { Binding } from "../background/records.ts"
 import { invoke, launcherPath, type Target } from "../threads.ts"
-import { coordinatorAdmissions, exchangeRows, linkAssignment } from "./exchange.ts"
-import { automaticAnswerSource, cardsFor, forgetSubmission, isBulkAnswer, observeQuestions, optionsInText, ownedThread, ownedThreads, ownedWorkerIDs, pendingSubmissions, questionSource, submit, titledCardsFor, visibleQuestionLimit } from "./state.ts"
+import { exchangeRows, recordedAdmissions, type legacyAdmissions } from "./exchange.ts"
+import { conversationRows, readDisplayHistory } from "./history.ts"
+import { cardsFor, forgetSubmission, isBulkAnswer, observeQuestions, optionsInText, ownedThread, ownedThreads, ownedWorkerIDs, pendingSubmissions, submit, titledCardsFor, visibleQuestionLimit } from "./state.ts"
 
 export const chatCandidateKey = "ocfleet.question-candidate"
 const openThreadViews = new Set<string>()
@@ -52,33 +52,39 @@ function discoverForDisplay(thread: Binding, signal: AbortSignal) {
 export async function threadView(owner: string, target: Target, signal: AbortSignal) {
   const thread = await ownedThread(owner, target)
   const worker = await discoverForDisplay(thread, signal)
-  if (!worker) return { cards: await cardsFor(thread), conversation: [], connected: false }
+  const history = worker && await readDisplayHistory(worker, signal)
   const cards = await cardsFor(thread)
-  const authors = new Map(cards.flatMap(card => card.answer ? [[card.answer.promptID, card.answer.author] as const] : []))
+  signal.throwIfAborted()
+  const conversation = conversationRows(history?.messages ?? [], history?.users ?? [], cards)
   return {
-    cards,
-    connected: true,
-    conversation: worker.messages.filter(message => message.type === "user" || message.type === "assistant")
-      .slice(0, 20).reverse().map(message => ({
-        id: message.id, role: message.type === "assistant" ? "Thread" :
-          authors.get(message.id) === "coordinator" ? "Coordinator" :
-          authors.get(message.id) === "user" ? "User" :
-          message.metadata?.source === questionSource || message.metadata?.source === automaticAnswerSource
-            ? "Forwarded input" : "Input",
-        text: (message.text ?? message.content?.filter(part => part.type === "text").map(part => part.text).join("\n") ?? "")
-          .slice(0, 1600).replace(/[\p{Cc}\p{Cf}]/gu, char => "\n\t".includes(char) ? char : ""),
-      })).filter(message => message.text),
+    cards, binding: thread.container, connected: !!worker, conversation: conversation.rows,
+    older: conversation.older || !!history?.older, incomplete: !!history?.incomplete,
   }
 }
 
-export async function threadExchange(owner: string, target: Target, signal: AbortSignal, hostHistory: () => Promise<SessionMessageInfo[]>) {
+export async function threadExchange(owner: string, target: Target, signal: AbortSignal, historyReader: ReturnType<typeof legacyAdmissions>) {
   const thread = await ownedThread(owner, target)
-  const [worker, history] = await Promise.all([discoverForDisplay(thread, signal), hostHistory().catch(() => [])])
-  const admissions = coordinatorAdmissions(history, target)
-  await linkAssignment(thread, admissions)
+  const [history, { recorded, legacy }] = await Promise.all([
+    discoverForDisplay(thread, signal).then(async worker => worker && readDisplayHistory(worker, signal, true)),
+    (async () => {
+      const recorded = await recordedAdmissions(thread)
+      const legacy = recorded.entries.some(entry => entry.kind === "Assignment") ? undefined : await historyReader(thread, signal)
+      return { recorded, legacy }
+    })(),
+  ])
+  const entries = [...recorded.entries, ...(legacy?.entries ?? [])]
+  // Prefer authenticated tool provenance if the same launch was also found in an old receipt.
+  const assignment = entries.find(entry => entry.kind === "Assignment") ??
+    entries.find(entry => entry.kind === "Recorded assignment")
+  const admissions = [...(assignment ? [assignment] : []), ...entries.filter(entry => entry.kind === "Follow-up")]
   const cards = await cardsFor(thread) // Recheck the full ownership binding after reading both histories.
   signal.throwIfAborted()
-  return { rows: exchangeRows(admissions, worker?.messages ?? [], cards), connected: !!worker }
+  return {
+    rows: exchangeRows(admissions, history?.messages ?? [], cards, history?.users, history?.prefix),
+    binding: thread.container, workerHistoryGap: !history || history.older || history.incomplete,
+    connected: !!history, older: recorded.older || !!legacy?.older || !!history?.older,
+    incomplete: recorded.incomplete || !!legacy?.incomplete || !!history?.incomplete,
+  }
 }
 
 export async function coordinatorCards(owner: string, workers?: string[]) {

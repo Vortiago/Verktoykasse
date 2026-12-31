@@ -424,7 +424,7 @@ jq -n --arg owner "$session" --arg container "$container" --arg id "msg_$contain
    deliveries:{($id):{at:1,body:{$id}}}}' >"$record/questions.json"
 node - "$tmp" <<'WORKER' &
 const { createServer } = require("node:http")
-const { writeFileSync } = require("node:fs")
+const { existsSync, writeFileSync } = require("node:fs")
 const folder = process.argv[2]
 const server = createServer((req, res) => {
   if (req.method !== "GET") {
@@ -433,7 +433,7 @@ const server = createServer((req, res) => {
   }
   if (req.headers.authorization !== `Basic ${Buffer.from("opencode:fixture").toString("base64")}`) return res.writeHead(403).end()
   const prefix = "/api/session/ses_test"
-  const url = req.url.split("?")[0]
+  const url = new URL(req.url, "http://localhost")
   const rows = [
     { id: "msg_direct", type: "user", text: "Direct human fixture" },
     { id: "msg_idle", type: "idle", outcome: "succeeded" },
@@ -441,11 +441,23 @@ const server = createServer((req, res) => {
       { type: "reasoning", text: "PRIVATE FIXTURE REASONING" },
       { type: "text", text: "Worker completed the offline checklist" },
     ] },
+    { id: "msg_shell", type: "synthetic", text: "PRIVATE SHELL OUTPUT",
+      metadata: { source: "shell", shellID: "sh_fixture", state: "completed" } },
+    ...Array.from({ length: 340 }, (_, index) => ({ id: `msg_tool${index}`, type: "assistant",
+      content: [{ type: "tool", text: "RAW FIXTURE TOOL" }] })),
     { id: "msg_assignment", type: "user", text: "Assigned offline checklist" },
-  ].map((message, i) => ({ ...message, time: { created: 100 - i } }))
-  const data = url === prefix ? { id: "ses_test", title: "Install guide", location: { directory: "/workspace" }, time: { created: 1 } } :
-    url === `${prefix}/message` ? rows : url === `${prefix}/permission` ? [] : undefined
+  ].map((message, i) => ({ ...message, time: { created: 1000 - i } }))
   res.setHeader("Content-Type", "application/json")
+  if (url.pathname === `${prefix}/message`) {
+    const type = url.searchParams.get("type")
+    if (type === "user" && existsSync(`${folder}/fail-history`)) return res.writeHead(503).end()
+    const filtered = type ? rows.filter(row => row.type === type) : rows
+    const start = Number(url.searchParams.get("cursor") || 0)
+    const end = start + Number(url.searchParams.get("limit") || 64)
+    return res.end(JSON.stringify({ data: filtered.slice(start, end), cursor: { next: end < filtered.length ? String(end) : null } }))
+  }
+  const data = url.pathname === prefix ? { id: "ses_test", title: "Install guide", location: { directory: "/workspace" }, time: { created: 1 } } :
+    url.pathname === `${prefix}/permission` ? [] : undefined
   if (data === undefined) return res.writeHead(404).end()
   res.end(JSON.stringify({ data }))
 })
@@ -472,7 +484,8 @@ for width in 72 132; do
   expect_text 'Worker completed the offline checklist'
   screen=$(terminal capture-pane -p -t ocbox)
   [[ $screen == *"Assigned offline checklist"*"Worker completed the offline checklist"* ]]
-  [[ $screen != *"Direct human fixture"* && $screen != *"PRIVATE FIXTURE REASONING"* && $screen != *"Saved draft text"* ]]
+  [[ $screen != *"Direct human fixture"* && $screen != *"PRIVATE FIXTURE REASONING"* && $screen != *"Saved draft text"* &&
+    $screen != *"PRIVATE SHELL OUTPUT"* && $screen != *"RAW FIXTURE TOOL"* ]]
   if [[ $width == 72 ]]; then
     terminal send-keys -t ocbox Escape
   else
@@ -486,6 +499,12 @@ expect_text 'Direct human fixture'
 click_text '[Back]'
 expect_text 'Details · Install guide'
 terminal send-keys -t ocbox e
+expect_text 'Worker completed the offline checklist'
+touch "$tmp/fail-history"
+expect_text 'Some exchange history could not be read\.'
+expect_text 'Worker completed the offline checklist'
+rm "$tmp/fail-history"
+expect_gone 'Some exchange history could not be read.'
 expect_text 'Worker completed the offline checklist'
 echo ses_other >"$record/coordinator"
 expect_text 'Exchange unavailable for this session'

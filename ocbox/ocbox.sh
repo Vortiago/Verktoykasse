@@ -348,6 +348,32 @@ send_task() {
     jq -ec --arg session "$session" '.data | select(.sessionID == $session and (.id | strings | length > 0)) | {sessionID,id}'
 }
 
+# Called only after native prompt admission, under the worker lock. The listing
+# stays small and does not copy any worker response, provider data or tool log.
+record_exchange() {
+  local kind=$1 text=$2 prompt=$3 current=null file="$record/exchange.json"
+  [[ $owner =~ ^ses_[a-zA-Z0-9]+$ ]] || return 0
+  same_thread || return 1
+  if [[ -e $file || -L $file ]]; then
+    [[ -f $file && ! -L $file ]] || return 1
+    current=$(<"$file") || return 1
+  fi
+  jq -e --arg owner "$owner" --arg worker "${record##*/}" --arg session "$session" --arg container "$container" \
+    --arg kind "$kind" --arg text "$text" --argjson prompt "$prompt" --argjson at "$(date +%s%3N)" '
+    {$owner,$worker,$session,$container} as $binding
+    | select($prompt.sessionID == $session and ($prompt.id | test("^msg_[A-Za-z0-9]+$")))
+    | (. // {binding:$binding,followUps:[],truncated:false})
+    | select(.binding == $binding)
+    | {$kind,$at,promptID:$prompt.id,text:$text[:1600],truncated:($text | length > 1600)} as $entry
+    | if $kind != "Follow-up" then .assignment //= $entry
+      elif any(.followUps[]; .promptID == $entry.promptID) then .
+      else .followUps += [$entry]
+        | .truncated = (.truncated or (.followUps | length > 32))
+        | .followUps = .followUps[-32:]
+      end
+  ' <<<"$current" >"$file.tmp" && mv "$file.tmp" "$file"
+}
+
 remove_worker() {
   local id
   if [[ -s $record/container ]]; then
@@ -397,6 +423,11 @@ admit_task() {
   if [[ -n $receipt ]]; then
     jq --argjson prompt "$prompt" '.promptID = $prompt.id' "$receipt" >"$receipt.tmp"
     mv "$receipt.tmp" "$receipt"
+  fi
+  local owner=${OPENCODE_SESSION_ID:-} kind='Recorded assignment'
+  if [[ ${OCBOX_TOOL_ADMISSION:-} == 1 ]]; then kind=Assignment; fi
+  if [[ $owner =~ ^ses_[a-zA-Z0-9]+$ ]]; then
+    (lock_thread; record_exchange "$kind" "$1" "$prompt") || echo 'ocbox: could not record assignment history' >&2
   fi
 }
 
@@ -668,16 +699,19 @@ send_follow_up() {
   if [[ -f $record/route.json ]]; then activate_proxy; fi
   same_thread
   if [[ $# == 4 ]]; then
-    send_automatic_answer "$@"
-    return
+    prompt=$(send_automatic_answer "$@") || return 1
+  else
+    prompt=$(send_task "$1" "${2:-}") || fail 'could not confirm follow-up admission'
+    reopen_thread
+    if [[ -f $record/questions.json ]]; then
+      jq -ec --arg session "$session" --argjson at "$(date +%s%3N)" '
+        select(.session == $session) | .lastTrustedInputAt = $at
+      ' "$record/metadata.json" >"$record/metadata.tmp"
+      mv "$record/metadata.tmp" "$record/metadata.json"
+    fi
   fi
-  prompt=$(send_task "$1" "${2:-}") || fail 'could not confirm follow-up admission'
-  reopen_thread
-  if [[ -f $record/questions.json ]]; then
-    jq -ec --arg session "$session" --argjson at "$(date +%s%3N)" '
-      select(.session == $session) | .lastTrustedInputAt = $at
-    ' "$record/metadata.json" >"$record/metadata.tmp"
-    mv "$record/metadata.tmp" "$record/metadata.json"
+  if [[ ${OCBOX_TOOL_ADMISSION:-} == 1 ]]; then
+    record_exchange Follow-up "$1" "$prompt" || echo 'ocbox: could not record follow-up history' >&2
   fi
   echo "$prompt"
 }
@@ -694,7 +728,7 @@ send_automatic_answer() {
      activity_api "session/$session/message?type=idle&order=desc&limit=1" |
      jq -e --arg event "$event" --argjson at "$at" '
        .data[0] | .id == $event and .outcome == "succeeded" and .time.created == $at' >/dev/null; then
-    same_thread
+    same_thread || return 1
     send_task "$text" "$id"
     return
   fi
@@ -703,7 +737,7 @@ send_automatic_answer() {
        jq -e --arg id "$id" '.data | .id == $id and .type == "user" and .metadata.source == "ocfleet.coordinator-answer"' >/dev/null ||
      activity_api "session/$session/inbox" 2>/dev/null |
        jq -e --arg id "$id" 'any(.data[]; .id == $id and .type == "user" and .payload.metadata.source == "ocfleet.coordinator-answer")' >/dev/null; then
-    same_thread
+    same_thread || return 1
     jq -cn --arg sessionID "$session" --arg id "$id" '{$sessionID,$id}'
     return
   fi

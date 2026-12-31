@@ -559,6 +559,12 @@ exec "${cli}" "$@"
   assert.deepEqual(exchange.filter(item => item.label === "Coordinator → Thread · Follow-up").map(item => item.text), humanTexts)
   assert.ok(exchange.some(item => item.label === "Thread → Coordinator · Reply"))
   assert.equal(coordinatorAdmissions(timeline, a).some(item => item.text.startsWith("HUMAN_FOLLOWUP:")), false)
+  const saved = JSON.parse(await readFile(join(b.path, "exchange.json"), "utf8"))
+  assert.equal(saved.binding.owner, owner)
+  assert.equal(saved.binding.session, b.session)
+  assert.equal(saved.binding.worker, b.worker)
+  assert.deepEqual(saved.followUps.filter(item => item.text.startsWith("HUMAN_FOLLOWUP:")).map(item => item.promptID),
+    followUps.map(item => item.id).reverse())
 
   // An idle sidecar can lag behind OpenCode's durable admission of a follow-up.
   assert.equal(resolutionAction(displayed()), "resolve")
