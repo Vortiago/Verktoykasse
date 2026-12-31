@@ -193,7 +193,7 @@ function PanelHeader(props: { title: string, close: () => void, back?: () => voi
   )
 }
 
-function ThreadView(props: { owner: string, thread: Worker, back: () => void, close: () => void, drafts: Drafts }) {
+function ThreadView(props: { owner: string, thread: Worker, back: () => void, close: () => void, focusPane: () => void, drafts: Drafts }) {
   const context = usePlugin()
   const [contents, setContents] = createSignal<Awaited<ReturnType<typeof threadView>>>()
   const [sending, setSending] = createSignal(false)
@@ -289,6 +289,11 @@ function ThreadView(props: { owner: string, thread: Worker, back: () => void, cl
         <text height={1} flexShrink={0} wrapMode="none" truncate fg={context.theme.text.feedback.error.base}>{draftError()}</text>
       </Show>
       <textarea ref={node => { editor = node }} height={3} flexShrink={0} focused onContentChange={saveDraft}
+        onMouseDown={click(() => {
+          // Focus the host pane first, then the editor. Bubbling would focus the panel container again.
+          props.focusPane()
+          editor?.focus()
+        })}
         initialValue={originalDraft?.text ?? ""}
         placeholder="Message this thread · Enter to send"
         keyBindings={[
@@ -607,7 +612,9 @@ function Panel(props: { panel: PanelInput, first?: Target, drafts: Drafts }) {
       </Match>
       <Match when={current() && view() === "conversation"}>
         <ThreadView owner={props.panel.sessionID} thread={current()!} drafts={props.drafts}
-          back={back} close={props.panel.close} />
+          back={back} close={props.panel.close} focusPane={() => {
+            if (!props.panel.focused) props.panel.focus()
+          }} />
       </Match>
       <Match when={current() && view() === "exchange"}>
         <ExchangeView owner={props.panel.sessionID} thread={current()!}

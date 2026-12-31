@@ -513,3 +513,34 @@ expect_gone 'Worker completed the offline checklist'
 terminal send-keys -t ocbox Escape
 expect_gone 'Close · esc'
 echo 'ok: exchange is read-only, shows verified directions, excludes direct input and reasoning, and clears when ownership changes'
+
+terminal resize-window -t ocbox -x 156 -y 40
+printf '%s\n' "$session" >"$record/coordinator"
+jq '.cards = [{id:"fixture-focus",text:"Which fixture mode?",options:["First","Second"],openedAt:2,needsUser:false}]' \
+  "$record/questions.json" >"$record/questions.fixture"
+mv "$record/questions.fixture" "$record/questions.json"
+open_panel /threads
+open_conversation
+expect_text 'Saved draft text'
+click_text 'Saved draft text'
+terminal send-keys -t ocbox -l 'edit-after-click'
+expect_text 'Sedit-after-clickaved draft text'
+
+# An inactive left pane must gain focus before Options can open.
+click_text '[Options]'
+terminal send-keys -t ocbox -l 'left-focus-draft'
+expect_text '^.{0,10}left-focus-draft'
+expect_gone 'Search'
+click_text '[Options]'
+expect_text 'Search'
+terminal send-keys -t ocbox Escape
+expect_gone 'Search'
+expect_text '\[Back\] +Install guide +Close · esc'
+click_text 'Sedit-after-clickaved draft text'
+terminal send-keys -t ocbox -l 'return-'
+expect_text 'Sreturn-edit-after-clickaved draft text'
+expect_text '^.{0,10}left-focus-draft'
+terminal send-keys -t ocbox Escape
+expect_gone 'Close · esc'
+[[ ! -e $tmp/unexpected-worker-write && $(<"$tmp/last-action") == 'reopen ocbox-12345678 ses_test' ]]
+echo 'ok: clicks position the draft cursor and restore editor focus after the left-pane Options dialog'
