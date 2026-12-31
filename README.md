@@ -149,9 +149,9 @@ A directory is a skill when it holds a `SKILL.md`.
   [README](plugin-tasklist/README.md).
 
 - **[Scope Monitor](plugin-scope-monitor/README.md)**: an OpenCode sidecar
-  that checks whether ongoing work still serves your request. It can ask the
-  coding agent to reconsider a detour during a long turn. The footer shows
-  `Scope: on` when you configure a reviewer.
+  that saves your original request and checks ongoing work against it.
+  Click **Scope** in the footer to inspect the requirements and decide
+  whether to accept a proposed change. GitHub issue lookup is optional.
 
 - **[summary-sidecar](plugin-summary/README.md)**: a headline, a
   short pitch and any measured results describe the current work, in a Claude Code

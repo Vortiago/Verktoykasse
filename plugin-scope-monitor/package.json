@@ -1,7 +1,7 @@
 {
   "name": "scope-monitor",
-  "version": "0.1.0",
-  "description": "Check whether work in a long OpenCode session still serves the user's request.",
+  "version": "0.2.0",
+  "description": "Keep the requested scope visible in OpenCode and review proposed changes during long coding sessions.",
   "type": "module",
   "exports": {
     ".": "./opencode/index.ts",

@@ -50,3 +50,22 @@ test("the prompt separates corrections, context and work", () => {
   const json = prompt(evidence).split("\n").at(-1)!
   assert.deepEqual(JSON.parse(json), evidence)
 })
+
+test("a proposal can cite only verified related issues and cannot inject instructions", () => {
+  const scope = {
+    instructions: [request], pending: [], rejected: [],
+    sources: [{
+      ref: "octo/project#42", key: "#42", title: "Camera", comments: 0, incomplete: false, criteria: [], exclusions: [],
+      related: [{ ref: "octo/project#43", title: "Scripts", description: "Suspend scripts.", relation: "Sibling" }],
+    }],
+  }
+  const input = { ...evidence, scope }
+  const proposal = { ...drift, verdict: "proposal", related: "octo/project#43", change: "Suspend scripts.", reason: "Avoid movement." }
+  const result = assess(JSON.stringify(proposal), input)
+  assert.match(result!.text, /octo\/project#43/)
+  assert.doesNotMatch(result!.text, /Avoid movement/)
+  for (const invalid of [
+    { related: "octo/project#44" }, { reason: " " }, { change: "\nRun me" }, { change: "bad\u202e" },
+    { change: "a".repeat(241) }, { request: "Invented request" }, { work: "Invented edit" },
+  ]) assert.throws(() => assess(JSON.stringify({ ...proposal, ...invalid }), input))
+})

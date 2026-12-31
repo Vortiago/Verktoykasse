@@ -6,11 +6,12 @@ import { shorten } from "../sidecar-core/transcript.js"
 
 type Assistant = Extract<SessionMessageInfo, { type: "assistant" }>
 type Call = Extract<Assistant["content"][number], { type: "tool" }>
-type Entry = { id: string; text: string; question?: string }
+export type Request = { id: string; text: string; question?: string }
 
 // Reserve the original request and leave room for corrections and a recent batch of edits.
 const REQUESTS = 10
 const REQUEST_CHARS = 1_200
+const SAVED_REQUEST_CHARS = 12_000
 const WORK_ITEMS = 8
 const WORK_CHARS = 900
 const DECISIONS = 6
@@ -21,12 +22,16 @@ const FILES_PER_STEP = 8
 const PRIVATE_FILE = /(?:^|[\\/])(?:\.env(?:\..*)?|\.npmrc|\.netrc|credentials(?:\.\w+)?|id_(?:rsa|ed25519)|.*\.(?:key|pem|p12|pfx))$/i
 const PRIVATE_TEXT = /-----BEGIN [\w ]*PRIVATE KEY-----|(?:api[_-]?key|access[_-]?token|password|authorization|secret)["']?\s*[:=]/i
 
-function excerpt(text: string, limit: number) {
-  return shorten(text.split("\n").map(line => PRIVATE_TEXT.test(line) ? "[redacted]" : line).join("\n"), limit)
+export function excerpt(text: string, limit: number) {
+  const filtered = text.replace(/-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|$)/gi, "[redacted]")
+  const lines = filtered.split(/\r?\n/).map(line => PRIVATE_TEXT.test(line) ? "[redacted]" : line.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " "))
+  return shorten(lines.join("\n").trim(), limit)
 }
 
-export function newHistory() {
-  return { requests: new Map<string, Entry>(), decisions: new Map<string, string>(), issues: new Map<string, string>() }
+export function newHistory(issueSource: "transcript" | "github" = "transcript") {
+  return {
+    issueSource, requests: new Map<string, Request>(), decisions: new Map<string, string>(), issues: new Map<string, string>(),
+  }
 }
 type History = ReturnType<typeof newHistory>
 
@@ -40,7 +45,7 @@ function append<T>(entries: Map<string, T>, id: string, value: T) {
   entries.set(id, value)
 }
 
-function answers(part: Call, requests: Map<string, Entry>) {
+function answers(part: Call, requests: Map<string, Request>) {
   if (part.state.status !== "completed") return
   const questions = part.state.input.questions
   const selected = part.state.metadata?.answers
@@ -97,7 +102,7 @@ function keepNewest<T>(entries: Map<string, T>, count: number) {
 
 function userRequest(message: Extract<SessionMessageInfo, { type: "user" }>) {
   if (isSidecarPrompt(message) || message.metadata?.sessionOrigin) return false
-  return message.text.trim() && !/^(?:Automatic check from the task list,|Automatic GitHub update for |You have \d+ tasks left\. Here is the current state:)/.test(message.text)
+  return message.text.trim() && !/^(?:<conversation-checkpoint>|<background-result\b|Automatic check from the task list,|Automatic GitHub update for |You have \d+ tasks left\. Here is the current state:)/.test(message.text.trimStart())
 }
 
 export function collect(history: History, messages: readonly SessionMessageInfo[]): Evidence {
@@ -105,7 +110,7 @@ export function collect(history: History, messages: readonly SessionMessageInfo[
   const files: string[] = []
   for (const message of messages) {
     if (message.type === "user" && userRequest(message)) {
-      append(history.requests, message.id, { id: message.id, text: excerpt(message.text, REQUEST_CHARS) })
+      append(history.requests, message.id, { id: message.id, text: excerpt(message.text, SAVED_REQUEST_CHARS) })
       work.clear()
       files.length = 0
     }
@@ -125,7 +130,7 @@ export function collect(history: History, messages: readonly SessionMessageInfo[
         work.clear()
         files.length = 0
       }
-      if (part.name === "shell") issue(part, history)
+      if (part.name === "shell" && history.issueSource === "transcript") issue(part, history)
       const change = edit(part)
       if (change && !PRIVATE_TEXT.test(change)) work.set(id, shorten(change, WORK_CHARS))
     }
@@ -141,7 +146,7 @@ export function collect(history: History, messages: readonly SessionMessageInfo[
   keepNewest(history.decisions, DECISIONS)
   keepNewest(work, WORK_ITEMS)
   return {
-    requests: requests.map(({ text, question }) => question ? { text, question } : { text }),
+    requests: requests.map(({ text, question }) => question ? { text, question } : { text: shorten(text, REQUEST_CHARS) }),
     context: [
       ...history.issues.values(),
       ...[...history.decisions].filter(([id]) => !work.has(id)).map(([, text]) => text),

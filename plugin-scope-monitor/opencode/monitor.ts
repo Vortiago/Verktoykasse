@@ -4,6 +4,8 @@ import type { SessionMessageInfo } from "@opencode/client"
 import { assess, prompt } from "../jobs/scope/review.ts"
 import { runRequest } from "../sidecar-core/request.ts"
 import { collect, newHistory } from "./evidence.ts"
+import { createScopes, reviewScope, type Decision, type Scope, type ScopeView, type Storage } from "./scope.ts"
+import { missingSources, readSource, type Sources } from "./sources.ts"
 
 // Avoid short tasks and bursts of calls on a shared model. A slow check loses relevance as work advances.
 const STEPS_PER_CHECK = 6
@@ -14,9 +16,10 @@ const COOLDOWN_MS = 5 * MIN_INTERVAL_MS
 const REPEAT_MS = 30 * MIN_INTERVAL_MS
 const MAX_SESSIONS = 128
 
-interface Host {
+interface Host extends Sources {
+  storage: Storage
+  eligible(sessionID: string, signal: AbortSignal): Promise<boolean>
   read(sessionID: string, signal: AbortSignal): Promise<readonly SessionMessageInfo[] | undefined>
-  generate(prompt: string, signal: AbortSignal): Promise<string>
   updated(sessionID: string): void
   signal: AbortSignal
 }
@@ -33,6 +36,8 @@ interface Turn {
 
 interface Session {
   history: ReturnType<typeof newHistory>
+  latest?: ScopeView["latest"]
+  sourcing?: AbortController
   turn?: Turn
   checks: number
   nudges: number
@@ -44,6 +49,7 @@ interface Session {
 
 export function createMonitor(host: Host) {
   const sessions = new Map<string, Session>()
+  const scopes = createScopes(host.storage, host.signal)
 
   function end(id: string) {
     const session = sessions.get(id)
@@ -56,17 +62,49 @@ export function createMonitor(host: Host) {
 
   function forget(id: string) {
     end(id)
+    sessions.get(id)?.sourcing?.abort()
     sessions.delete(id)
+    void scopes.forget(id).then(() => host.updated(id)).catch(() => {
+      if (!host.signal.aborted) console.error("scope-monitor: could not remove the saved scope")
+    })
   }
 
   function follow(id: string) {
     const session = sessions.get(id) ?? {
-      history: newHistory(), checks: 0, nudges: 0, lastSent: -Infinity, sent: new Map<string, number>(),
+      history: newHistory(host.github ? "github" : "transcript"), checks: 0, nudges: 0, lastSent: -Infinity, sent: new Map<string, number>(),
     }
     sessions.delete(id)
-    if (sessions.size >= MAX_SESSIONS) forget(sessions.keys().next().value!)
+    if (sessions.size >= MAX_SESSIONS) {
+      const oldest = sessions.keys().next().value!
+      end(oldest)
+      sessions.get(oldest)?.sourcing?.abort()
+      sessions.delete(oldest)
+    }
     sessions.set(id, session)
     return session
+  }
+
+  // A short turn can end while GitHub is responding. Keep the lookup until the session moves or closes.
+  async function prepare(id: string, session: Session, scope: Scope) {
+    let input = missingSources(scope, host)[0]
+    if (!input || session.sourcing) return
+    const controller = session.sourcing = new AbortController()
+    const lifetime = AbortSignal.any([host.signal, controller.signal])
+    host.updated(id)
+    try {
+      while (input) {
+        const signal = AbortSignal.any([lifetime, AbortSignal.timeout(TIMEOUT_MS)])
+        const source = await readSource(input, host, signal)
+        const current = await scopes.attach(id, source, lifetime)
+        input = missingSources(current, host)[0]
+        if (input) host.updated(id)
+      }
+    } catch {
+      if (!lifetime.aborted) session.problem = true
+    } finally {
+      delete session.sourcing
+      if (!lifetime.aborted) host.updated(id)
+    }
   }
 
   async function inspect(id: string, session: Session, turn: Turn) {
@@ -78,9 +116,15 @@ export function createMonitor(host: Host) {
       const messages = await runRequest(signal, () => host.read(id, signal))
       if (!messages || signal.aborted) return
       const evidence = collect(session.history, messages)
+      const scope = await scopes.record(id, session.history.requests.values(), signal)
+      signal.throwIfAborted()
+      evidence.scope = reviewScope(visibleScope(scope))
+      const initial = evidence.scope.instructions[0]
+      if (initial && !session.history.requests.has(scope.history[0].id)) evidence.requests.unshift({ text: initial })
       // The first snapshot preserves the objective even when compaction precedes the first check.
       if (!step) {
         turn.lastWork = evidence.work
+        void prepare(id, session, scope)
         return
       }
       if (!evidence.work.length || !evidence.requests.length || isDeepStrictEqual(evidence.work, turn.lastWork)) return
@@ -92,8 +136,16 @@ export function createMonitor(host: Host) {
       const advice = assess(reply, evidence)
       turn.lastWork = evidence.work
       session.checks++
+      session.latest = {
+        at: Date.now(), version: scope.version, verdict: advice?.verdict ?? "ok", ...(advice && { work: advice.work }),
+      }
       delete session.problem
-      if (advice && Date.now() - (session.sent.get(advice.verdict) ?? -Infinity) >= REPEAT_MS) {
+      if (advice?.proposal) {
+        if (turn.steps - step >= MAX_LAG || Date.now() - turn.lastCheck >= TIMEOUT_MS) return
+        if (!await scopes.propose(id, advice.proposal, scope, signal)) return
+        signal.throwIfAborted()
+      }
+      if (advice && (advice.proposal || Date.now() - (session.sent.get(advice.verdict) ?? -Infinity) >= REPEAT_MS)) {
         turn.pending = { step, advice }
       }
     } catch {
@@ -130,16 +182,51 @@ export function createMonitor(host: Host) {
       host.updated(id)
       return pending.advice.text
     }
-    if (turn.reading || turn.steps % STEPS_PER_CHECK) return
+    if (turn.reading || session.sourcing || turn.steps % STEPS_PER_CHECK) return
     if (now - turn.lastCheck < MIN_INTERVAL_MS || now - session.lastSent < COOLDOWN_MS) return
     void inspect(id, session, turn)
   }
 
   function status(id: string) {
     const session = sessions.get(id)
-    const state = session?.busy ? "checking" : session?.problem ? "error" : "on"
+    const state = session?.busy || session?.sourcing ? "checking" : session?.problem ? "error" : "on"
     return { state, checks: session?.checks ?? 0, nudges: session?.nudges ?? 0 }
   }
 
-  return { next, status, end, forget }
+  async function decide(id: string, decision: Decision) {
+    if (!await scopes.decide(id, decision)) return false
+    // A check against an earlier version must never reach the next model call.
+    end(id)
+    host.updated(id)
+    return true
+  }
+
+  async function outgoing(id: string, agent: string) {
+    const starting = sessions.get(id)?.turn?.agent !== agent
+    const advice = next(id, agent)
+    const turn = sessions.get(id)?.turn
+    if ((!starting && !advice) || !turn || host.signal.aborted) return
+    const signal = AbortSignal.any([host.signal, turn.controller.signal, AbortSignal.timeout(1_000)])
+    try {
+      if (!await runRequest(signal, () => host.eligible(id, signal))) return
+      if (advice) return advice
+      const notice = await runRequest(signal, () => scopes.takeNotice(id, signal))
+      if (!signal.aborted) return notice
+    } catch {
+      // An unavailable store must not prevent a model request.
+      if (!signal.aborted) console.error("scope-monitor: could not read decisions")
+    }
+  }
+
+  function visibleScope(scope: Scope) {
+    return host.github ? scope : { ...scope, sources: scope.sources.filter(source => source.key === "request") }
+  }
+
+  async function scope(id: string): Promise<ScopeView> {
+    const saved = visibleScope(await scopes.read(id))
+    const latest = sessions.get(id)?.latest
+    return latest ? { ...saved, latest } : saved
+  }
+
+  return { next, outgoing, status, end, forget, scope, decide }
 }
