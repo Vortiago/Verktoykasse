@@ -21,9 +21,11 @@ against both the request and the repository's standards.
 
 Install [Matt Pocock's skills](https://github.com/mattpocock/skills) where
 [OpenCode discovers them](https://opencode.ai/docs/skills#discovery).
-Implement calls `implement`, `codebase-design`, `tdd`, `diagnosing-bugs`
-and `matt-code-review` by ID. The `implement` skill can stay hidden from
-automatic discovery. GitHub issues also require an authenticated `gh` CLI.
+Install `implement`, `codebase-design`, `tdd`, `diagnosing-bugs` and the
+review skill that your copy of `implement` calls. The upstream ID is
+`code-review`. Some installations use `matt-code-review`.
+The `implement` skill can stay hidden from automatic discovery.
+GitHub issues also require an authenticated `gh` CLI.
 
 From the repository root, copy the two files:
 
