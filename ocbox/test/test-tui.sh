@@ -35,6 +35,18 @@ expect_text() {
   exit 1
 }
 
+expect_reopened() {
+  local action=''
+  for _ in {1..100}; do
+    if [[ -f $tmp/last-action ]]; then action=$(<"$tmp/last-action"); fi
+    if [[ $action == 'reopen ocbox-12345678 ses_test' && ! -e $tmp/resolved ]]; then return; fi
+    sleep 0.1
+  done
+  echo "expected the reopen receipt for ocbox-12345678/ses_test, got: ${action:-no receipt}" >&2
+  terminal capture-pane -p -t ocbox >&2
+  exit 1
+}
+
 mkdir -p .config/opencode "$plugin" "$tmp/bin"
 cat >"$tmp/bin/podman" <<'FIXTURE'
 #!/bin/sh
@@ -115,12 +127,14 @@ terminal send-keys -t ocbox r
 expect_text 'Resolve · 12345678 · Check the installation guide'
 terminal send-keys -t ocbox Enter
 expect_text 'Resolve Check the installation guide\?'
+expect_text 'Cancel +Resolve'
 terminal send-keys -t ocbox Enter
 expect_text 'Resolved'
 [[ -s $tmp/resolved ]]
 terminal send-keys -t ocbox r
 expect_text 'Reopen · 12345678 · Check the installation guide'
 terminal send-keys -t ocbox Enter
+expect_reopened
 expect_text 'Idle'
 [[ ! -e $tmp/resolved ]]
 echo 'ok: /workers still opens the panel to resolve and reopen a thread'
@@ -165,16 +179,26 @@ click_pane() {
   terminal send-keys -t ocbox -l "$(printf '\033[<0;%d;%dm' "$1" "$2")"
 }
 click_text() {
-  local coords x y
-  coords=$(node -e '
-    const lines = process.argv[1].split("\n")
-    const text = process.argv[2]
-    const row = lines.findIndex(line => line.includes(text))
-    if (row < 0) process.exit(1)
-    console.log([...lines[row].slice(0, lines[row].indexOf(text))].length + 2, row + 1)
-  ' "$(terminal capture-pane -p -t ocbox)" "$1")
-  read -r x y <<<"$coords"
-  click_pane "$x" "$y"
+  local coords screen x y
+  for _ in {1..100}; do
+    screen=$(terminal capture-pane -p -t ocbox)
+    if [[ $screen == *"$1"* ]]; then
+      coords=$(node -e '
+        const lines = process.argv[1].split("\n")
+        const text = process.argv[2]
+        const row = lines.findIndex(line => line.includes(text))
+        if (row < 0) process.exit(1)
+        console.log([...lines[row].slice(0, lines[row].indexOf(text))].length + 2, row + 1)
+      ' "$screen" "$1")
+      read -r x y <<<"$coords"
+      click_pane "$x" "$y"
+      return
+    fi
+    sleep 0.1
+  done
+  echo "expected click target $1 in the terminal, got:" >&2
+  echo "$screen" >&2
+  exit 1
 }
 expect_gone() {
   local screen
@@ -264,6 +288,7 @@ for activity in busy queued; do
   click_sidebar_resolve
   echo "$activity" >"$tmp/row-activity"
   terminal send-keys -t ocbox Enter
+  wait_for_confirmation_close
   wait_for_sidebar_activity "$activity"
   expect_text 'no longer ready to resolve'
   [[ ! -e $tmp/last-action && ! -e $tmp/resolved ]]
@@ -277,11 +302,14 @@ expect_text 'Threads · 4 +/threads'
 [[ $(<"$tmp/last-action") == 'resolve ocbox-12345678 ses_test' ]]
 if grep -q 'Install guide' <<<"$(terminal capture-pane -p -t ocbox)"; then exit 1; fi
 open_panel /threads
+expect_text 'Resolve or reopen · r'
 terminal send-keys -t ocbox r
 expect_text 'Reopen · 12345678 · Install guide'
 expect_text 'Search'
 terminal send-keys -t ocbox -l 'Install guide'
 terminal send-keys -t ocbox Enter
+# Closing the panel cancels a pending action while it rechecks the worker.
+expect_reopened
 terminal send-keys -t ocbox Escape
 expect_text 'Threads · 5 +/threads'
 [[ $(<"$tmp/last-action") == 'reopen ocbox-12345678 ses_test' ]]
@@ -325,6 +353,7 @@ expect_text 'Details · Hidden thread'
 expect_text '\[Reopen\]'
 click_text '[Back]'
 click_text '[Clear]'
+expect_gone 'Filter: hidden thread'
 for i in {00..27}; do
   jq -cn --arg i "$i" '{worker:("ocbox-000000"+$i),session:("ses_scroll"+$i),title:("Scroll row "+$i),
     status:"running",activity:"idle"}' >>"$tmp/extra-rows"
@@ -341,6 +370,7 @@ echo 'ok: the filtered full inventory includes resolved work; keyboard selection
 
 open_conversation() {
   filter_threads 'Install guide'
+  expect_text '› Install guide'
   terminal send-keys -t ocbox Enter
   expect_text 'Details · Install guide'
   terminal send-keys -t ocbox o
@@ -349,6 +379,7 @@ open_conversation() {
 for width in 132 72; do
   terminal resize-window -t ocbox -x "$width" -y 24
   open_panel /threads
+  expect_text 'Resolve or reopen · r'
   terminal send-keys -t ocbox r
   expect_text 'Resolve or reopen an assignment'
   terminal send-keys -t ocbox Escape
@@ -453,6 +484,7 @@ open_panel /workers
 open_conversation
 expect_text 'Direct human fixture'
 click_text '[Back]'
+expect_text 'Details · Install guide'
 terminal send-keys -t ocbox e
 expect_text 'Worker completed the offline checklist'
 echo ses_other >"$record/coordinator"
