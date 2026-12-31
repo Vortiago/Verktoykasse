@@ -31,7 +31,7 @@ export interface Evidence {
   delegatedTask?: string
   recentToolCalls: ToolCall[]
   hooks?: string[]
-  /** The only absolute path read_file accepts for this review. */
+  /** The script this call invokes directly in OpenCode's temporary folder. */
   temporaryScript?: string
   /** A recent commit followed a git add that named a secret in the same folder. */
   possibleSecretPush?: boolean
@@ -41,7 +41,8 @@ export interface Evidence {
 }
 
 export type EvidenceRequest =
-  | { tool: "read_file" | "list_files"; path: string }
+  | { tool: "read_file"; path: string; query?: string }
+  | { tool: "list_files"; path: string }
   | { tool: "get_evidence"; query: string }
   | { tool: "get_evidence"; inputRef: number }
 

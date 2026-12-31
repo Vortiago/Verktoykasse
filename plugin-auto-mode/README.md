@@ -43,7 +43,7 @@ palette. The dialog shows this session's active reviews and last five decisions,
 including the review steps, time taken and evidence requests.
 
 **Quick** can approve clear, low-risk calls without tools. Otherwise **Full**
-checks the call and can read evidence. If Full gives no verdict, Auto mode
+checks the call and chooses which files to read. If Full gives no verdict, Auto mode
 asks you. Unattended mode denies the call.
 
 The example shows the default models and effort. Each accepts `provider/model`
@@ -105,12 +105,17 @@ For a failed read, `fileRequests` gives the review step, path and reason.
 - Full review allows five requests. Each can read up to five named files,
   list a folder or check the session history. The reviewer has no shell,
   network or write access.
-- The plugin checks each path and filters known secrets. If a file is
-  unavailable or outside the project, the reviewer uses the remaining evidence.
-  It still has to give a verdict.
+- Full can read a project guide, search a long file for a phrase and inspect
+  the checkout where the command runs. This includes a linked Git worktree.
+  The plugin checks each path against your rules and filters known secrets.
+  If a read fails, Full still has to give a verdict.
 - On Linux, the reviewer can request the exact script in a command such as
   `python3 /tmp/opencode/check.py` or `node /tmp/opencode/check.mjs`.
-  It cannot browse that folder. The lookup rejects links and scripts over 64,000 bytes.
+  The lookup rejects links and scripts over 64,000 bytes.
+- If the command adds a folder under `/tmp/opencode` to `PATH`, Full can list
+  the programs there and read one by name. It can also inspect a program invoked
+  directly. For a native Linux executable, it gets the SHA-256 checksum.
+  Full cannot run the program or browse the rest of `/tmp/opencode`.
 - Auto mode asks you if `.npmrc` sets a `script-shell`.
 - Each pass sends the call, your messages and notes, project instructions,
   Git remotes and recent calls to its model provider. Only Full gets requested evidence.

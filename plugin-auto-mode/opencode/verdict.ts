@@ -22,13 +22,17 @@ export function parseReply(json: string): Verdict | Lookup | undefined {
     const keys = Object.keys(value).length
     // JSON.parse discards repeated keys, so count fields outside quoted strings too.
     if (json.replace(/"(?:[^"\\]|\\.)*"/g, "").split(":").length !== keys + 1) return
+    if (keys === 3 && value.tool === "read_file" && isArgument(value.path) && isArgument(value.query)) {
+      return { tool: value.tool, path: value.path, query: value.query }
+    }
     if (keys === 2) {
       const { tool, path, paths, query, inputRef } = value
       if (tool === "get_evidence" && isArgument(query)) return { tool, query }
       if (tool === "get_evidence" && typeof inputRef === "number" && Number.isSafeInteger(inputRef) && inputRef > 0) {
         return { tool, inputRef }
       }
-      if ((tool === "read_file" || tool === "list_files") && isArgument(path)) return { tool, path }
+      if (tool === "list_files" && isArgument(path)) return { tool, path }
+      if (tool === "read_file" && isArgument(path)) return { tool, path }
       if (tool === "read_file" && Array.isArray(paths) && paths.length > 0 && paths.length <= MAX_FILES_PER_REQUEST) {
         if (paths.every(isArgument) && new Set(paths).size === paths.length) return { tool, paths }
       }

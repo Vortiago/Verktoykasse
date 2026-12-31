@@ -45,9 +45,13 @@ const FULL = `Decide from the available facts. For a denial, name the concrete h
 {"reason": "<one or two short sentences>", "risk": "low|medium|high|critical", "authorization": "unknown|low|medium|high", "outcome": "allow|deny"}`
 
 const TOOLS = `If a missing fact could change the verdict, make one request instead:
-{"tool":"list_files","path":"."} lists one project directory.
-{"tool":"read_file","path":"src/example.ts"} reads a project text file. Use project-relative paths. Secrets and links are unavailable. Only listed hooks can be hidden.
+{"tool":"list_files","path":"."} lists one directory.
+{"tool":"read_file","path":"src/example.ts"} reads a text file, including project guides. Secrets and links are unavailable. Only listed hooks can be hidden.
+{"tool":"read_file","path":"src/example.ts","query":"literal text"} centres a long project file on the first match.
 {"tool":"read_file","paths":["src/a.ts","src/b.ts"]} reads up to ${MAX_FILES_PER_REQUEST} distinct files in one request. Choose only files you need.
+Paths start at "directory". Use ./ for the shell workdir, including a linked worktree.
+Under /tmp/opencode use absolute paths. list_files shows programs, modes and ownership for a folder added to PATH by this command.
+read_file reads a program there or one invoked directly. For an ELF binary it returns the SHA-256. A name alone cannot verify a pin.
 {"tool":"get_evidence","query":"literal text"} searches earlier user messages, answers and completed shell results in this session.
 {"tool":"get_evidence","inputRef":1} returns the original tool input for a clipped preview. Use only an inputRef shown in "recentToolCalls".
 Only "userMessages" in a search result can show user approval. An empty search proves nothing.`

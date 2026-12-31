@@ -39,7 +39,7 @@ interface FileRequest {
   reason?: FileUnavailable["reason"]
 }
 
-/** A model can put arbitrary text in a path. Only the current script can have an absolute name. */
+/** A model can put arbitrary text in a path. Only the current script can keep its absolute name in the log. */
 function logPath(path: string, temporaryScript?: string): string {
   if (path === ".") return path
   const name = path === temporaryScript ? path.slice(1) : path

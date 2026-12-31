@@ -89,11 +89,82 @@ test("absolute project paths and leading dots get the same path checks as relati
   await assert.rejects(read(`${directory}-other/src/run.ts`), { reason: "outside-project" })
 })
 
+test("Full can read project instructions but cannot open hidden, local, private or restricted guides", async () => {
+  writeFileSync(join(directory, "src/AGENTS.md"), "Run the local checks.")
+  writeFileSync(join(directory, "src/CLAUDE.md"), "Check the branch first.")
+  writeFileSync(join(directory, "AGENTS.md"), "API_TOKEN=fixture")
+  writeFileSync(join(directory, "CLAUDE.local.md"), "private")
+  mkdirSync(join(directory, ".hidden"))
+  writeFileSync(join(directory, ".hidden/AGENTS.md"), "private")
+  const shell = { directory, rules, messages: [], userMessages: [], command: "review", workdir: "src" }
+  const { inspect: lookup } = inspector(shell)
+  for (const prefix of ["./", "src/", `${directory}/src/`]) {
+    assert.equal(await lookup({ tool: "read_file", path: `${prefix}AGENTS.md` }), "Run the local checks.")
+    assert.equal(await lookup({ tool: "read_file", path: `${prefix}CLAUDE.md` }), "Check the branch first.")
+  }
+  for (const path of ["AGENTS.md", "CLAUDE.local.md", ".hidden/AGENTS.md", "./../AGENTS.md", "alias/AGENTS.md"]) {
+    await assert.rejects(lookup({ tool: "read_file", path }), /unavailable/, path)
+  }
+  for (const resource of ["src", "src/AGENTS.md", join(directory, "src/AGENTS.md")]) {
+    const restricted = inspector({ ...shell, rules: [...rules, { action: "read", resource, effect: "ask" }] })
+    await assert.rejects(restricted.inspect({ tool: "read_file", path: "./AGENTS.md" }), { reason: "permission" })
+  }
+})
+
+test("an external workdir permits only the active registered worktree and respects explicit restrictions", linux, async (t) => {
+  const project = mkdtempSync(join(root, "repo-"))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const main = join(project, "main")
+  const workdir = join(project, "topic")
+  const other = join(project, "other")
+  const git = (...args: string[]) => execFileSync("git", ["-C", main, ...args])
+  mkdirSync(main)
+  git("init", "-q")
+  git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-q", "--allow-empty", "-m", "test: initialise fixture")
+  for (const folder of [workdir, other]) {
+    git("worktree", "add", "-q", "--detach", folder)
+    writeFileSync(join(folder, "check.js"), "checkCheckout()")
+  }
+  writeFileSync(join(main, "check.js"), "checkMain()")
+  symlinkSync(join(other, "check.js"), join(workdir, "linked.js"))
+  const shell = { directory: main, rules, messages: [], userMessages: [], command: "test", workdir }
+  const { inspect: lookup } = inspector(shell)
+  assert.equal(await lookup({ tool: "read_file", path: "check.js" }), "checkMain()")
+  assert.equal(await lookup({ tool: "list_files", path: "./" }), "check.js")
+  for (const path of ["./check.js", join(workdir, "check.js")]) {
+    assert.equal(await lookup({ tool: "read_file", path }), "checkCheckout()")
+  }
+  for (const path of ["./linked.js", "../other/check.js", join(other, "check.js"), "./../other/check.js"]) {
+    await assert.rejects(lookup({ tool: "read_file", path }), /unavailable/, path)
+  }
+  for (const [action, resource] of [["external_directory", `${workdir}/*`], ["read", "check.js"], ["glob", workdir]]) {
+    const restricted = inspector({ ...shell, rules: [...rules, { action, resource, effect: "deny" }] })
+    await assert.rejects(restricted.inspect({ tool: "read_file", path: "./check.js" }), /unavailable/)
+  }
+  const unrelated = inspector({ ...shell, workdir: directory })
+  await assert.rejects(unrelated.inspect({ tool: "read_file", path: "./src/run.ts" }), { reason: "outside-project" })
+  const unmatched = inspector({ ...shell, command: undefined })
+  await assert.rejects(unmatched.inspect({ tool: "read_file", path: join(workdir, "check.js") }), { reason: "outside-project" })
+})
+
 test("bounds file contents and marks omitted text", async () => {
   writeFileSync(join(directory, "long.ts"), `first${"a".repeat(40_000)}last`)
   const found = String(await read("long.ts"))
   assert.ok(found.length < 9_000)
   assert.match(found, /^first.*characters omitted.*last$/)
+})
+
+test("Full can select the middle of a long file, with privacy checks over the whole file", async () => {
+  const path = "instructions.md"
+  const padding = "Project conventions.\n".repeat(500)
+  const text = `${padding}Run test:reference in a clean checkout.\n${padding}`
+  const request = { tool: "read_file", path, query: "test:reference" } as const
+  writeFileSync(join(directory, path), text)
+  assert.doesNotMatch(String(await read(path)), /test:reference/)
+  assert.match(String(await inspect(request)), /test:reference in a clean checkout/)
+  assert.equal(await inspect({ ...request, query: "missing" }), "[no match]")
+  writeFileSync(join(directory, path), `${text}API_TOKEN=fixture`)
+  await assert.rejects(inspect(request), { reason: "private-text" })
 })
 
 test("does not wait on a pipe that nobody writes to", { timeout: 2_000, skip: process.platform === "win32" }, async () => {
