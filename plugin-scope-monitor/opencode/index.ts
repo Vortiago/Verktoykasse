@@ -87,8 +87,9 @@ export default Plugin.define({
       if (event.tool === "question") monitor.end(event.sessionID)
     })
     await ctx.session.hook("context", async ({ sessionID, agent, messages }) => {
-      const text = await monitor.outgoing(sessionID, agent)
-      if (text) messages.push({ role: "user", content: [{ type: "text", text }] })
+      await monitor.outgoing(sessionID, agent, text => {
+        messages.push({ role: "user", content: [{ type: "text", text }] })
+      })
     })
     void follow(ctx, monitor, signal)
     return release

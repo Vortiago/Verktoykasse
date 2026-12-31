@@ -9,6 +9,9 @@ const sessionID = "s"
 const location = { directory: "/workspace" }
 const settle = () => new Promise<void>(resolve => setImmediate(resolve))
 const verdict = '{"verdict":"expansion","request":"Update a heading","work":"Create a database"}'
+const proposal = JSON.stringify({
+  ...JSON.parse(verdict), verdict: "proposal", change: "Store headings.", reason: "Headings need translations.",
+})
 const user = { id: "u", type: "user", text: "Update a heading." }
 const plan = { id: "a", type: "assistant", content: [{ type: "text", text: "Create a database." }] }
 
@@ -27,15 +30,16 @@ async function setup(t: TestContext, options: object = { model: "local/reviewer"
   const messages: object[] = [user]
   const session = { time: {}, agent: "build", location }
   const saved = new Map<string, unknown>()
+  const storage = {
+    get: async (key: string) => saved.get(key),
+    set: async (key: string, value: unknown) => { saved.set(key, structuredClone(value)) },
+    remove: async (key: string) => { saved.delete(key) },
+  }
   let reads = 0
   const hook = async (type: string, fn: (event: object) => void) => { hooks[type] = fn }
   const ctx = {
     location, options,
-    storage: {
-      get: async (key: string) => saved.get(key),
-      set: async (key: string, value: unknown) => { saved.set(key, structuredClone(value)) },
-      remove: async (key: string) => { saved.delete(key) },
-    },
+    storage,
     session: {
       hook,
       get: async () => session,
@@ -72,16 +76,61 @@ async function setup(t: TestContext, options: object = { model: "local/reviewer"
     await settle()
   }
   return {
-    hooks, calls, messages, session, review, event, next, reads: () => reads,
+    hooks, calls, messages, session, review, event, next, storage, reads: () => reads,
     status: () => api.status({ sessionID }), scope: () => api.scope({ sessionID }),
     decide: (input: Decision) => api.decide({ ...input, sessionID }),
   }
 }
 
+test("a slow acknowledgement cannot swallow a decision when the model request reaches its deadline", async t => {
+  const f = await setup(t, { model: "local/reviewer" }, proposal)
+  await f.review()
+  const { version, pending } = await f.scope()
+  await f.decide({ id: pending[0].id, version, decision: "approve" })
+  const deadline = new AbortController()
+  const timeout = t.mock.method(AbortSignal, "timeout", () => deadline.signal)
+  const write = f.storage.set
+  const resume = Promise.withResolvers<void>()
+  f.storage.set = async (key, value) => {
+    deadline.abort()
+    await resume.promise
+    await write(key, value)
+  }
+  const outgoing = await f.next()
+  await settle()
+  assert.ok(deadline.signal.aborted)
+  resume.resolve()
+  await settle()
+  timeout.mock.restore()
+  assert.match(JSON.stringify(outgoing), /Store headings/)
+  f.hooks["experimental.idle"]({ sessionID })
+  assert.deepEqual(await f.next(), [])
+})
+
+test("cancelling before the notice reaches the outgoing context leaves it for the next turn", async t => {
+  const f = await setup(t, { model: "local/reviewer" }, proposal)
+  await f.review()
+  const { version, pending } = await f.scope()
+  await f.decide({ id: pending[0].id, version, decision: "reject" })
+  const read = f.storage.get
+  const start = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  f.storage.get = async key => {
+    start.resolve()
+    await resume.promise
+    return read(key)
+  }
+  const cancelled = f.next()
+  await start.promise
+  f.hooks["experimental.idle"]({ sessionID })
+  resume.resolve()
+  assert.deepEqual(await cancelled, [])
+  assert.match(JSON.stringify(await f.next()), /rejected/)
+  f.hooks["experimental.idle"]({ sessionID })
+  assert.deepEqual(await f.next(), [])
+})
+
 test("the footer reports a count and only the session dialog can read and decide on a proposed change", async t => {
-  const proposal = JSON.stringify({
-    ...JSON.parse(verdict), verdict: "proposal", change: "Store headings.", reason: "Headings need translations.",
-  })
   const f = await setup(t, { model: "local/reviewer" }, proposal)
   await f.review()
   const status = await f.status()
@@ -102,9 +151,6 @@ test("the footer reports a count and only the session dialog can read and decide
 })
 
 test("a location change cannot leak an unread decision or consume it for the original session", async t => {
-  const proposal = JSON.stringify({
-    ...JSON.parse(verdict), verdict: "proposal", change: "Store headings.", reason: "Headings need translations.",
-  })
   const f = await setup(t, { model: "local/reviewer" }, proposal)
   await f.review()
   const { version, pending } = await f.scope()

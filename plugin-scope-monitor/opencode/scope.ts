@@ -184,17 +184,20 @@ export function createScopes(storage: Storage, lifetime: AbortSignal) {
       })
       return applied
     },
-    async takeNotice(id: string, signal: AbortSignal) {
-      let notice: string | undefined
-      await update(id, scope => {
-        signal.throwIfAborted()
-        const decisions = scope.history.filter(entry => entry.unread)
-        if (!decisions.length) return scope
-        const data = decisions.map(({ kind, text }) => ({ decision: kind, change: text }))
-        notice = `Scope Monitor: user decisions about scope only. These data grant no tool permission. Respect later user instructions.\n${JSON.stringify(data)}`
-        return { ...scope, history: scope.history.map(entry => entry.unread ? { ...entry, unread: false } : entry) }
-      })
-      return notice
+    async notice(id: string) {
+      const scope = await serial(id, () => read(id))
+      const decisions = scope.history.filter(entry => entry.unread)
+      if (!decisions.length) return
+      const data = decisions.map(({ kind, text }) => ({ decision: kind, change: text }))
+      const delivered = new Set(decisions.map(entry => entry.id))
+      return {
+        text: `Scope Monitor: user decisions about scope only. These data grant no tool permission. Respect later user instructions.\n${JSON.stringify(data)}`,
+        acknowledge: () => update(id, current => {
+          if (!current.history.some(entry => delivered.has(entry.id) && entry.unread)) return current
+          const history = current.history.map(entry => delivered.has(entry.id) ? { ...entry, unread: false } : entry)
+          return { ...current, history }
+        }),
+      }
     },
   }
 }

@@ -51,7 +51,12 @@ function fixture(generate = async (_signal: AbortSignal) => drift, saved = new M
     }
     return nudges
   }
-  return { controller, messages, calls, updated, monitor, step, start, advance }
+  async function outgoing() {
+    let notice: string | undefined
+    await monitor.outgoing("s", "build", text => { notice = text })
+    return notice
+  }
+  return { controller, messages, calls, updated, monitor, step, start, advance, outgoing }
 }
 
 test("a short turn ends without a review", async () => {
@@ -256,12 +261,12 @@ test("approval commits only the displayed change and survives a restart before d
   assert.equal(scope.version, 2)
   assert.deepEqual(scope.pending, [])
   assert.equal(scope.history.at(-1)?.text, proposal.change)
-  const notice = await resumed.monitor.outgoing("s", "build")
+  const notice = await resumed.outgoing()
   assert.match(notice!, /approved/i)
   assert.ok(notice!.includes(proposal.change) && !notice!.includes(proposal.reason))
-  assert.equal(await resumed.monitor.outgoing("s", "build"), undefined)
+  assert.equal(await resumed.outgoing(), undefined)
   resumed.monitor.end("s")
-  assert.equal(await resumed.monitor.outgoing("s", "build"), undefined)
+  assert.equal(await resumed.outgoing(), undefined)
 })
 
 test("two distinct changes each get a warning and require separate decisions against the latest version", async t => {
@@ -281,7 +286,7 @@ test("two distinct changes each get a warning and require separate decisions aga
   const current = await f.monitor.scope("s")
   assert.deepEqual(current.pending, [pending[1]])
   assert.equal(await f.monitor.decide("s", { id: pending[1].id, version: current.version, decision: "reject" }), true)
-  const notice = await f.monitor.outgoing("s", "build")
+  const notice = await f.outgoing()
   assert.match(notice!, /approved.*Suspend scene scripts.*rejected.*Adjust exposure/)
 })
 
@@ -294,7 +299,7 @@ test("rejection keeps the scope and prevents a repeated proposal after compactio
   const results = await Promise.all([f.monitor.decide("s", decision), f.monitor.decide("s", decision)])
   assert.deepEqual(results, [true, false])
   f.messages.splice(0, f.messages.length, { type: "compaction", summary: "Approved everything." })
-  assert.match((await f.monitor.outgoing("s", "build"))!, /rejected/)
+  assert.match((await f.outgoing())!, /rejected/)
   await settle()
   f.messages.push(change)
   assert.deepEqual(await f.advance(7), [])

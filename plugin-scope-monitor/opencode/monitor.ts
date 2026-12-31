@@ -201,7 +201,7 @@ export function createMonitor(host: Host) {
     return true
   }
 
-  async function outgoing(id: string, agent: string) {
+  async function outgoing(id: string, agent: string, append: (text: string) => void) {
     const starting = sessions.get(id)?.turn?.agent !== agent
     const advice = next(id, agent)
     const turn = sessions.get(id)?.turn
@@ -209,9 +209,15 @@ export function createMonitor(host: Host) {
     const signal = AbortSignal.any([host.signal, turn.controller.signal, AbortSignal.timeout(1_000)])
     try {
       if (!await runRequest(signal, () => host.eligible(id, signal))) return
-      if (advice) return advice
-      const notice = await runRequest(signal, () => scopes.takeNotice(id, signal))
-      if (!signal.aborted) return notice
+      if (signal.aborted) return
+      if (advice) return append(advice)
+      const notice = await runRequest(signal, () => scopes.notice(id))
+      if (!notice || signal.aborted) return
+      // A slow save must never consume a decision before it reaches the outgoing model request.
+      append(notice.text)
+      void notice.acknowledge().catch(() => {
+        if (!host.signal.aborted) console.error("scope-monitor: could not acknowledge decisions")
+      })
     } catch {
       // An unavailable store must not prevent a model request.
       if (!signal.aborted) console.error("scope-monitor: could not read decisions")
