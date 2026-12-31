@@ -40,16 +40,6 @@ export function priorTurnInput(oldest: Message, inputs: readonly Message[], idle
       (idle ? idle.time.created < user.time.created : !olderIdles)) return user
 }
 
-function hasCompletedText(messages: readonly Message[]) {
-  let completed = false
-  for (const message of messages) {
-    if (message.type === "idle") completed = message.outcome === "succeeded"
-    else if (message.type === "user" || (message.type === "synthetic" && !isShellCompletion(message))) completed = false
-    else if (completed && messageText(message).trim()) return true
-  }
-  return false
-}
-
 export async function readDisplayHistory(worker: Awaited<ReturnType<typeof readWorker>>, signal: AbortSignal, exchange = false) {
   signal = AbortSignal.any([signal, AbortSignal.timeout(3_000)])
   const { history, readMessages } = worker
@@ -62,7 +52,9 @@ export async function readDisplayHistory(worker: Awaited<ReturnType<typeof readW
   const idles = exchange ? typed("idle") : undefined
   const synthetics = exchange ? typed("synthetic") : undefined
   for (let page = 1; next && page < historyPages; page++) {
-    if (exchange ? hasCompletedText(messages) : messages.filter(message => messageText(message).trim()).length >= conversationLimit) break
+    // A newer completed turn may be direct input. Read the bounded Exchange
+    // window before deciding which replies can be linked to trusted prompts.
+    if (!exchange && messages.filter(message => messageText(message).trim()).length >= conversationLimit) break
     const result = await readMessages(new URLSearchParams({ cursor: next, limit: String(history.limit) }), signal).catch(() => undefined)
     if (!result || result.cursor?.next === next) { incomplete = true; break }
     messages.push(...result.data)

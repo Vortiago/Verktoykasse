@@ -116,6 +116,87 @@ test("exchange uses only completed native tool receipts for this worker and its 
   ])
 })
 
+test("a reused spawn cannot attribute a recorded assignment or its reply to Coordinator", () => {
+  const input = { task: "Read the guide", requestID: "start" }
+  const result = { ...target, accepted: true, requestID: "start" }
+  const retry = { type: "assistant", time: at(10), content: [
+    tool("spawn_thread", input, { ...result, reused: true }, 10),
+  ] }
+  const original = { type: "assistant", time: at(1), content: [
+    tool("spawn_thread", input, { ...result, reused: false }, 1),
+  ] }
+  const admissions = coordinatorAdmissions([retry] as unknown as SessionMessageInfo[], target)
+  assert.deepEqual(admissions, [])
+  const workerHistory: Message[] = [
+    { id: "msg_end", type: "idle", time: at(4), outcome: "succeeded" },
+    { id: "msg_reply", type: "assistant", time: at(3), content: [{ type: "text", text: "Read it" }] },
+    { id: "msg_start", type: "user", time: at(2), text: input.task },
+  ]
+  assert.deepEqual(exchangeRows([
+    ...admissions, { kind: "Recorded assignment", at: 0, text: input.task, promptID: "msg_start" },
+  ], workerHistory, []).map(row => row.label), ["Assigned to Thread · Sender unverified", "Thread · Assignment reply"])
+  const withOriginal = coordinatorAdmissions([retry, original] as unknown as SessionMessageInfo[], target)
+  assert.deepEqual(withOriginal, [{ kind: "Assignment", text: input.task, at: 1, requestID: input.requestID }])
+})
+
+test("a recent direct turn cannot stop the bounded scan before older linked replies", async () => {
+  let time = 0
+  function turn(promptID: string, text: string, reply: string, tools: number, outcome = "succeeded"): Message[] {
+    return [
+      { id: promptID, type: "user", text, time: at(++time) },
+      ...Array.from({ length: tools }, () => ({
+        id: `msg_${++time}`, type: "assistant", time: at(time), content: [{ type: "tool", text: "Tool traffic" }],
+      })),
+      { id: `msg_${++time}`, type: "assistant", time: at(time), content: [{ type: "text", text: reply }] },
+      { id: `msg_${++time}`, type: "idle", time: at(time), outcome },
+    ]
+  }
+  const raw = [
+    ...turn("msg_assignment", "Assignment", "Assignment reply", 0),
+    ...turn("msg_firstNote", "First note", "Direct reply", 0),
+    ...turn("msg_followup", "Follow-up", "Follow-up reply", 48),
+    ...turn("msg_failedPrompt", "Try again", "Failed reply", 0, "failed"),
+    ...turn("msg_latestNote", "Latest note", "Latest direct reply", 75),
+  ].reverse()
+  const fetched: string[] = []
+  const worker = {
+    messages: raw.slice(0, 64), history: { next: "64", mixed: true, limit: 64 },
+    async readMessages(query: URLSearchParams) {
+      const cursor = query.get("cursor")
+      if (cursor) fetched.push(cursor)
+      const offset = Number(cursor ?? 0)
+      const limit = Number(query.get("limit"))
+      const type = query.get("type")
+      const rows = type ? raw.filter(row => row.type === type) : raw
+      const end = offset + limit
+      return { data: rows.slice(offset, end), cursor: { next: end < rows.length ? String(end) : null } }
+    },
+  } as unknown as Parameters<typeof readDisplayHistory>[0]
+  const view = await readDisplayHistory(worker, new AbortController().signal, true)
+  assert.deepEqual(fetched, ["64", "128"])
+  assert.deepEqual(exchangeRows([
+    { kind: "Assignment", text: "Assignment", promptID: "msg_assignment", at: 1 },
+    { kind: "Follow-up", text: "Follow-up", promptID: "msg_followup", at: 2 },
+    { kind: "Follow-up", text: "Try again", promptID: "msg_failedPrompt", at: 3 },
+  ], view.messages, [], view.users, view.prefix).map(row => row.text),
+  ["Assignment", "Assignment reply", "Follow-up", "Follow-up reply", "Try again"])
+  assert.ok(conversationRows(view.messages, view.users, []).rows.some(row => row.text === "Latest note" && row.role === "Input"))
+})
+
+test("a filtered user page can confirm a card answer without inventing a linked reply", () => {
+  const cards = [{
+    text: "Which guide?", answer: { author: "user", promptID: "msg_card", option: "Offline" },
+  }] as CardView[]
+  const filtered: Message[] = [{ id: "msg_card", type: "user", time: at(1), text: "Offline" }]
+  const mixed: Message[] = [
+    { id: "msg_end", type: "idle", time: at(3), outcome: "succeeded" },
+    { id: "msg_text", type: "assistant", time: at(2), content: [{ type: "text", text: "Unlinked reply" }] },
+  ]
+  assert.deepEqual(exchangeRows([], mixed, cards, filtered), [
+    { label: "You → Thread · Answer", text: "Which guide? → Offline", at: 1 },
+  ])
+})
+
 test("exchange shows verified inputs and completed worker replies in order without direct human chat or reasoning", () => {
   const messages: Message[] = [
     { type: "user", id: "msg_initial", text: "Read", time: at(1) },

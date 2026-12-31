@@ -43,7 +43,9 @@ export function coordinatorAdmissions(messages: readonly SessionMessageInfo[], t
       const input = part.state.input
       const at = part.time.completed ?? message.time.created
       if (part.name === "spawn_thread") {
-        if (!assignment && result.accepted === true && typeof input.task === "string" &&
+        // A retry locates an existing worker; it doesn't establish who sent its first prompt.
+        const original = result.reused === false || result.reused === undefined
+        if (!assignment && result.accepted === true && original && typeof input.task === "string" &&
             typeof result.requestID === "string" && result.requestID === input.requestID && requestID.test(result.requestID)) {
           assignment = true
           admissions.push({ kind: "Assignment", text: input.task, at, requestID: result.requestID })
@@ -174,14 +176,18 @@ export function exchangeRows(admissions: readonly Admission[], messages: readonl
     rows.push(row)
     if (promptID) inputs.set(promptID, { kind, text, at, promptID, truncated })
   }
-  const answers = new Map<string, { text: string[], recipient: "Coordinator" | "You" }>()
+  const answers = new Map<string, { text: string[], recipient: "Coordinator" | "You", at: number }>()
   for (const card of cards) {
     if (!card.answer) continue
     const { promptID, option, author } = card.answer
-    if (!observed.has(promptID)) continue
-    const answer = answers.get(promptID) ?? { text: [], recipient: author === "coordinator" ? "Coordinator" : "You" }
+    const at = observed.get(promptID)
+    if (at === undefined) continue
+    const answer = answers.get(promptID) ?? { text: [], recipient: author === "coordinator" ? "Coordinator" : "You", at }
     answer.text.push(`${card.text} → ${option}`)
     answers.set(promptID, answer)
+  }
+  for (const answer of answers.values()) {
+    rows.push({ label: `${answer.recipient} → Thread · Answer`, text: answer.text.join("\n"), at: answer.at })
   }
   let recipient: "Coordinator" | "Assignment" | "You" | undefined
   let reply = ""
@@ -190,7 +196,6 @@ export function exchangeRows(admissions: readonly Admission[], messages: readonl
   for (const message of timeline) {
     if (message.type === "user") {
       const answer = answers.get(message.id)
-      if (answer) rows.push({ label: `${answer.recipient} → Thread · Answer`, text: answer.text.join("\n"), at: message.time.created })
       const admitted = inputs.get(message.id)
       const matchesText = admitted && (admitted.truncated ? message.text?.startsWith(admitted.text) : message.text === admitted.text)
       recipient = answer?.recipient ?? (matchesText ? admitted.kind === "Recorded assignment" ? "Assignment" : "Coordinator" : undefined)
