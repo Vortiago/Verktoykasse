@@ -85,6 +85,11 @@ A directory is a skill when it holds a `SKILL.md`.
 
 ## Tools
 
+- **[Implement](agent-implement/README.md)**: an OpenCode primary agent for
+  prepared GitHub issues and specifications. Run `/implement #42` to select
+  the agent and its preferred model. It loads Matt Pocock's skills as the
+  work needs them.
+
 - **[matrix](matrix/README.md)**: every open Claude Code session as Matrix rain
   in a terminal. One lane per session, coloured by status (green working, amber
   idle, red waiting), under a header with the name, status age, and opening
