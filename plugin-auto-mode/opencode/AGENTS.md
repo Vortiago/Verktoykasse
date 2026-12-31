@@ -47,7 +47,9 @@ behaviour changes or the user asks. Record the answer here for the next change.
   additional file contents out of both initial prompts.
 - A command can run below [the project root](https://docs.npmjs.com/cli/v11/commands/npm-prefix/)
   or in a [linked worktree](https://git-scm.com/docs/git-worktree#_list_output_format).
-  Check each requested path. A guide can explain a task without granting permission.
+  Resolve `./` from the shell's working directory. Check each requested path
+  against the [nearest registered checkout](test/inspect.test.ts), even in a subdirectory.
+  A guide can explain a task without granting permission.
 - For a temporary `PATH`, [test the listing and the program read separately](test/temporary-programs.test.ts).
   A listing can show a replacement runner. Only a requested read can check a
   native program against a known checksum. Neither operation runs the program.

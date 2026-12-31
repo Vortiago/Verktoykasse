@@ -86,12 +86,26 @@ async function projectLocation(request: string, context: FileContext) {
   if (blocked) throw new FileUnavailable(blocked)
   // The session's repository must confirm the checkout. An unrelated workdir cannot extend the project.
   const { stdout } = await promisify(execFile)("git", ["worktree", "list", "--porcelain", "-z"], { cwd: directory })
-  const name = folder.split(sep).join("/")
-  const registered = stdout.split("\0\0").some((entry) =>
-    entry.startsWith(`worktree ${name}\0HEAD `) && !entry.includes("\0prunable"),
-  )
-  if (!registered) throw new FileUnavailable("outside-project")
-  return selected
+  const root = registeredCheckout(stdout, folder)
+  if (root === folder) return selected
+  const prefix = relative(root, folder).split(sep).join("/")
+  // Keep parent components visible to the permission checks.
+  return { root, path: selected.path === "." ? prefix : `${prefix}/${selected.path}` }
+}
+
+function registeredCheckout(worktrees: string, folder: string) {
+  // A stale registration must not inherit access from a containing worktree.
+  const active = new Map<string, boolean>()
+  for (const entry of worktrees.split("\0\0")) {
+    const [name, head = ""] = entry.split("\0", 2)
+    if (!name.startsWith("worktree ")) continue
+    const root = name.slice("worktree ".length).split("/").join(sep)
+    active.set(root, head.startsWith("HEAD ") && !entry.includes("\0prunable"))
+  }
+  let root = folder
+  while (!active.has(root) && root !== dirname(root)) root = dirname(root)
+  if (!active.get(root)) throw new FileUnavailable("outside-project")
+  return root
 }
 
 export function sharedInputs(calls: readonly PriorInput[], { directory, rules }: Pick<Context, "directory" | "rules">) {

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { after, before, test } from "node:test"
+import { after, before, test, type TestContext } from "node:test"
 import type { Message } from "../evidence.ts"
 import { inspector, sessionMatches } from "../inspect.ts"
 import type { Rule } from "../rules.ts"
@@ -111,23 +111,29 @@ test("Full can read project instructions but cannot open hidden, local, private 
   }
 })
 
-test("an external workdir permits only the active registered worktree and respects explicit restrictions", linux, async (t) => {
+function linkedCheckout(t: TestContext) {
   const project = mkdtempSync(join(root, "repo-"))
   t.after(() => rmSync(project, { recursive: true, force: true }))
   const main = join(project, "main")
   const workdir = join(project, "topic")
-  const other = join(project, "other")
   const git = (...args: string[]) => execFileSync("git", ["-C", main, ...args])
   mkdirSync(main)
   git("init", "-q")
   git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-q", "--allow-empty", "-m", "test: initialise fixture")
-  for (const folder of [workdir, other]) {
-    git("worktree", "add", "-q", "--detach", folder)
-    writeFileSync(join(folder, "check.js"), "checkCheckout()")
-  }
+  git("worktree", "add", "-q", "--detach", workdir)
+  writeFileSync(join(workdir, "check.js"), "checkCheckout()")
   writeFileSync(join(main, "check.js"), "checkMain()")
-  symlinkSync(join(other, "check.js"), join(workdir, "linked.js"))
   const shell = { directory: main, rules, messages: [], userMessages: [], command: "test", workdir }
+  return { shell, git, project }
+}
+
+test("an external workdir permits only the active registered worktree and respects explicit restrictions", linux, async (t) => {
+  const { shell, git, project } = linkedCheckout(t)
+  const { workdir } = shell
+  const other = join(project, "other")
+  git("worktree", "add", "-q", "--detach", other)
+  writeFileSync(join(other, "check.js"), "checkOther()")
+  symlinkSync(join(other, "check.js"), join(workdir, "linked.js"))
   const { inspect: lookup } = inspector(shell)
   assert.equal(await lookup({ tool: "read_file", path: "check.js" }), "checkMain()")
   assert.equal(await lookup({ tool: "list_files", path: "./" }), "check.js")
@@ -145,6 +151,83 @@ test("an external workdir permits only the active registered worktree and respec
   await assert.rejects(unrelated.inspect({ tool: "read_file", path: "./src/run.ts" }), { reason: "outside-project" })
   const unmatched = inspector({ ...shell, command: undefined })
   await assert.rejects(unmatched.inspect({ tool: "read_file", path: join(workdir, "check.js") }), { reason: "outside-project" })
+})
+
+function nestedCheckout(t: TestContext) {
+  const { shell: checkout } = linkedCheckout(t)
+  const workdir = join(checkout.workdir, "src")
+  mkdirSync(workdir)
+  writeFileSync(join(workdir, "check.js"), "verify()")
+  return { checkout, shell: { ...checkout, workdir } }
+}
+
+test("Full reads the same file from the checkout root and a nested shell workdir", linux, async (t) => {
+  const { checkout, shell } = nestedCheckout(t)
+  assert.equal(await inspector(checkout).inspect({ tool: "read_file", path: "./src/check.js" }), "verify()")
+  const { inspect } = inspector(shell)
+  assert.equal(await inspect({ tool: "read_file", path: "check.js" }), "checkMain()")
+  assert.equal(await inspect({ tool: "list_files", path: "./" }), "check.js")
+  writeFileSync(join(shell.workdir, "AGENTS.md"), "Run the local checks.")
+  for (const prefix of ["./", `${shell.workdir}/`]) {
+    assert.equal(await inspect({ tool: "read_file", path: `${prefix}check.js` }), "verify()")
+    assert.equal(await inspect({ tool: "read_file", path: `${prefix}AGENTS.md` }), "Run the local checks.")
+  }
+})
+
+test("nested worktree reads and listings obey checkout-relative and absolute restrictions", linux, async (t) => {
+  const { shell } = nestedCheckout(t)
+  const file = join(shell.workdir, "check.js")
+  for (const effect of ["deny", "ask"] as const) {
+    for (const [action, resource] of [["external_directory", `${shell.workdir}/*`], ["glob", "src"], ["read", shell.workdir]]) {
+      const { inspect } = inspector({ ...shell, rules: [...rules, { action, resource, effect }] })
+      await assert.rejects(inspect({ tool: "list_files", path: "./" }), { reason: "permission" }, resource)
+      await assert.rejects(inspect({ tool: "read_file", path: "./check.js" }), { reason: "permission" }, resource)
+    }
+    for (const [action, resource] of [["read", "src/check.js"], ["glob", file]]) {
+      const { inspect } = inspector({ ...shell, rules: [...rules, { action, resource, effect }] })
+      assert.equal(await inspect({ tool: "list_files", path: "./" }), "")
+      for (const path of ["./check.js", file]) {
+        await assert.rejects(inspect({ tool: "read_file", path }), { reason: "permission" }, resource)
+      }
+    }
+  }
+})
+
+test("a nested workdir cannot follow links or traverse parents", linux, async (t) => {
+  const { checkout, shell } = nestedCheckout(t)
+  const { inspect } = inspector(shell)
+  symlinkSync("../check.js", join(shell.workdir, "link.js"))
+  await assert.rejects(inspect({ tool: "read_file", path: "./link.js" }), { reason: "link-or-alias" })
+  for (const path of ["./../check.js", `${shell.workdir}/../check.js`]) {
+    await assert.rejects(inspect({ tool: "read_file", path }), { reason: "outside-project" })
+  }
+  const alias = join(checkout.workdir, "alias")
+  symlinkSync(shell.workdir, alias)
+  const linked = inspector({ ...shell, workdir: alias })
+  await assert.rejects(linked.inspect({ tool: "read_file", path: "./check.js" }), { reason: "link-or-alias" })
+})
+
+test("a shared name prefix does not make a folder part of a registered worktree", linux, async (t) => {
+  const { shell } = linkedCheckout(t)
+  const workdir = join(`${shell.workdir}-other`, "src")
+  mkdirSync(workdir, { recursive: true })
+  writeFileSync(join(workdir, "check.js"), "unrelated()")
+  const unrelated = inspector({ ...shell, workdir })
+  await assert.rejects(unrelated.inspect({ tool: "read_file", path: "./check.js" }), { reason: "outside-project" })
+})
+
+test("the nearest registered checkout determines the rules even inside another worktree", linux, async (t) => {
+  const { shell, git } = linkedCheckout(t)
+  const inner = join(shell.workdir, "another checkout")
+  git("worktree", "add", "-q", "--detach", inner)
+  const workdir = join(inner, "src")
+  mkdirSync(workdir)
+  writeFileSync(join(workdir, "check.js"), "verify()")
+  const read = (rules: Rule[]) => inspector({ ...shell, workdir, rules }).inspect({ tool: "read_file", path: "./check.js" })
+  assert.equal(await read(rules), "verify()")
+  await assert.rejects(read([...rules, { action: "read", resource: "src/check.js", effect: "deny" }]), { reason: "permission" })
+  renameSync(join(inner, ".git"), join(inner, ".git-saved"))
+  await assert.rejects(read(rules), { reason: "outside-project" })
 })
 
 test("bounds file contents and marks omitted text", async () => {
