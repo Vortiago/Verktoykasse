@@ -16,7 +16,10 @@ interface Running {
 
 function outcome(result: ReviewResult, effect: Effect) {
   if ("ask" in result) return result.ask
-  if ("failure" in result) return result.detail ?? "No verdict"
+  if ("failure" in result) {
+    if (result.detail === "Timed out" && result.steps.at(-1)?.backup) return "Backup timed out"
+    return result.detail ?? "No verdict"
+  }
   if (effect === "ask") return "Repeated denials"
   if ("risk" in result.verdict) return `${result.verdict.risk} risk · ${result.verdict.authorization} authorisation`
 }
@@ -40,13 +43,29 @@ function evidence(steps: Trace["steps"]) {
   ]
 }
 
+/** Older log formats can have other stages. Only known names belong in the report. */
+export function reviewPath(steps: readonly { stage: string; backup?: true }[]) {
+  const passes = new Set<string>()
+  for (const step of steps) {
+    if (step?.stage !== "quick" && step?.stage !== "full") return
+    passes.add(step.backup ? "Backup" : PASS[step.stage])
+  }
+  return [...passes].join(" → ")
+}
+
+function escalation(steps: Trace["steps"], result?: ReviewResult) {
+  const timeout = steps.find((step) => step.escalation === "timed out")
+  if (timeout) return `${PASS[timeout.stage]} timed out`
+  const quick = steps[0]?.stage === "quick" && steps[0].escalation
+  if (quick === "flagged") return result ? undefined : "Quick pass requested a closer look"
+  if (quick) return `Quick pass: ${quick}`
+}
+
 function summary({ action, time, trace }: Running, ms: number, effect?: Effect, result?: ReviewResult): ReviewStatus {
   const { steps, direct } = trace
-  const passes = [...new Set(steps.map((step) => PASS[step.stage]))].join(" → ") || (effect ? "Local check" : "Preparing")
-  const quick = steps[0]?.stage === "quick" && steps[0].escalation
+  const passes = reviewPath(steps) || (effect ? "Local check" : "Preparing")
   const detail = [
-    direct, quick && quick !== "flagged" && `Quick pass: ${quick}`,
-    quick === "flagged" && !result && "Quick pass requested a closer look",
+    direct, escalation(steps, result),
     effect && result && outcome(result, effect),
     ...evidence(steps),
   ].filter(Boolean).join(" · ")

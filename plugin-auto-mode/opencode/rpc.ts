@@ -16,6 +16,9 @@ export interface Status {
   mode: "log" | "enforce" | "misconfigured"
   quickModel?: string | null
   fullModel?: string
+  backupModel?: string
+  timeoutMs?: number
+  backupTimeoutMs?: number
   attended?: boolean
   logging?: boolean
   reviews?: ReviewStatus[]
@@ -38,6 +41,7 @@ export const AutoMode = {
         type: "object",
         properties: {
           mode: text, quickModel: { anyOf: [text, { type: "null" }] }, fullModel: text, attended: { type: "boolean" },
+          backupModel: text, timeoutMs: { type: "number" }, backupTimeoutMs: { type: "number" },
           logging: { type: "boolean" }, reviews: { type: "array", items: review },
         },
         required: ["mode"],

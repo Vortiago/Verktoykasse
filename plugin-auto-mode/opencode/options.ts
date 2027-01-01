@@ -5,6 +5,9 @@ export interface Options {
   quickModel: string | null
   /** Both passes accept `provider/model` or `provider/model#effort`. */
   fullModel: string
+  /** Only a model timeout can send the review to this provider. */
+  backupModel?: string
+  backupTimeoutMs?: number
   /** `log` previews the reviewer's decision. `enforce` applies it. */
   mode: "log" | "enforce"
   /** Writes decision history to disk. The activity dialog works in either case. */
@@ -25,11 +28,29 @@ export interface ModelRef {
 const DEFAULT_QUICK_MODEL = "openai/gpt-6.2-sol#low"
 const DEFAULT_FULL_MODEL = "openai/gpt-6.2-sol#medium"
 const DEFAULT_TIMEOUT_MS = 60_000
+const WITH_BACKUP_TIMEOUT_MS = 180_000
+// A larger delay makes setTimeout fire after one millisecond and can trigger a paid review.
+const MAX_TIMEOUT_MS = 2_147_483_647
 
 function checkedModel(option: string, value: unknown) {
   if (typeof value !== "string") throw new Error(`expected ${option} as text, got ${JSON.stringify(value)}`)
   parseModel(value)
   return value
+}
+
+function checkedTimeout(option: string, value: unknown) {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > MAX_TIMEOUT_MS) {
+    throw new Error(`expected ${option} as whole milliseconds from 1 to ${MAX_TIMEOUT_MS}, got ${JSON.stringify(value)}`)
+  }
+  return value
+}
+
+function backupOptions({ backupModel, backupTimeoutMs = WITH_BACKUP_TIMEOUT_MS }: Readonly<Record<string, unknown>>) {
+  if (backupModel === undefined || backupModel === null) return
+  return {
+    backupModel: checkedModel("backupModel", backupModel),
+    backupTimeoutMs: checkedTimeout("backupTimeoutMs", backupTimeoutMs),
+  }
 }
 
 function quickModelFor(input: Readonly<Record<string, unknown>>, fullModel: string) {
@@ -50,6 +71,7 @@ function quickModelFor(input: Readonly<Record<string, unknown>>, fullModel: stri
 }
 
 export function resolveOptions(input: Readonly<Record<string, unknown>>): Options {
+  const backup = backupOptions(input)
   const {
     model = DEFAULT_FULL_MODEL,
     fullModel: selected = model,
@@ -57,7 +79,7 @@ export function resolveOptions(input: Readonly<Record<string, unknown>>): Option
     logging = mode === "log",
     attended = true,
     classifyAllShell = false,
-    timeoutMs = DEFAULT_TIMEOUT_MS,
+    timeoutMs = backup ? WITH_BACKUP_TIMEOUT_MS : DEFAULT_TIMEOUT_MS,
   } = input
   const fullModel = checkedModel("fullModel", selected)
   const quickModel = quickModelFor(input, fullModel)
@@ -73,10 +95,10 @@ export function resolveOptions(input: Readonly<Record<string, unknown>>): Option
   if (typeof classifyAllShell !== "boolean") {
     throw new Error(`expected classifyAllShell as true or false, got ${JSON.stringify(classifyAllShell)}`)
   }
-  if (typeof timeoutMs !== "number" || !(timeoutMs > 0)) {
-    throw new Error(`expected timeoutMs above 0, got ${JSON.stringify(timeoutMs)}`)
+  return {
+    quickModel, fullModel, mode, logging, attended, classifyAllShell,
+    timeoutMs: checkedTimeout("timeoutMs", timeoutMs), ...backup,
   }
-  return { quickModel, fullModel, mode, logging, attended, classifyAllShell, timeoutMs }
 }
 
 export function parseModel(name: string): ModelRef {

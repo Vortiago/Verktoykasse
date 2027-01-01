@@ -6,7 +6,7 @@ import type { ReviewStatus, Status } from "./rpc.ts"
 import { click } from "../sidecar-core/click.ts"
 import { DialogHeader, fitContent } from "../sidecar-core/dialog-frame.tsx"
 import { useWatch } from "../sidecar-core/use-watch.tsx"
-import { decisionLabel, reviewSettings, watchStatus, type StatusContext } from "./status-line.ts"
+import { backupSettings, decisionLabel, reviewSettings, watchStatus, type StatusContext } from "./status-line.ts"
 
 type Colour = JSX.IntrinsicElements["text"]["fg"]
 interface Colours {
@@ -97,6 +97,9 @@ function Details(props: { context: Context; status: Status; sessionID?: string }
                 <box>
                   <text fg={text().base}><strong>{"Reviewer "}</strong>{plain(settings().model)}</text>
                   <text fg={text().base}>{plain(settings().passes)}</text>
+                  <Show when={backupSettings(props.status)}>
+                    {(backup) => <text fg={text().base}>{plain(backup())}</text>}
+                  </Show>
                   <text fg={text().muted}>Only full review can use tools: up to {MAX_REQUESTS} read-only requests, {MAX_FILES_PER_REQUEST} files each.</text>
                   <text fg={text().muted}>
                     {props.status.mode === "log" ? "Preview only. OpenCode keeps its own decisions." :

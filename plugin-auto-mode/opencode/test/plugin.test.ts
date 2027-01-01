@@ -25,7 +25,7 @@ const verdict = (outcome: "allow" | "deny") =>
 
 interface Setup {
   options?: Record<string, unknown>
-  answer?: string | string[]
+  answer?: string | (string | (() => Promise<string>))[]
   sessions?: Record<string, { parentID?: string; permissions?: Rule[]; messages: Message[] }>
   /** How long the host takes to return a session. */
   sessionDelayMs?: number
@@ -94,7 +94,8 @@ async function load({ options = fullOnly, answer = verdict("allow"), sessions = 
         text: async ({ prompt, model }) => {
           prompts.push(prompt)
           models.push(model.id)
-          return { text: typeof answer === "string" ? answer : answer.shift() ?? "" }
+          const next = typeof answer === "string" ? answer : answer.shift() ?? ""
+          return { text: typeof next === "string" ? next : await next() }
         },
       },
     },
@@ -224,7 +225,8 @@ test("unattended mode never grants a call at either denial threshold", async () 
 })
 
 test("a slow session ends at the deadline, and never allows the call", async () => {
-  const { evaluate, prompts } = await load({ options: { mode: "enforce", timeoutMs: 1_000 }, sessionDelayMs: 1_500 })
+  const options = { mode: "enforce", timeoutMs: 1_000, backupModel: "test/backup" }
+  const { evaluate, prompts } = await load({ options, sessionDelayMs: 1_500 })
   const startedAt = Date.now()
   for (const event of await Promise.all([evaluate({}), evaluate({ source: source("c1") })])) {
     assert.equal(event.effect, "ask")
@@ -451,7 +453,7 @@ test("Quick falls back to Full and an empty Full answer never reaches a third mo
   for (const attended of [true, false]) {
     const command = `node check-${attended}.js`
     const { evaluate, status, models } = await load({
-      options: { ...withLogging, fallbackModel: "test/unused", attended },
+      options: { ...withLogging, fallbackModel: "test/unused", backupModel: "test/backup", attended },
       answer: ["", "", verdict("allow")],
     })
     const event = await evaluate({ resources: [command] })
@@ -464,6 +466,66 @@ test("Quick falls back to Full and an empty Full answer never reaches a third mo
     const current = await status("s")
     assert.equal(current.reviews?.[0].passes, "Quick → Full")
     assert.doesNotMatch(JSON.stringify(current) + JSON.stringify(entry), /unused|fallback|retry/i)
+  }
+})
+
+test("after a Quick timeout, the backup uses the same file permissions and records its own verdict", async (t) => {
+  const options = {
+    ...withLogging, attended: true, quickModel: "test/quick", fullModel: "test/full", backupModel: "other/backup#low",
+    timeoutMs: 150, backupTimeoutMs: 300,
+  }
+  const stall = () => {
+    t.mock.timers.tick(options.timeoutMs)
+    return new Promise<never>(() => {})
+  }
+  const sessionID = "quick-timeout"
+  writeFileSync(join(home, "backup-test.js"), "permittedFixture()")
+  writeFileSync(join(home, "restricted.js"), "restrictedFixture()")
+  const { evaluate, status, models, prompts } = await load({
+    options,
+    rules: [ALLOW_ALL, { action: "read", resource: "restricted.js", effect: "ask" }],
+    answer: [stall, readFilesRequest(["backup-test.js", "restricted.js"]), verdict("deny")],
+  })
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  assert.deepEqual(await status(), options)
+  assert.equal((await evaluate({ sessionID })).effect, "deny")
+  assert.deepEqual(models, ["quick", "backup", "backup"])
+  assert.equal(evidenceIn(prompts[1]).findings, undefined)
+  assert.deepEqual(evidenceIn(prompts[2]).findings?.map(({ result }) => result), ["permittedFixture()", null])
+  const [entry] = logFor(sessionID)
+  assert.equal(entry.judge, options.backupModel)
+  assert.equal(entry.model, options.fullModel)
+  assert.equal(entry.steps[0].escalation, "timed out")
+  assert.equal(entry.steps[1].backup, true)
+  assert.deepEqual(entry.fileRequests, [
+    { step: 2, path: "backup-test.js", status: "ok" },
+    { step: 2, path: "restricted.js", status: "failed", reason: "permission" },
+  ])
+  const current = await status(sessionID)
+  assert.equal(current.reviews?.[0].passes, "Quick → Backup")
+  assert.match(current.reviews?.[0].detail ?? "", /Quick timed out.*1 unavailable/)
+  assert.doesNotMatch(JSON.stringify(current), /backup-test|restricted\.js|Fixture|Reason to deny/)
+  assert.doesNotMatch(JSON.stringify(entry), /Fixture/)
+})
+
+test("when both Full models time out the call asks or denies unattended", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const stall = () => {
+    t.mock.timers.tick(180_000)
+    return new Promise<never>(() => {})
+  }
+  for (const attended of [true, false]) {
+    const { evaluate, models, status } = await load({
+      options: { ...fullOnly, attended, fullModel: "test/full", backupModel: "test/backup" },
+      answer: [stall, stall, verdict("allow")],
+    })
+    const event = await evaluate({})
+    assert.equal(event.effect, attended ? "ask" : "deny")
+    assert.match(event.message ?? "", /test\/backup: no answer within 180000 ms/)
+    assert.deepEqual(models, ["full", "backup"])
+    const current = (await status("s")).reviews?.[0]
+    assert.equal(current?.effect, event.effect)
+    assert.equal(current?.detail, "Full timed out · Backup timed out")
   }
 })
 

@@ -1,4 +1,4 @@
-// One time limit for all the steps of a review, so that no slow step can hold a call for ever.
+// A deadline bounds a group of requests even if a provider ignores cancellation.
 
 export interface Deadline {
   /** Aborts when the time is up. */
@@ -11,21 +11,21 @@ export interface Deadline {
 
 export function startDeadline(timeoutMs: number): Deadline {
   const controller = new AbortController()
+  const expired = Symbol("expired")
   let timer: ReturnType<typeof setTimeout> | undefined
-  const expiry = new Promise<void>((expire) => {
+  const expiry = new Promise<typeof expired>((expire) => {
     timer = setTimeout(() => {
-      // First, so that the message names the deadline and not the abort it causes.
-      expire()
+      // An abort listener can return an approval synchronously. Settle the race first.
+      expire(expired)
       controller.abort()
     }, timeoutMs)
   })
   return {
     signal: controller.signal,
-    hold: (work, failure) => {
-      const expired = expiry.then((): never => {
-        throw new Error(`${failure} within ${timeoutMs} ms`)
-      })
-      return Promise.race([work, expired])
+    hold: async (work, failure) => {
+      const result = await Promise.race([expiry, work])
+      if (result === expired) throw new Error(`${failure} within ${timeoutMs} ms`)
+      return result
     },
     clear: () => clearTimeout(timer),
   }

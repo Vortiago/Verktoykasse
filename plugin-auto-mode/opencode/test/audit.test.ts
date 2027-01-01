@@ -80,6 +80,25 @@ test("a scored approval can differ from the enforced decision", (t) => {
   assert.match(stdout, /critical risk · high authorisation · model: allow/)
 })
 
+test("the report distinguishes both model timeouts and names the backup only in details", (t) => {
+  const quick = { stage: "quick" }
+  const full = { stage: "full" }
+  const backup = { ...full, backup: true, model: "other/backup#low" }
+  const run = report(t, [
+    { ...denial, steps: [quick, backup, backup], judge: backup.model },
+    { ...denial, steps: [quick, full, full, backup], judge: backup.model },
+    { ...denial, steps: [full, backup], judge: backup.model },
+    { ...call, effect: "ask", steps: [full, backup], failure: "private error", detail: "Timed out" },
+  ])
+  const { stdout } = run()
+  assert.match(stdout, /Quick → Backup +0 +1 +0/)
+  assert.match(stdout, /Quick → Full → Backup +0 +1 +0/)
+  assert.match(stdout, /Applied · Full → Backup +0 +1 +0/)
+  assert.match(stdout, /Backup: no verdict +0 +0 +1/)
+  assert.doesNotMatch(stdout, /other\/backup|private/)
+  assert.match(run("deny").stdout, /other\/backup#low · low risk/)
+})
+
 test("detail previews hide credentials, provider errors and terminal control characters in old logs", (t) => {
   const run = report(t, [
     { ...call, resources: ["node task --token private-value"], effect: "ask", failure: "quoted prompt", detail: "Timed out" },

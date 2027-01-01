@@ -52,6 +52,34 @@ or `provider/model#effort`. Set `quickModel` to `null` to use Full alone.
 After **3 denials in a row or 20 in a session**, OpenCode asks you about
 the current call. Choose **Allow once** to approve only that call.
 
+### Backup on timeout
+
+By default, Auto mode uses no backup. To let another model take over, add
+these settings to `options`. Replace `provider/model` with a model you trust.
+
+```json
+{
+  "backupModel": "provider/model",
+  "timeoutMs": 180000,
+  "backupTimeoutMs": 180000
+}
+```
+
+Quick and Full share the primary time limit. If it expires while either
+model is answering, Auto mode cancels that request and runs Full on the
+backup model. The backup gets a fresh time limit. With a backup, both
+limits default to three minutes. An explicit `timeoutMs` still applies.
+
+**The backup provider receives the Full prompt**, including your messages,
+notes, the proposed call and any results Full already requested. It can
+charge for each request, including follow-up requests after a read.
+The same permissions and five-request limit apply across both models.
+
+Refusals, denials, invalid answers, provider errors and slow local reads
+do not trigger the backup. If the backup gives no verdict, Auto mode asks
+you or denies the call unattended. The activity dialog and decision history
+show when the backup runs. Set `backupModel` to `null` to disable it.
+
 ## Decision history
 
 `logging` defaults to `false` in `enforce` mode and `true` in `log` mode.
