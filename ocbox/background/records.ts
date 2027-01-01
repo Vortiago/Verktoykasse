@@ -77,6 +77,8 @@ export async function save(path: string, value: object, options?: { durable: tru
   }
 }
 
+export class ThreadLockBusy extends Error {}
+
 export async function locked<T>(path: string, operation: () => Promise<T>, attempts = 40) {
   // Share the launcher's lock with sends and resolution.
   for (let attempt = 0; attempt < attempts; attempt++) {
@@ -93,5 +95,5 @@ export async function locked<T>(path: string, operation: () => Promise<T>, attem
     }
     await delay(25)
   }
-  throw new Error("Another thread update is pending")
+  throw new ThreadLockBusy("Another thread update is pending")
 }

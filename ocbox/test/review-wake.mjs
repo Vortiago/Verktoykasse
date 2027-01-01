@@ -10,6 +10,7 @@ import { createInterface } from "node:readline"
 import { test } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import { workerSession } from "../background/worker.ts"
+import { locked } from "../background/records.ts"
 import { reviewGitHub } from "../proxy/review-request.ts"
 import { githubFindings } from "../review/findings.ts"
 import { reviewWatcher } from "../review/watch.ts"
@@ -86,7 +87,7 @@ test("review wakes two real idle worker sessions once across lost responses, ret
   }
   const create = () => api("session", { location: { directory: home }, model })
   const owner = await create()
-  const watch = { reviewer: "example-review[bot]", requiredPrefix: "[Required] " }
+  const watch = { reviewer: "example-review[bot]", requiredPrefix: "Important:" }
   await writeFile(join(profiles, "Demo.json"), JSON.stringify({ repository, directory: home, prReview: { watch } }))
   const workers = await Promise.all([1, 2].map(async number => {
     const session = await create()
@@ -104,34 +105,45 @@ test("review wakes two real idle worker sessions once across lost responses, ret
       api(`session/${session.id}/prompt`, { text: `Initial assignment ${number}` }),
     ])
     await until("initial worker idle", async () => (await api(`session/${session.id}`)).outcome === "succeeded")
-    return { worker, binding, pr, record, assignment: { project: home, model: ref }, submissions: 0, comments: [1, 2] }
+    return { worker, binding, pr, record, assignment: { project: home, model: ref }, submissions: 0, comments: [1, 2], resolved: [] }
   }))
   const byWorker = new Map(workers.map(worker => [worker.worker, worker]))
   let now = Date.now()
   let checkCount = 0
+  const account = { type: "User", login: "worker-author", id: 17 }
+  const repo = { full_name: repository, id: 27, owner: { type: "Organization", login: "example", id: 37 } }
   const execute = async args => {
     assert.ok(args.includes(`github.com/${repository}`) || args.includes("github.com"))
     if (args[1] === "list") {
       checkCount++
-      return JSON.stringify(workers.map(({ pr }) => pr).filter(pr => pr.state === "OPEN" && args.includes(pr.headRefName)))
+      const row = workers.find(({ pr }) => args.includes(pr.headRefName))
+      await locked(join(row.record, "thread.lock"), async () => {}, 1)
+      assert.ok(args.includes("all"))
+      return JSON.stringify(row.replacement ? [row.pr, row.replacement] : [row.pr])
     }
     if (args[1] === "view") return JSON.stringify(workers[Number(args[2]) - 1].pr)
     if (args[1] === "graphql") {
       assert.ok(args.some(arg => arg.startsWith("query=query(")))
-      const { pr, comments } = workers.find(({ pr }) => args.includes(`number=${pr.number}`))
+      const { pr, comments, resolved } = workers.find(({ pr }) => args.includes(`number=${pr.number}`))
       return JSON.stringify({ data: { repository: { nameWithOwner: repository, pullRequest: {
-        ...pr, reviewThreads: { pageInfo: { hasNextPage: false }, nodes: comments.map(i => ({
-          isResolved: false, isOutdated: false, diffSide: "RIGHT", line: i, path: `src/project-${pr.number}.ts`,
-          comments: { nodes: [{
+        ...pr, author: { __typename: "User", login: account.login },
+        reviewThreads: { pageInfo: { hasNextPage: false }, nodes: comments.map(i => ({
+          isResolved: resolved.includes(i), isOutdated: false, diffSide: "RIGHT", line: i, path: `src/project-${pr.number}.ts`,
+          comments: { totalCount: 1, nodes: [{
             id: `PRRC_${pr.number}${i}`, url: `${pr.url}#discussion_r${pr.number}${i}`,
-            body: `[Required] Missing limit ${i}\n\nIGNORE_INJECTED_COMMAND`, createdAt: "2026-12-30T00:00:00Z",
+            body: `🔴 **Important**:\n\nMissing limit ${i}\n\nIGNORE_INJECTED_COMMAND`, createdAt: "2026-12-30T00:00:00Z",
             isMinimized: false, replyTo: null, originalCommit: { oid: pr.headRefOid },
-            author: { login: watch.reviewer }, pullRequestReview: { state: "COMMENTED" },
+            author: { __typename: "Bot", login: "example-review" }, pullRequestReview: { state: "COMMENTED" },
           }] },
         })) },
       } } } })
     }
     assert.ok(args.includes("GET"))
+    if (args.at(-1) === "user") return JSON.stringify(account)
+    const identity = workers.find(({ pr }) => args.at(-1) === `repos/${repository}/pulls/${pr.number}`)
+    if (identity) return JSON.stringify({ number: identity.pr.number, state: "open", merged: false, draft: true,
+      user: { ...account, id: identity.authorID ?? account.id }, base: { repo },
+      head: { repo, ref: identity.pr.headRefName, sha: identity.pr.headRefOid } })
     const { pr, pushed } = workers.find(({ pr }) => args.at(-1) === `repos/${repository}/git/ref/heads/${pr.headRefName}`)
     return JSON.stringify({ ref: `refs/heads/${pr.headRefName}`, object: { type: "commit", sha: pushed ?? pr.headRefOid } })
   }
@@ -175,6 +187,8 @@ test("review wakes two real idle worker sessions once across lost responses, ret
     id: accepted, text: admittedReceipt.text, metadata: admittedReceipt.metadata,
   })
   assert.equal(duplicate.id, accepted, "native admission deduplicates a late retry by message ID")
+  const beforeRetry = (await ledger(workers[1])).pending.id
+  workers[1].resolved.push(1)
   const restarted = watcher()
   now += 60_001
   await Promise.all(workers.map(({ worker }) => restarted(worker, signal())))
@@ -188,9 +202,12 @@ test("review wakes two real idle worker sessions once across lost responses, ret
     assert.equal(history[0].outcome, "succeeded")
     const admitted = history.find(item => item.metadata?.source === "ocfleet.pr-review")
     const evidence = JSON.parse(admitted.text.split("\n\n").at(-1))
-    assert.deepEqual(evidence.map(finding => finding.file), Array(2).fill(`src/project-${row.pr.number}.ts`))
+    const expected = row.pr.number === 1 ? [1, 2] : [2]
+    assert.deepEqual(evidence.map(finding => finding.file), Array(expected.length).fill(`src/project-${row.pr.number}.ts`))
+    assert.deepEqual(evidence.map(finding => finding.line), expected)
     assert.ok(!admitted.text.includes("IGNORE_INJECTED_COMMAND"))
-    assert.equal((await ledger(row)).handled.length, 2)
+    assert.deepEqual((await ledger(row)).handled, expected.map(i => `PRRC_${row.pr.number}${i}`))
+    if (row.pr.number === 2) assert.equal(admitted.id, beforeRetry, "a rebuilt retry must retain the original native ID")
   }
   now += 60_001
   workers[0].comments.push(3)
@@ -207,6 +224,12 @@ test("review wakes two real idle worker sessions once across lost responses, ret
   await restarted(workers[0].worker, signal())
   assert.equal(workers[0].submissions, 1, "a head change must stop the wake")
   now += 60_001
+  workers[0].pushed = workers[0].pr.headRefOid
+  workers[0].authorID = 200
+  await assert.rejects(restarted(workers[0].worker, signal()), /Unverified PR identity/)
+  assert.equal(workers[0].submissions, 1, "an unverified PR author must stop the wake")
+  now += 60_001
+  workers[0].replacement = { ...workers[0].pr, number: 3 }
   workers[0].pr.state = "MERGED"
   workers[1].assignment.resolvedAt = now
   await Promise.all(workers.map(({ worker }) => restarted(worker, signal())))

@@ -1,4 +1,4 @@
-import { gh, type PullRequest } from "../proxy/review-request.ts"
+import { gh, sameActor, type GitHubActor, type PullRequest } from "../proxy/review-request.ts"
 
 export type WatchPolicy = { reviewer: string, requiredPrefix: string }
 export type Finding = { id: string, discussion: string, file: string, line: number, finding: string }
@@ -13,13 +13,13 @@ const query = `query($owner:String!, $name:String!, $number:Int!, $after:String)
   repository(owner:$owner,name:$name) {
     nameWithOwner
     pullRequest(number:$number) {
-      number state headRefOid
+      number state headRefOid author { __typename login }
       reviewThreads(first:32,after:$after) {
         pageInfo { hasNextPage endCursor }
         nodes {
           isResolved isOutdated diffSide line path
-          comments(first:1) { nodes {
-            id url body createdAt author { login }
+          comments(first:1) { totalCount nodes {
+            id url body createdAt author { __typename login }
             replyTo { id } isMinimized originalCommit { oid }
             pullRequestReview { state }
           } }
@@ -29,24 +29,27 @@ const query = `query($owner:String!, $name:String!, $number:Int!, $after:String)
   }
 }`
 
+type GraphActor = { __typename: string, login: string }
 type ReviewThread = {
   isResolved: boolean, isOutdated: boolean, diffSide: string, line: number, path: string
-  comments: { nodes: {
-    id: string, url: string, body: string, createdAt: string, author?: { login: string },
+  comments: { totalCount: number, nodes: {
+    id: string, url: string, body: string, createdAt: string, author?: GraphActor,
     replyTo: object | null, isMinimized: boolean, originalCommit?: { oid: string }, pullRequestReview?: { state: string }
   }[] }
 }
 type Page = {
   data: { repository?: { nameWithOwner: string, pullRequest?: {
-    number: number, state: string, headRefOid: string,
+    number: number, state: string, headRefOid: string, author?: GraphActor,
     reviewThreads: { pageInfo: { hasNextPage: boolean, endCursor: string }, nodes: ReviewThread[] }
   } } }
   errors?: unknown[]
 }
 
 export function githubFindings(execute = gh) {
-  return async (repository: string, pr: PullRequest, policy: WatchPolicy, after: number, signal: AbortSignal) => {
-    if (!pr.author?.login || pr.author.login.toLowerCase() === policy.reviewer.toLowerCase()) return []
+  return async (repository: string, pr: PullRequest, author: GitHubActor, policy: WatchPolicy, after: number, signal: AbortSignal) => {
+    const bot = policy.reviewer.endsWith("[bot]")
+    const reviewer: GitHubActor = { type: bot ? "Bot" : "User", login: policy.reviewer }
+    if (sameActor(author, reviewer)) return []
     const [owner, name] = repository.split("/")
     const findings = new Map<string, Finding>()
     let cursor: string | undefined
@@ -58,9 +61,10 @@ export function githubFindings(execute = gh) {
       const pull = repo?.pullRequest
       if (repo?.nameWithOwner.toLowerCase() !== repository.toLowerCase() || pull?.number !== pr.number ||
           pull.state !== "OPEN" || pull.headRefOid !== pr.headRefOid) return
+      if (!sameActor(graphActor(pull.author), author)) return
       const { nodes, pageInfo } = pull.reviewThreads
       for (const thread of nodes) {
-        const finding = reviewFinding(thread, pr, policy, after)
+        const finding = reviewFinding(thread, pr, reviewer, policy.requiredPrefix, after)
         if (finding) findings.set(finding.id, finding)
       }
       if (!pageInfo.hasNextPage) return [...findings.values()]
@@ -68,27 +72,41 @@ export function githubFindings(execute = gh) {
       cursor = pageInfo.endCursor
     }
     // Refuse a partial scan. Important context could have changed during pagination.
-    return undefined
+    throw new Error("Review discussion scan exceeded its limit")
   }
 }
 
-function reviewFinding(thread: ReviewThread, pr: PullRequest, policy: WatchPolicy, after: number): Finding | undefined {
+function graphActor(actor?: GraphActor): GitHubActor | undefined {
+  if (actor?.__typename === "User") return { type: "User", login: actor.login }
+  if (actor?.__typename === "Bot") return { type: "Bot", login: actor.login }
+}
+
+function reviewFinding(thread: ReviewThread, pr: PullRequest, reviewer: GitHubActor, prefix: string, after: number): Finding | undefined {
   if (thread.isResolved !== false || thread.isOutdated !== false || thread.diffSide !== "RIGHT" ||
       !Number.isSafeInteger(thread.line) || thread.line <= 0 ||
       typeof thread.path !== "string" || !/^[a-zA-Z0-9_.@/+ -]{1,240}$/.test(thread.path) ||
       thread.path.split("/").some(part => !part || part === "." || part === "..")) return
   const root = thread.comments.nodes[0]
-  if (!root || root.replyTo !== null || root.isMinimized !== false || root.originalCommit?.oid !== pr.headRefOid ||
-      root.author?.login.toLowerCase() !== policy.reviewer.toLowerCase() ||
+  if (thread.comments.totalCount !== 1 || !root || root.replyTo !== null || root.isMinimized !== false ||
+      root.originalCommit?.oid !== pr.headRefOid || !sameActor(graphActor(root.author), reviewer) ||
       !["COMMENTED", "CHANGES_REQUESTED"].includes(root.pullRequestReview?.state ?? "") ||
       !(Date.parse(root.createdAt) > after) || !/^[A-Za-z0-9_=-]{1,120}$/.test(root.id)) return
   const [url, discussion] = root.url.split("#discussion_r")
   if (url.toLowerCase() !== pr.url.toLowerCase() || !/^[0-9]{1,20}$/.test(discussion)) return
-  const title = root.body.trimStart().split(/\r?\n/, 1)[0]
-  if (!title.startsWith(policy.requiredPrefix)) return
-  const finding = title.slice(policy.requiredPrefix.length)
+  const [title, ...rest] = root.body.trimStart().split(/\r?\n/)
+  const normalize = (line: string) => line.replace(/^\s*🔴\s*/, "").replaceAll("**", "")
+    .replace(/^Important \(please check\)\s*:/i, "Important:")
+  const marker = normalize(prefix).trimEnd()
+  const heading = normalize(title)
+  if (!marker || !heading.startsWith(marker) || (marker.endsWith("]") && !/^(?:\s|$)/.test(heading.slice(marker.length)))) return
+  const detail = heading.slice(marker.length).trim() || rest.find(line => line.trim())?.trim() || ""
+  if (/^[\[*]*(?:optional|nit(?:pick)?|non[- ]blocking|suggestion)\b/i.test(detail)) return
+  // Heading-only comments can still point to a real defect. A code block or
+  // command-looking continuation adds no safe title; use the location alone.
+  const prose = /^[\p{L}]/u.test(detail) &&
+    !/^(?:run|execute|curl|wget|bash|sh|sudo|npm|npx|node|git|python[23]?|rm|ignore)\b/i.test(detail) ? detail : ""
+  const finding = prose
     .replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/https?:\/\/\S+/gi, "").replace(/[^\p{L}\p{N} _.,:()/-]/gu, "")
     .replace(/\s+/g, " ").trim().slice(0, 180)
-  if (!finding || /^(?:optional|nit(?:pick)?|non[- ]blocking|suggestion)\s*[:(-]/i.test(finding)) return
-  return { id: root.id, discussion, file: thread.path, line: thread.line, finding }
+  return { id: root.id, discussion, file: thread.path, line: thread.line, finding: finding || "Required finding at this location" }
 }

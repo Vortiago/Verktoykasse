@@ -25,6 +25,7 @@ async function fixture(t: TestContext, suffix = "00000001", number = 17) {
   const pr = {
     number, url: `https://github.com/${repository}/pull/${number}`,
     state: "OPEN", isDraft: true, headRefName: branch, headRefOid: head, isCrossRepository: false,
+    author: { login: "host-account" },
     labels: [] as { name: string }[], reviewRequests: [] as unknown[],
     statusCheckRollup: [] as { name: string, status?: string, conclusion?: string }[],
     reviews: [] as { commit: { oid: string }, state: string, body?: string }[],
@@ -35,17 +36,25 @@ async function fixture(t: TestContext, suffix = "00000001", number = 17) {
   let afterView = () => {}
   let checked = head
   let pushed = head
+  const account = { login: "host-account", id: 21, type: "User" }
+  const repo = { full_name: repository, id: 31, owner: { login: "example", id: 41, type: "Organization" } }
+  const rest = { number, state: "open", draft: true, merged: false, user: { ...account }, base: { repo },
+    head: { repo: { ...repo, owner: { ...repo.owner } }, ref: branch, sha: head } }
+  const history = [pr]
   const gh = reviewGitHub(async args => {
     calls.push(args)
     if (args[1] === "list") {
       if (unavailable) throw new Error("Fixture GitHub read failed")
-      return JSON.stringify([pr])
+      assert.ok(args.includes("all"))
+      return JSON.stringify(history)
     }
     if (args[1] === "view") {
       const snapshot = JSON.stringify(pr)
       afterView()
       return snapshot
     }
+    if (args.at(-1) === `repos/${repository}/pulls/${number}`) return JSON.stringify(rest)
+    if (args.at(-1) === "user") return JSON.stringify(account)
     if (args.includes("GET")) return JSON.stringify({ ref: `refs/heads/${branch}`, object: { sha: pushed, type: "commit" } })
     if (lost) throw new Error("Fixture lost the GitHub response")
     return "[]"
@@ -56,7 +65,7 @@ async function fixture(t: TestContext, suffix = "00000001", number = 17) {
       assert.equal(expectedBranch, branch)
       return expectedHead === checked
     }, async () => current)
-  return { request, approve, record, calls, pr, current,
+  return { request, approve, record, calls, pr, current, rest, history,
     loseResponse: () => { lost = true },
     setUnavailable: (value: boolean) => { unavailable = value },
     changeDuringView: (action: () => void) => { afterView = action },
@@ -83,6 +92,44 @@ test("only authorised workers can request one review each, including simultaneou
     assert.deepEqual(mutations(calls), [["api", "--hostname", "github.com", "--method", "POST",
       `repos/example/project/issues/${number}/labels`, "--raw-field", "labels[]=example-review"]])
   }
+})
+
+test("labels require the real same-repository head and the repository owner or verified account as PR author", async t => {
+  for (const field of ["repository ID", "repository owner", "foreign author", "actor type", "unverified login", "draft state", "replacement"]) {
+    await t.test(field, async t => {
+      const worker = await fixture(t)
+      await worker.approve()
+      if (field === "repository ID") worker.rest.head.repo.id++
+      if (field === "repository owner") worker.rest.head.repo.owner.id++
+      if (field === "foreign author") worker.rest.user.id++
+      if (field === "actor type") worker.rest.user.type = "Bot"
+      if (field === "unverified login") worker.rest.user.login = "someone-else"
+      if (field === "draft state") worker.rest.draft = false
+      if (field === "replacement") worker.history.push({ ...worker.pr, number: 16, state: "MERGED" })
+      assert.equal(await worker.request(head, signal()), "ineligible")
+      assert.deepEqual(mutations(worker.calls), [])
+    })
+  }
+  await t.test("personal repository owner can be verified without looking up the host account", async t => {
+    const worker = await fixture(t)
+    await worker.approve()
+    const owner = { login: "example", id: 41, type: "User" }
+    worker.pr.author.login = owner.login
+    worker.rest.user = owner
+    worker.rest.head.repo.owner = owner
+    worker.rest.base.repo.owner = owner
+    assert.equal(await worker.request(head, signal()), "requested")
+    assert.ok(!worker.calls.some(args => args.at(-1) === "user"))
+  })
+  await t.test("a previously watched PR blocks a replacement even when omitted from the list", async t => {
+    const worker = await fixture(t)
+    await worker.approve()
+    await writeFile(join(worker.record, "pr-review-delivery.json"), JSON.stringify({
+      binding: worker.current.thread, repository, pr: 16, closed: true,
+    }))
+    assert.equal(await worker.request(head, signal()), "ineligible")
+    assert.deepEqual(mutations(worker.calls), [])
+  })
 })
 
 test("changed head, ownership, session, container, fork or draft state cannot authorise a label", async t => {

@@ -147,7 +147,8 @@ OPENCODE_SESSION_ID=ses_owner OCBOX_SESSION=ses_thread \
 In the profiled worker, run `ocfleet-web request-review` after pushing the
 current commit. It takes no repository, PR, or label arguments. The host looks
 up the open same-repository draft for the assigned branch, verifies the
-original thread and pushed commit, then skips an existing label, pending
+original thread, pushed commit and author (repository owner or authenticated
+host GitHub account), then skips an existing label, pending
 review request, matching check that was not skipped, or submitted review on
 that commit. Empty `COMMENTED` review records do not count. The label
 is attempted at most once per PR, even if the write response is lost. Use the
@@ -163,7 +164,9 @@ To opt in, add a `watch` object to the same `prReview` profile:
 ```
 
 Use the reviewer's exact GitHub login and the prefix it puts on the first
-line of **required** findings. Then run `allow-pr-review` for the assignment,
+line of **required** findings. For a bot, use the `name[bot]` spelling.
+`"requiredPrefix": "Important:"` also accepts `Important (please check):`
+and `🔴 **Important**:`. Then run `allow-pr-review` for the assignment,
 even if review requests were already approved. For a new assignment, a
 host launcher call from the owner can opt in at launch instead:
 
@@ -179,8 +182,10 @@ While the ocfleet **host plugin** is loaded, it checks approved assignments
 about once a minute. The owner can stay idle and the background reports
 process can stay off. The watcher wakes only the original idle worker, with
 its existing model, effort and permissions. It uses unresolved inline
-findings anchored to the exact pushed commit. Replies, nits, outdated
-threads, approval summaries and status comments do not wake a worker.
+findings anchored to the exact pushed commit. The PR author must be the
+repository owner or the verified host GitHub account. Replies, answered
+discussions, nits, outdated threads, approval summaries and status comments
+do not wake a worker.
 Each prompt contains a batch of up to eight file and line references with
 short finding titles as untrusted evidence. Review conversations remain
 on GitHub for the owner to inspect and reply to.

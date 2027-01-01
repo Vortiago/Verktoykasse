@@ -5,14 +5,14 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { hostAPI } from "../background/host.ts"
-import { locked, optional, recordFile, sameBinding, save, state, threadRecord, workerID, type Binding } from "../background/records.ts"
+import { locked, optional, recordFile, sameBinding, save, state, threadRecord, ThreadLockBusy, workerID, type Binding } from "../background/records.ts"
 import { connectWorker, WorkerResponse } from "../background/worker.ts"
 import { isWorkerModel } from "../model-ref.ts"
-import { headPattern, matches, policyFile, repositoryPattern, reviewGitHub, verifyCheckout } from "../proxy/review-request.ts"
+import { headPattern, matches, originalReviewTarget, policyFile, repositoryPattern, reviewDeliveryFile, reviewGitHub,
+  sameActor, verifyCheckout, type GitHubIdentity } from "../proxy/review-request.ts"
 import { githubFindings, watchPolicy, type Finding, type WatchPolicy } from "./findings.ts"
 
 const interval = 60_000
-const ledgerName = "pr-review-delivery.json"
 const maxComments = 512
 const batchSize = 8
 const source = "ocfleet.pr-review"
@@ -21,9 +21,11 @@ const profiles = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
 type Approval = { binding: Binding, repository: string, profile: string, watch: WatchPolicy }
 type Batch = { id: string, head: string, comments: string[] }
 type Ledger = {
-  binding: Binding, repository: string, nextAt: number, pr?: number, closed?: boolean,
+  binding: Binding, repository: string, nextAt: number, pr?: number, author?: GitHubIdentity, closed?: boolean,
   handled: string[], pending?: Batch
 }
+type PollStage = "approval or state" | "PR lookup" | "PR identity" | "worker status" | "admission receipt" |
+  "review findings" | "worker relay" | "checkout verification" | "prompt admission"
 
 const native = {
   github: reviewGitHub(), findings: githubFindings(), verify: verifyCheckout,
@@ -32,7 +34,7 @@ const native = {
 }
 
 export function reviewWatcher(deps = native) {
-  return async (worker: string, signal: AbortSignal) => {
+  return async (worker: string, signal: AbortSignal, phase: (stage: PollStage) => void = () => {}) => {
     if (!workerID.test(worker)) return
     const record = join(deps.state, worker)
     const readApproval = async () => {
@@ -58,14 +60,14 @@ export function reviewWatcher(deps = native) {
     }
 
     if (!await readApproval()) return
-    await locked(join(record, "thread.lock"), async () => {
+    await locked(join(record, "pr-review-poll.lock"), async () => {
       if (signal.aborted) return
       const approved = await readApproval()
       if (!approved) return
       const { binding, repository, model, watch } = approved
       const branch = `ocfleet/${worker.slice(6)}`
-      const path = join(record, ledgerName)
-      const raw = await recordFile(record, ledgerName)
+      const path = join(record, reviewDeliveryFile)
+      const raw = await recordFile(record, reviewDeliveryFile)
       const ledger: Ledger = raw ? JSON.parse(raw) : { binding, repository, nextAt: 0, handled: [] }
       if (!sameBinding(ledger.binding, binding) || ledger.repository !== repository || ledger.closed ||
           !Array.isArray(ledger.handled) || ledger.handled.length >= maxComments || ledger.nextAt > deps.now()) return
@@ -74,6 +76,7 @@ export function reviewWatcher(deps = native) {
       ledger.nextAt = deps.now() + interval
       await persist()
       const github = deps.github
+      phase("PR lookup")
       const pulls = ledger.pr
         ? [await github.view(repository, ledger.pr, signal, false)]
         : await github.list(repository, branch, signal, false)
@@ -87,78 +90,123 @@ export function reviewWatcher(deps = native) {
       }
       const head = pr.headRefOid
       if (!headPattern.test(head) || !matches(pr, repository, branch, head) || (ledger.pr && ledger.pr !== pr.number)) return
+      phase("PR identity")
+      const author = await github.author(repository, pr, signal)
+      if (!author || (ledger.author && (ledger.author.id !== author.id || !sameActor(ledger.author, author)))) {
+        throw new Error("Unverified PR identity")
+      }
+      phase("worker status")
       const connection = await deps.connect(binding, signal)
       if (!sameModel(connection.data, model)) return
-      if (!ledger.pr) {
-        ledger.pr = pr.number
-        await persist()
+      if (!ledger.pr || !ledger.author) {
+        const bound = await locked(join(record, "thread.lock"), async () => {
+          if (!await originalReviewTarget(record, binding, repository, pr.number) ||
+              JSON.stringify(await readApproval()) !== JSON.stringify(approved)) return false
+          ledger.pr = pr.number
+          ledger.author = author
+          await persist()
+          return true
+        }, 1)
+        if (!bound) return
       }
-      const settleBatch = async (batch: Batch) => {
-        ledger.handled.push(...batch.comments)
+      const settleBatch = async (comments: string[]) => {
+        ledger.handled.push(...comments)
         delete ledger.pending
         await persist()
       }
-      if (ledger.pending && await received(connection, ledger.pending.id, binding.session)) await settleBatch(ledger.pending)
+      if (ledger.pending) {
+        phase("admission receipt")
+        const accepted = await received(connection, ledger.pending, pr.number)
+        if (accepted) await settleBatch(accepted)
+      }
+      phase("worker status")
       if (!await idle(connection)) return
 
-      const found = await deps.findings(repository, pr, watch, approved.lastResolvedAt, signal)
+      phase("review findings")
+      const found = await deps.findings(repository, pr, author, watch, approved.lastResolvedAt, signal)
       if (!found) return
       let pending = ledger.pending
-      // Do not replay a batch changed by a push, dismissal or resolution while delivery was uncertain.
-      if (pending && (pending.head !== head || !pending.comments.every(id => found.some(row => row.id === id)))) {
-        await settleBatch(pending)
-        return
+      // A changed batch keeps its original native ID, so even a late receipt
+      // for the original body cannot cause a second turn. Use only live findings.
+      const remaining = pending && pending.head === head ? found.filter(row => pending?.comments.includes(row.id)) : []
+      if (pending && !remaining.length) {
+        await settleBatch(pending.comments)
+        pending = undefined
       }
       const fresh = found.filter(row => !ledger.handled.includes(row.id)).sort((a, b) => a.id.localeCompare(b.id))
-      const findings = pending ? pending.comments.map(id => found.find(row => row.id === id)!)
+      const findings = pending ? remaining
         : fresh.slice(0, Math.min(batchSize, maxComments - ledger.handled.length))
       if (!findings.length) return
+      phase("worker relay")
       if (!await deps.relay(binding, signal)) return
-      const [latest, pushed, verified] = await Promise.all([
+      phase("checkout verification")
+      const [latest, pushed] = await Promise.all([
         github.view(repository, pr.number, signal, false),
         github.branchHead(repository, branch, signal),
-        deps.verify(binding, branch, head, signal),
       ])
-      if (latest.number !== pr.number || !matches(latest, repository, branch, head) || pushed !== head || !verified ||
-          latest.author?.login !== pr.author?.login) return
-      const confirmed = await deps.findings(repository, latest, watch, approved.lastResolvedAt, signal)
+      if (latest.number !== pr.number || !matches(latest, repository, branch, head) || pushed !== head) return
+      phase("PR identity")
+      const latestAuthor = await github.author(repository, latest, signal)
+      if (latestAuthor?.id !== author.id || !sameActor(latestAuthor, author)) throw new Error("Unverified PR identity")
+      phase("review findings")
+      const confirmed = await deps.findings(repository, latest, author, watch, approved.lastResolvedAt, signal)
       if (!confirmed || !findings.every(row => confirmed.some(current => JSON.stringify(current) === JSON.stringify(row)))) return
-      const final = await deps.connect(binding, signal)
-      if (!sameModel(final.data, model) || !await idle(final) ||
-          JSON.stringify(await readApproval()) !== JSON.stringify(approved)) return
-      signal.throwIfAborted()
-      if (!pending) {
-        const comments = findings.map(row => row.id)
-        const digest = createHash("sha256").update(JSON.stringify([binding, repository, pr.number, head, comments])).digest("hex")
-        pending = { id: `msg_${digest}`, head, comments }
-        ledger.pending = pending
-        await persist()
-      }
-      const { data } = await final.prompt(prompt(pending, pr.number, findings))
-      if (data.id === pending.id && data.sessionID === binding.session) await settleBatch(pending)
+      // All remote polling is over. Share the launcher lock only for the final
+      // local verification and admission, so a poll cannot stall user sends.
+      await locked(join(record, "thread.lock"), async () => {
+        phase("worker status")
+        const final = await deps.connect(binding, signal)
+        if (!sameModel(final.data, model) || !await idle(final)) return
+        phase("checkout verification")
+        if (!await deps.verify(binding, branch, head, signal) ||
+            JSON.stringify(await readApproval()) !== JSON.stringify(approved) ||
+            !await originalReviewTarget(record, binding, repository, pr.number)) return
+        signal.throwIfAborted()
+        if (pending) {
+          phase("admission receipt")
+          const accepted = await received(final, pending, pr.number)
+          if (accepted) return settleBatch(accepted)
+        } else {
+          const comments = findings.map(row => row.id)
+          const digest = createHash("sha256").update(JSON.stringify([binding, repository, pr.number, head, comments])).digest("hex")
+          pending = { id: `msg_${digest}`, head, comments }
+          ledger.pending = pending
+          await persist()
+        }
+        phase("prompt admission")
+        const { data } = await final.prompt(prompt(pending, pr.number, findings))
+        if (data.id !== pending.id || data.sessionID !== binding.session) throw new Error("Unverified prompt admission")
+        phase("admission receipt")
+        const accepted = await received(final, pending, pr.number)
+        if (accepted) await settleBatch(accepted)
+      }, 1)
     }, 1)
   }
 }
 
 type Connection = Awaited<ReturnType<typeof connectWorker>>
-type Receipt = { id: string, type: string, sessionID?: string, metadata?: { source?: string },
-  payload?: { metadata?: { source?: string } } }
+type ReceiptMetadata = { source?: string, head?: string, pr?: number, comments?: { id: string }[] }
+type Receipt = { id: string, type: string, sessionID?: string, metadata?: ReceiptMetadata,
+  payload?: { metadata?: ReceiptMetadata } }
 
-async function received(connection: Connection, id: string, session: string) {
+async function received(connection: Connection, batch: Batch, pr: number) {
+  const { id } = batch
+  const from = (item: Receipt, metadata?: ReceiptMetadata) => {
+    const comments = metadata?.comments?.map(comment => comment.id)
+    if (item.id !== id || (item.sessionID !== undefined && item.sessionID !== connection.data.id) || item.type !== "user" ||
+        metadata?.source !== source || metadata.head !== batch.head || metadata.pr !== pr ||
+        !comments?.length || !comments.every(comment => batch.comments.includes(comment))) {
+      throw new Error("Unverified review receipt")
+    }
+    return [...new Set(comments)]
+  }
   // Read the queue first: admission can move an item to history between these reads.
   const { data: inbox } = await connection.get<{ data: Receipt[] }>("/inbox")
   const queued = inbox.find(item => item.id === id)
-  if (queued) {
-    if (queued.type !== "user" || queued.payload?.metadata?.source !== source) throw new Error("Unverified review receipt")
-    return true
-  }
+  if (queued) return from(queued, queued.payload?.metadata)
   try {
     const { data } = await connection.get<{ data: Receipt }>(`/message/${id}`)
-    if (data.id !== id || (data.sessionID !== undefined && data.sessionID !== session) ||
-        data.type !== "user" || data.metadata?.source !== source) {
-      throw new Error("Unverified review receipt")
-    }
-    return true
+    return from(data, data.metadata)
   } catch (error) {
     if (error instanceof WorkerResponse && error.status === 404) return false
     throw error
@@ -205,14 +253,27 @@ export function startReviewWatcher() {
   const reconcile = reviewWatcher()
   const run = async () => {
     while (!signal.aborted) {
-      const workers = await optional(readdir(state)).catch(() => undefined)
+      const failures = new Map<PollStage, number>()
+      const workers = await optional(readdir(state)).catch(() => {
+        if (!signal.aborted) console.warn("ocfleet review: could not scan assignment records")
+        return undefined
+      })
       for (const worker of workers ?? []) {
         if (signal.aborted) break
-        await reconcile(worker, AbortSignal.any([signal, AbortSignal.timeout(60_000)])).catch(() => {})
+        let phase: PollStage = "approval or state"
+        try {
+          await reconcile(worker, AbortSignal.any([signal, AbortSignal.timeout(60_000)]), stage => { phase = stage })
+        } catch (error) {
+          if (!signal.aborted && !(error instanceof ThreadLockBusy)) failures.set(phase, (failures.get(phase) ?? 0) + 1)
+        }
       }
+      if (failures.size && !signal.aborted) console.warn(`ocfleet review: retrying failed checks (${[...failures].map(([stage, count]) =>
+        `${stage}: ${count}`).join(", ")})`)
       await delay(interval, undefined, { signal, ref: false })
     }
   }
-  const running = run().catch(() => {})
+  const running = run().catch(() => {
+    if (!signal.aborted) console.warn("ocfleet review: polling stopped unexpectedly")
+  })
   return async () => { stop.abort(); await running }
 }
