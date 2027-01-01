@@ -6,6 +6,7 @@ import { registerDelivery } from "./background/delivery.ts"
 import { registerCoordinator } from "./coordinator/agent.ts"
 import { chatCandidateKey } from "./questions/host.ts"
 import { coordinatorCandidate } from "./questions/state.ts"
+import { startReviewWatcher } from "./review/watch.ts"
 import { launcherPath, registerThreads } from "./threads.ts"
 
 export default Plugin.define({
@@ -36,5 +37,6 @@ export default Plugin.define({
         content: `${instructions}\nRun launcher commands with \`bash '${launcherPath.replaceAll("'", "'\\''")}'\`.`,
       })
     })
+    return startReviewWatcher()
   },
 })

@@ -11,6 +11,13 @@ const historyPages = 3
 const responseLimit = 4 * 1024 * 1024
 const probeAfter = 60_000
 class OversizedResponse extends Error {}
+export class WorkerResponse extends Error {
+  readonly status: number
+  constructor(status: number) {
+    super(`Worker OpenCode returned ${status}`)
+    this.status = status
+  }
+}
 
 export type Message = {
   id: string
@@ -32,13 +39,20 @@ export async function connectWorker(thread: Binding, signal: AbortSignal) {
   const port = stdout.trim()
   if (!/^127\.0\.0\.1:[0-9]{1,5}$/.test(port)) throw new Error("Expected one loopback worker port")
   const password = (await readFile(join(state, thread.worker, "password"), "utf8")).trim()
+  return workerSession(`http://${port}`, password, thread.session, "/workspace", signal)
+}
+
+export async function workerSession(endpoint: string, password: string, sessionID: string, directory: string, signal: AbortSignal) {
   const authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
-  const session = `http://${port}/api/session/${thread.session}`
-  async function get<T>(suffix = "", readSignal = signal): Promise<T> {
-    const response = await fetch(session + suffix, {
-      headers: { authorization }, signal: AbortSignal.any([readSignal, AbortSignal.timeout(5_000)]), redirect: "error",
+  const origin = `${endpoint}/api/session`
+  const session = `/${sessionID}`
+  async function request<T>(path: string, readSignal: AbortSignal, body?: object): Promise<T> {
+    const response = await fetch(origin + path, {
+      method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
+      headers: { authorization, "Content-Type": "application/json" },
+      signal: AbortSignal.any([readSignal, AbortSignal.timeout(5_000)]), redirect: "error",
     })
-    if (!response.ok || !response.body) throw new Error(`Worker OpenCode returned ${response.status}`)
+    if (!response.ok || !response.body) throw new WorkerResponse(response.status)
     const chunks: Uint8Array[] = []
     let bytes = 0
     for await (const chunk of response.body) {
@@ -48,11 +62,18 @@ export async function connectWorker(thread: Binding, signal: AbortSignal) {
     }
     return JSON.parse(Buffer.concat(chunks).toString("utf8"))
   }
+  const get = <T>(suffix = "", readSignal = signal) => request<T>(session + suffix, readSignal)
   const { data } = await get<{ data: {
-    id: string, parentID?: string, title?: string, location: { directory: string }, time: { created: number, archived?: number }
+    id: string, parentID?: string, title?: string, revert?: unknown, outcome?: string,
+    model?: { providerID: string, id: string, variant?: string },
+    location: { directory: string }, time: { created: number, archived?: number, idle?: number }
   } }>()
-  if (data.id !== thread.session || data.location.directory !== "/workspace") throw new Error("Worker session binding changed")
-  return { data, get }
+  if (data.id !== sessionID || data.location.directory !== directory) throw new Error("Worker session binding changed")
+  return {
+    data, get,
+    active: () => request<{ data: Record<string, unknown> }>("/active", signal),
+    prompt: (body: object) => request<{ data: { id: string, sessionID: string } }>(`${session}/prompt`, signal, body),
+  }
 }
 
 export async function readWorker(thread: Binding, signal: AbortSignal, hint: PageHint | undefined, after: number) {

@@ -1,11 +1,8 @@
 // The host owns question records and the first accepted answer.
-import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { once } from "node:events"
 import { lstat, readdir } from "node:fs/promises"
 import { join } from "node:path"
-import { setTimeout as delay } from "node:timers/promises"
-import { binding, optional, recordFile, recordOwner, sameBinding, save, sessionID, state, threadRecord, workerID, type Assignment, type Binding } from "../background/records.ts"
+import { binding, locked, optional, recordFile, recordOwner, sameBinding, save, sessionID, state, threadRecord, workerID, type Assignment, type Binding } from "../background/records.ts"
 import type { Message } from "../background/worker.ts"
 import { checkQuestion } from "./worker/shape.ts"
 
@@ -36,25 +33,6 @@ export type Evidence = { kind: "instruction", messageID: string, text: string } 
 function identity(prefix: string, thread: Binding, key: string) {
   const hash = createHash("sha256").update(JSON.stringify([thread.worker, thread.session, thread.owner, key])).digest("hex")
   return `${prefix}_${hash}`
-}
-
-export async function locked<T>(path: string, operation: () => Promise<T>) {
-  // Use the launcher's lock so answers, retirement and ordinary sends have one order.
-  for (let attempt = 0; attempt < 40; attempt++) {
-    const child = spawn("bash", ["-c", 'exec 8>"$1"; flock -n 8 || exit 75; echo locked; cat >/dev/null', "_", path],
-      { stdio: ["pipe", "pipe", "ignore"] })
-    child.stdin.on("error", () => {}) // A failed lock can close the pipe first.
-    const closed = once(child, "close")
-    try {
-      const ready = await Promise.race([once(child.stdout, "data").then(() => true), closed.then(() => false)])
-      if (ready) return await operation()
-    } finally {
-      child.stdin.end()
-      await closed
-    }
-    await delay(25)
-  }
-  throw new Error("Another thread update is pending")
 }
 
 async function snapshot(thread: Binding) {

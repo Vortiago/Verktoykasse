@@ -11,7 +11,7 @@ readonly model_pattern='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+(/[A-Za-z0-9.
 usage() {
   cat <<'USAGE'
 Usage: bash ocbox.sh build [--project NAME]
-       bash ocbox.sh spawn [--project NAME] [--model PROVIDER/MODEL[#EFFORT]] [--allow-work|--ask-work] [--allow-draft-pr] [--title TITLE] [--request-id ID] [--] [TASK]
+       bash ocbox.sh spawn [--project NAME] [--model PROVIDER/MODEL[#EFFORT]] [--allow-work|--ask-work] [--allow-draft-pr] [--allow-pr-review] [--title TITLE] [--request-id ID] [--] [TASK]
        bash ocbox.sh list [--threads]
        bash ocbox.sh monitor COORDINATOR_SESSION
        bash ocbox.sh reports
@@ -434,7 +434,7 @@ admit_task() {
 
 spawn() {
   local revision record worker container endpoint session model='' changes requested='' branch proxy_port='' allow_work=false
-  local request_id='' receipt='' title='' allow_draft=false
+  local request_id='' receipt='' title='' allow_draft=false review_policy=''
   if [[ ${1:-} == --model ]]; then
     [[ -n ${2:-} ]] || fail 'expected --model provider/model#effort'
     requested=$2
@@ -457,6 +457,12 @@ spawn() {
     allow_draft=true
     shift
   fi
+  if [[ ${1:-} == --allow-pr-review ]]; then
+    [[ -n $profile && ${OPENCODE_SESSION_ID:-} =~ ^ses_[a-zA-Z0-9]+$ ]] ||
+      fail '--allow-pr-review needs an owned restricted project'
+    review_policy=$(pr_review_policy "$profile")
+    shift
+  fi
   if [[ ${1:-} == --title ]]; then
     title=$(thread_title "${2:-}")
     shift 2
@@ -470,7 +476,10 @@ spawn() {
   elif [[ ${1:-} == --* ]]; then fail 'expected a launch option or -- before the task'
   fi
   (( $# <= 1 )) || fail 'expected a single task after launch options'
-  if [[ -n $request_id ]]; then reserve_task "${1:-}"; fi
+  if [[ -n $request_id ]]; then
+    [[ -z $review_policy ]] || fail 'use allow-pr-review after a launch with --request-id'
+    reserve_task "${1:-}"
+  fi
   # Podman keeps inherited descriptors open for the lifetime of the worker.
   launch_worker "$@" 9>&-
 }
@@ -501,6 +510,9 @@ launch_worker() (
      --arg branch "$branch" --argjson allowWork "$allow_work" \
      '{$worker,$session,$endpoint,$project,$revision,$model,$branch,$allowWork}' >"$record/metadata.tmp"
   mv "$record/metadata.tmp" "$record/metadata.json"
+  if [[ -n $review_policy ]]; then
+    write_pr_review_authority "$review_policy" "$OPENCODE_SESSION_ID" "${profile##*/}"
+  fi
   if [[ $# == 1 ]]; then admit_task "$1"; fi
   trap - EXIT
   cat "$record/metadata.json"
@@ -681,25 +693,40 @@ lock_thread() {
   flock -w 30 8 || fail 'another thread update is pending'
 }
 
-allow_pr_review() {
-  local config="${XDG_CONFIG_HOME:-$HOME/.config}/ocbox/projects/$1.json" repository directory
-  [[ -f $config && ! -L $config && -f $record/route.json && ! -L $record/route.json ]] ||
-    fail 'expected a project profile and a restricted worker'
-  directory=$(jq -er '.directory | strings | select(startswith("/"))' "$config")
-  directory=$(realpath -e -- "$directory")
-  [[ $directory == "$(jq -er .project "$record/metadata.json")" ]] || fail 'the profile is for a different project'
-  repository=$(jq -er '.repository | strings | select(test("^[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*$"))' "$record/route.json") ||
-    fail 'expected an attached GitHub repository'
-  jq -e '.resolvedAt == null' "$record/metadata.json" >/dev/null || fail 'expected an unresolved assignment'
-  jq -ce --arg repository "$repository" --arg owner "$owner" --arg worker "${record##*/}" \
-    --arg session "$session" --arg container "$container" '
-      select(.repository == $repository)
+pr_review_policy() {
+  jq -ce '
+      .repository as $repository
+      | select($repository | strings | test("^[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*$"))
       | .prReview | select(.label | strings | test("^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,49}$"))
       | select(.check | strings | length <= 100 and test("[^[:space:]]") and (test("[[:cntrl:]]") | not))
-      | {binding:{$owner,$worker,$session,$container},$repository,label,check}
-    ' "$config" >"$record/pr-review-authority.tmp" || fail 'expected prReview.label and prReview.check for this repository'
-  same_thread
+      | select(.watch == null or (
+          (.watch.reviewer | strings | test("^[A-Za-z0-9-]{1,39}(\\[bot\\])?$")) and
+          (.watch.requiredPrefix | strings | length <= 80 and test("[^[:space:]]") and (test("[\\p{Cc}\\p{Cf}]") | not))
+        ))
+      | {$repository,label,check} + if .watch == null then {} else {watch:(.watch | {reviewer,requiredPrefix})} end
+    ' "$1" || fail 'expected a configured repository and valid prReview settings'
+}
+
+write_pr_review_authority() {
+  jq -ce --arg owner "$2" --arg worker "${record##*/}" --arg session "$session" --arg container "$container" \
+    --arg profile "${3%.json}" '
+    . + {binding:{$owner,$worker,$session,$container}} + if .watch then {$profile} else {} end
+  ' <<<"$1" >"$record/pr-review-authority.tmp"
   mv "$record/pr-review-authority.tmp" "$record/pr-review-authority.json"
+}
+
+allow_pr_review() {
+  local config="${XDG_CONFIG_HOME:-$HOME/.config}/ocbox/projects/$1.json" policy directory
+  [[ -f $config && ! -L $config && -f $record/route.json && ! -L $record/route.json ]] ||
+    fail 'expected a project profile and a restricted worker'
+  directory=$(realpath -e -- "$(jq -er '.directory | strings | select(startswith("/"))' "$config")")
+  [[ $directory == "$(jq -er .project "$record/metadata.json")" ]] || fail 'the profile is for a different project'
+  policy=$(pr_review_policy "$config")
+  jq -e --argjson policy "$policy" '.repository == $policy.repository' "$record/route.json" >/dev/null ||
+    fail 'the profile is for a different repository'
+  jq -e '.resolvedAt == null' "$record/metadata.json" >/dev/null || fail 'expected an unresolved assignment'
+  same_thread
+  write_pr_review_authority "$policy" "$owner" "$1.json"
   jq -c '{worker:.binding.worker,session:.binding.session,approved:true}' "$record/pr-review-authority.json"
 }
 

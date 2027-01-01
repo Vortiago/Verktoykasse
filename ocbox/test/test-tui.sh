@@ -54,7 +54,7 @@ test "$1" = port && cat "$HOME/worker-port"
 FIXTURE
 chmod +x "$tmp/bin/podman"
 export PATH="$tmp/bin:$PATH"
-cp -r "$source_dir"/{package.json,index.ts,model-ref.ts,worker-models.ts,threads.ts,sidebar.ts,tui.tsx,skills,coordinator,background,questions} "$plugin/"
+cp -r "$source_dir"/{package.json,index.ts,model-ref.ts,worker-models.ts,threads.ts,sidebar.ts,tui.tsx,skills,coordinator,background,questions,review,proxy} "$plugin/"
 # The terminal runs in a private home with no Podman state. Only the launcher is a fixture.
 cat >"$plugin/ocbox.sh" <<'FIXTURE'
 set -eu

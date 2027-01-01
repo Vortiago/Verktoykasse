@@ -148,10 +148,50 @@ In the profiled worker, run `ocfleet-web request-review` after pushing the
 current commit. It takes no repository, PR, or label arguments. The host looks
 up the open same-repository draft for the assigned branch, verifies the
 original thread and pushed commit, then skips an existing label, pending
-review request, matching check, or submitted review on that commit. The label
+review request, matching check that was not skipped, or submitted review on
+that commit. Empty `COMMENTED` review records do not count. The label
 is attempted at most once per PR, even if the write response is lost. Use the
 PR to check an uncertain outcome. The worker image must include the updated
 `ocfleet-web` command.
+
+### Wake a thread for review findings
+
+To opt in, add a `watch` object to the same `prReview` profile:
+
+```json
+"watch": { "reviewer": "example-review[bot]", "requiredPrefix": "[Required] " }
+```
+
+Use the reviewer's exact GitHub login and the prefix it puts on the first
+line of **required** findings. Then run `allow-pr-review` for the assignment,
+even if review requests were already approved. For a new assignment, a
+host launcher call from the owner can opt in at launch instead:
+
+```bash
+OPENCODE_SESSION_ID=ses_owner bash "$launcher" spawn --project Demo \
+  --model "$model" --allow-pr-review --title 'Fix export bounds' -- 'Fix export bounds.'
+```
+
+For launches with `--request-id`, use `allow-pr-review` afterward. Draft
+creation still needs its separate approval.
+
+While the ocfleet **host plugin** is loaded, it checks approved assignments
+about once a minute. The owner can stay idle and the background reports
+process can stay off. The watcher wakes only the original idle worker, with
+its existing model, effort and permissions. It uses unresolved inline
+findings anchored to the exact pushed commit. Replies, nits, outdated
+threads, approval summaries and status comments do not wake a worker.
+Each prompt contains a batch of up to eight file and line references with
+short finding titles as untrusted evidence. Review conversations remain
+on GitHub for the owner to inspect and reply to.
+
+Removing `watch` from the project profile stops polling for those
+assignments. Changing the reviewer or marker requires reapproval. Resolved
+assignments and closed or merged PRs stop delivery. The watcher reads up to
+96 inline discussions per PR and remembers up to 512 comment IDs per
+assignment; larger histories are left for the owner. Checks pause when
+OpenCode has unloaded all host locations running ocfleet and resume when
+one loads again.
 
 For a dedicated provider, omit `--project` and set `OCBOX_CONFIG` to a separate OpenCode JSON file with `model` and `providers`.
 This mode copies the selected provider settings, including credentials. It allows direct networking and can reach your private network.

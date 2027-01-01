@@ -25,6 +25,7 @@ bash test-review.sh
 if command -v opencode >/dev/null && "$node_typescript"; then
   node --test coordinator-server.mjs
   node --test model-relay.mjs
+  node --test review-wake.mjs
 else
   echo 'skip: the private server tests need OpenCode and Node with TypeScript support'
 fi

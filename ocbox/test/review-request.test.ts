@@ -26,7 +26,8 @@ async function fixture(t: TestContext, suffix = "00000001", number = 17) {
     number, url: `https://github.com/${repository}/pull/${number}`,
     state: "OPEN", isDraft: true, headRefName: branch, headRefOid: head, isCrossRepository: false,
     labels: [] as { name: string }[], reviewRequests: [] as unknown[],
-    statusCheckRollup: [] as { name: string }[], reviews: [] as { commit: { oid: string }, state: string }[],
+    statusCheckRollup: [] as { name: string, status?: string, conclusion?: string }[],
+    reviews: [] as { commit: { oid: string }, state: string, body?: string }[],
   }
   const calls: string[][] = []
   let lost = false
@@ -117,6 +118,8 @@ test("existing review activity is skipped and an ambiguous label write is never 
   worker.pr.reviewRequests.push({})
   assert.equal(await worker.request(head, signal()), "already covered")
   worker.pr.reviewRequests.length = 0
+  worker.pr.statusCheckRollup.push({ name: "Example review", status: "COMPLETED", conclusion: "SKIPPED" })
+  worker.pr.reviews.push({ commit: { oid: head }, state: "COMMENTED", body: " " })
   worker.loseResponse()
   await assert.rejects(worker.request(head, signal()), /lost the GitHub response/)
   assert.equal(await worker.request(head, signal()), "attempted")
@@ -189,11 +192,12 @@ test("the host launcher grants only the configured owner and original session", 
     profile(),
   ])
   const launcher = fileURLToPath(new URL("../ocbox.sh", import.meta.url))
-  const approve = (overrides: NodeJS.ProcessEnv = {}) => spawnSync("bash", [launcher, "allow-pr-review", worker, "Demo"], {
+  const launch = (args: string[], overrides: NodeJS.ProcessEnv = {}) => spawnSync("bash", [launcher, ...args], {
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, XDG_STATE_HOME: state, XDG_CONFIG_HOME: config,
       OPENCODE_SESSION_ID: binding.owner, OCBOX_SESSION: binding.session, ...overrides },
     encoding: "utf8",
   })
+  const approve = (overrides?: NodeJS.ProcessEnv) => launch(["allow-pr-review", worker, "Demo"], overrides)
   const authority = join(record, "pr-review-authority.json")
   assert.equal(approve({ OPENCODE_SESSION_ID: "ses_other" }).status, 1)
   assert.equal(approve({ OCBOX_SESSION: "ses_other" }).status, 1)
@@ -204,6 +208,16 @@ test("the host launcher grants only the configured owner and original session", 
   const result = approve()
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(JSON.parse(await readFile(authority, "utf8")), { binding, repository, ...prReview })
+  const watch = { reviewer: "example-review[bot]", requiredPrefix: "[Required] " }
+  await profile({ prReview: { ...prReview, watch } })
+  const optIn = approve()
+  assert.equal(optIn.status, 0, optIn.stderr)
+  assert.deepEqual(JSON.parse(await readFile(authority, "utf8")), { binding, repository, ...prReview, profile: "Demo", watch })
   await writeFile(join(record, "metadata.json"), JSON.stringify({ ...metadata, resolvedAt: 100 }))
   assert.equal(approve().status, 1)
+  await profile({ directory: fileURLToPath(new URL("../../", import.meta.url)), prReview: { ...prReview, watch } })
+  const receipt = launch(["spawn", "--project", "Demo", "--model", "fixture/model#high", "--allow-pr-review",
+    "--request-id", "fixture-request", "--", "fixture task"])
+  assert.equal(receipt.status, 1)
+  assert.match(receipt.stderr, /use allow-pr-review after a launch with --request-id/)
 })
