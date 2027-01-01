@@ -66,11 +66,12 @@ export default {
     const { decide, onEvent, activity } = await createDecider(host, options, project)
     await installHooks(host, options, decide)
     await host.command.transform((editor) => editor.add(setupCommand(host)))
-    const { mode, quickModel, fullModel, attended, logging } = options
+    const { mode, quickModel, fullModel, attended, logging, backupModel, timeoutMs, backupTimeoutMs } = options
+    const backup = backupModel && { backupModel, timeoutMs, backupTimeoutMs }
     await host.rpc.register(AutoMode, {
       status: async (input) => {
         const { sessionID } = input as { sessionID?: string }
-        const settings = { mode, quickModel, fullModel, attended, logging }
+        const settings = { mode, quickModel, fullModel, attended, logging, ...backup }
         return sessionID ? { ...settings, reviews: activity.list(sessionID) } : settings
       },
     })

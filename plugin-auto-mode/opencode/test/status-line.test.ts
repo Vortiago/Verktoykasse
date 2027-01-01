@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setImmediate } from "node:timers/promises"
 import type { Status } from "../rpc.ts"
-import { decisionLabel, reviewSettings, watchStatus, type StatusContext } from "../status-line.ts"
+import { backupSettings, decisionLabel, reviewSettings, watchStatus, type StatusContext } from "../status-line.ts"
 
 function pendingStatus() {
   let resolve!: (status: Status) => void
@@ -163,6 +163,12 @@ test("the dialog omits the quick pass when disabled and the reviewer when miscon
     model: "test/main", passes: "Full review (medium) only",
   })
   assert.equal(reviewSettings({ mode: "misconfigured" }), undefined)
+})
+
+test("the dialog shows the backup provider and both limits only when configured", () => {
+  assert.equal(backupSettings({ mode: "enforce" }), undefined)
+  const settings: Status = { mode: "enforce", backupModel: "other/backup#low", timeoutMs: 180_000, backupTimeoutMs: 90_000 }
+  assert.match(backupSettings(settings) ?? "", /model timeout.*Full.*other\/backup#low.*180 s.*90 s/)
 })
 
 test("log mode distinguishes recommendations from actions taken", () => {

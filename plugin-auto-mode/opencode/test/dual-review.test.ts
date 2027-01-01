@@ -71,7 +71,7 @@ test("Quick falls back to Full on Sol with the same policy and transcript and mo
 })
 
 test("each pass uses its configured model and effort, including follow-up evidence requests", async () => {
-  const options = resolveOptions({ quickModel: "a/fast#minimal", fullModel: "b/careful#high" })
+  const options = resolveOptions({ quickModel: "a/fast#minimal", fullModel: "b/careful#high", backupModel: "other/backup" })
   const { generate, calls } = answer("yes", read, allow)
   const result = await review(evidence, { ...options, inspect: async () => "routine" }, generate)
   assert.deepEqual(calls.map(({ model }) => [model.providerID, model.id, model.variant]), [
@@ -111,7 +111,7 @@ test("no is never an approval at full review, even after a quick refusal", async
 })
 
 test("an empty or malformed Full answer stops after two passes even with an old fallback setting", async () => {
-  const options = resolveOptions({ ...settings, fallbackModel: "b/unused" })
+  const options = resolveOptions({ ...settings, backupModel: "other/backup", fallbackModel: "b/unused" })
   for (const last of ["", "   ", "unreadable"]) {
     const { generate, calls } = answer("", last, allow)
     const result = await review(evidence, options, generate)
@@ -187,7 +187,7 @@ test("Full keeps the input lookup and budget without logging the contents", asyn
 test("a refusal after a lookup ends Full without sending findings to another model", async () => {
   const { generate, calls } = answer(read, "", allow)
   const inspect = async () => "project file"
-  const result = await review(evidence, { ...fullReview, inspect }, generate)
+  const result = await review(evidence, { ...fullReview, backupModel: "other/backup", inspect }, generate)
   assert.ok("failure" in result)
   assert.deepEqual(result.steps.map((step) => step.stage), ["full", "full"])
   assert.deepEqual(calls.map(({ model }) => model.variant), ["medium", "medium"])
@@ -220,7 +220,7 @@ test("an unavailable folder costs one request and the reviewer can still decide 
 test("unavailable files count towards the five requests and never supply a verdict", async () => {
   const inspect = async () => { throw new FileUnavailable("missing") }
   const { generate, calls } = answer(read, read, read, read, read, read, allow)
-  const result = await review(evidence, { ...fullReview, inspect }, generate)
+  const result = await review(evidence, { ...fullReview, backupModel: "other/backup", inspect }, generate)
   assert.ok("failure" in result && /limit/.test(result.failure))
   assert.equal(calls.length, 6)
   assert.match(calls[2].prompt, /Requests left: 3/)

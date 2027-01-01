@@ -84,9 +84,12 @@ behaviour changes or the user asks. Record the answer here for the next change.
   policy and initial evidence. Quick can approve a clear, low-risk call
   without tools. Otherwise Full decides with read-only tools. If Full gives
   no verdict, [ask the user or deny unattended](test/plugin.test.ts).
-- Configure `quickModel` and `fullModel` as `provider/model#effort`.
-  Keep older settings at the [options boundary](options.ts). A retired
-  `fallbackModel` must never receive a request, even after a refusal.
+- Configure `quickModel`, `fullModel` and optional `backupModel` as `provider/model#effort`.
+  Ignore the retired `fallbackModel` at the [options boundary](options.ts).
+  Only a [model timeout](test/backup.test.ts) in Quick or Full can start
+  Full on the backup. Share the findings, permissions and request limit.
+  A fresh deadline covers the backup and all its follow-up requests.
+  Keep refusals, provider errors and slow evidence reads on the original path.
 - [Project instructions](project.ts) identify routine work. Keep a short
   excerpt when a test name occurs only in the middle of a long guide.
   Full can [search a requested file](test/inspect.test.ts) for a different passage.

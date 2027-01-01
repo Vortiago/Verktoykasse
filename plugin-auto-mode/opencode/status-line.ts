@@ -38,6 +38,12 @@ export function reviewSettings({ quickModel, fullModel }: Status) {
   return { model, passes: `${quick.label} → ${full.label} if needed` }
 }
 
+export function backupSettings({ backupModel, timeoutMs, backupTimeoutMs }: Status) {
+  if (!backupModel || !timeoutMs || !backupTimeoutMs) return
+  const limits = `Primary limit: ${timeoutMs / 1_000} s. Backup limit: ${backupTimeoutMs / 1_000} s.`
+  return `On model timeout, Full uses ${backupModel}. ${limits}`
+}
+
 export function watchStatus(
   context: StatusContext,
   sessionID: string | undefined,

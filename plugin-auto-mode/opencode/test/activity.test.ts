@@ -83,6 +83,27 @@ test("a review failure never puts a provider error in the dialog", async () => {
   assert.doesNotMatch(JSON.stringify(current), /private provider response/)
 })
 
+test("the dialog identifies a Full timeout while the backup runs and after its verdict", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const activity = reviewActivity()
+  const entry = activity.start("s", "shell", Date.now())
+  const options = { ...settings, backupModel: "other/backup", trace: entry.trace }
+  const running: ReviewStatus[] = []
+  const result = await review(evidence, options, async ({ model }) => {
+    running.push(activity.list("s")[0])
+    if (model.variant === "low") return { text: "yes" }
+    if (model.id === "backup") return { text: allow }
+    t.mock.timers.tick(settings.timeoutMs)
+    return new Promise(() => {})
+  })
+  entry.finish(result, "allow", 1_100)
+  const [finished] = activity.list("s")
+  assert.deepEqual(running.map(({ passes }) => passes), ["Quick", "Quick → Full", "Quick → Full → Backup"])
+  assert.equal(running[2].detail, "Full timed out")
+  assert.equal(finished.passes, running[2].passes)
+  assert.match(finished.detail, /Full timed out.*low risk/)
+})
+
 test("only completed reviews count towards the session history limit", () => {
   const activity = reviewActivity()
   const first = activity.start("running", "shell", Date.now())

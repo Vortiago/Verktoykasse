@@ -3,6 +3,7 @@
 import { createReadStream } from "node:fs"
 import { createInterface } from "node:readline"
 import { parseArgs } from "node:util"
+import { reviewPath } from "./activity.ts"
 import { isRecommendation, LOG_FILE, logText, type Evaluation } from "./log.ts"
 import type { Status } from "./rpc.ts"
 import type { Effect } from "./rules.ts"
@@ -46,7 +47,7 @@ interface Entry {
   ask?: string
   failure?: string
   detail?: string
-  steps?: { stage: string; model: string }[]
+  steps?: { stage: string; model: string; backup?: true }[]
 }
 
 function parseEntry(line: string): Entry | undefined {
@@ -65,12 +66,11 @@ function parseEntry(line: string): Entry | undefined {
 
 function source(entry: Entry) {
   if (typeof entry.route === "string" && entry.route !== "review" && Object.hasOwn(SOURCES, entry.route)) return SOURCES[entry.route]
-  if (entry.failure) return "No verdict"
-  if (entry.ask) return "Local check"
   const steps = Array.isArray(entry.steps) ? entry.steps : []
-  if (steps.at(-1)?.stage === "quick") return "Quick"
-  if (steps.at(-1)?.stage === "full") return steps[0]?.stage === "quick" ? "Quick → Full" : "Full"
-  return "Earlier review"
+  const backup = steps.at(-1)?.backup
+  if (entry.failure) return backup ? "Backup: no verdict" : "No verdict"
+  if (entry.ask) return backup ? "Backup: local check" : "Local check"
+  return reviewPath(steps) || "Earlier review"
 }
 
 function preview(value: unknown) {
@@ -147,9 +147,10 @@ function summary() {
 
   function show() {
     if (groups.size) {
-      console.log("Auto mode".padEnd(30) + "   Allow    Deny     Ask")
+      const width = Math.max(30, ...[...groups.keys()].map((label) => label.length))
+      console.log("Auto mode".padEnd(width) + "   Allow    Deny     Ask")
       for (const [group, counts] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
-        console.log(group.padEnd(30) + Object.values(counts).map((n) => String(n).padStart(8)).join(""))
+        console.log(group.padEnd(width) + Object.values(counts).map((n) => String(n).padStart(8)).join(""))
       }
     }
     if (highRiskApprovals || lowRiskDenials) {
