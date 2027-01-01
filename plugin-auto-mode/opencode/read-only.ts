@@ -14,7 +14,7 @@ const UNSAFE_OPTIONS: Record<string, RegExp> = {
   base64: /^(-o|--output)/,
   find: /^-(exec|execdir|ok|okdir|delete|fls|fprint|fprint0|fprintf)$/,
   md5sum: /^-[^-]*c|^--c/,
-  rg: /^(--pre|--hostname-bin)(=|$)|^--search-zip$|^-[a-zA-Z]*z/,
+  rg: /^(--pre|--hostname-bin)(=|$)|^--in0?(=|$)|^--search-zip$|^-[a-zA-Z]*z/,
   sha256sum: /^-[^-]*c|^--c/,
   sort: /^-[^-]*o|^--[ocf]/,
 }
