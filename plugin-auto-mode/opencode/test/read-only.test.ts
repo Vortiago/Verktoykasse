@@ -18,7 +18,6 @@ test("knows the read-only commands of Codex and Claude Code", () => {
       "whoami",
       "base64 a.png",
       "find . -name '*.ts'",
-      "sha256sum *",
       "rg 'function \\w+\\{' src 2>/dev/null",
       "sed -n 1,20p index.ts",
       "git status --short",
@@ -130,6 +129,11 @@ test("does not trust a writing or executing option of the new read programs", ()
       "sort -ro out a",
       "sort --output=out a",
       "sort --compress-program=sh a",
+      "sort --files0-from=-",
+      "sort --files0 a",
+      "sha256sum --check sums",
+      "sha256sum -c sums",
+      "md5sum --check sums",
       "date -s '2020-01-01'",
       "date -us '2020-01-01'",
       "date --set='2020-01-01'",
@@ -189,7 +193,6 @@ test("allows globs with a literal prefix and rejects a bare glob for the other r
       "sort src/*.ts",
       "sed -n '1,20p' src/*.ts",
       "find . -name '*.ts'",
-      "sha256sum *",
     ],
     true,
   )
@@ -199,6 +202,55 @@ test("allows globs with a literal prefix and rejects a bare glob for the other r
       "rg -n foo -*.ts",
       "sort *.ts",
       "sed -n 1p *.ts",
+    ],
+    false,
+  )
+})
+
+test("allows only display forms of date, not the clock-setting operand", () => {
+  areReadOnly(
+    [
+      "date",
+      "date -u +%s",
+      "date -d '2020-01-01' +%s",
+      "date --date=@0",
+      "date -r a.txt",
+      "date -Iseconds",
+      "date -R",
+    ],
+    true,
+  )
+  areReadOnly(
+    [
+      "date 010112002026",
+      "date -u 010112002026",
+      "date +%s 010112002026",
+      "date --set 2020",
+      "date --set=2020",
+      "date -s 2020",
+      "date -us 2020",
+      "date --date",
+      "date --iso-8601 seconds",
+      "date --",
+    ],
+    false,
+  )
+})
+
+test("checks glob safety per pipeline stage", () => {
+  areReadOnly(
+    [
+      "ls *.ts | sort",
+      "cat src/*.ts | sed -n 1p",
+      "ls *.ts | rg -n foo src/*.ts",
+    ],
+    true,
+  )
+  areReadOnly(
+    [
+      "ls *.ts | rg -n foo *.ts",
+      "ls *.ts | sort -o out",
+      "rg -n foo *.ts | head",
     ],
     false,
   )

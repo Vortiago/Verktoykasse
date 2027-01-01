@@ -6,29 +6,36 @@ import { commandsIn } from "./commands.ts"
 const READ_ONLY_PROGRAMS = new Set([
   ...["cat", "cd", "cut", "echo", "expr", "false", "grep", "head", "id", "ls", "nl", "numfmt", "paste", "pwd"],
   ...["rev", "seq", "stat", "tac", "tail", "tr", "true", "uname", "wc", "which", "whoami", "printf"],
-  ...["diff", "du", "readlink", "df", "free", "sha256sum", "md5sum"],
+  ...["diff", "du", "readlink", "df", "free"],
 ])
 
 // These options run a program or write a file.
 const UNSAFE_OPTIONS: Record<string, RegExp> = {
   base64: /^(-o|--output)/,
-  date: /^-[^-]*s|^--s/,
   find: /^-(exec|execdir|ok|okdir|delete|fls|fprint|fprint0|fprintf)$/,
+  md5sum: /^-[^-]*c|^--c/,
   rg: /^(--pre|--hostname-bin)(=|$)|^--search-zip$|^-[a-zA-Z]*z/,
-  sort: /^-[^-]*o|^--[oc]/,
+  sha256sum: /^-[^-]*c|^--c/,
+  sort: /^-[^-]*o|^--[ocf]/,
 }
 // Git accepts a shortened option, such as `--outp`.
 const UNSAFE_GIT_OPTION = /^--(ou|ext|textc|exec)/
 const READ_ONLY_GIT = new Set(["status", "log", "diff", "show"])
 const GIT_BRANCH_QUERY = /^(--list|-l|--show-current|-a|--all|-r|--remotes|-v|-vv|--verbose|--format=.*)$/
 const SED_PRINT = /^\s*\d+(,\d+)?p(\s*;\s*\d+(,\d+)?p)*\s*$/
+const DATE_FLAGS = new Set(["--utc", "--universal", "--debug", "--rfc-email", "--rfc-2822", "--help", "--version"])
+const DATE_VALUES = new Set(["--date", "--file", "--reference"])
 
 export function isReadOnlyCommand(command: string): boolean {
   if (hasUnsafeSyntax(command)) return false
-  const calls = commandsIn(command)
+  return stagesOf(command).every((stage) => isReadOnlyStage(stage))
+}
+
+function isReadOnlyStage(stage: string): boolean {
+  const calls = commandsIn(stage)
   if (!calls.length) return false
   const allPlainReadOnly = calls.every(({ words }) => READ_ONLY_PROGRAMS.has(words[0] ?? ""))
-  if (hasUnsafeGlob(command, allPlainReadOnly)) return false
+  if (hasUnsafeGlob(stage, allPlainReadOnly)) return false
   return calls.every(({ words }) => isReadOnlyWords(words))
 }
 
@@ -38,8 +45,50 @@ function isReadOnlyWords(words: readonly string[]): boolean {
   if (READ_ONLY_PROGRAMS.has(program)) return true
   if (program === "git") return isReadOnlyGit(args)
   if (program === "sed") return isReadOnlySed(args)
+  if (program === "date") return isReadOnlyDate(args)
   if (!Object.hasOwn(UNSAFE_OPTIONS, program)) return false
   return !args.some((arg) => UNSAFE_OPTIONS[program]?.test(arg))
+}
+
+/** A bare date operand sets the system clock, so accept only options and a `+format` operand. */
+function isReadOnlyDate(args: readonly string[]): boolean {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? ""
+    if (arg.startsWith("+")) continue
+    if (!arg.startsWith("-") || arg === "-") return false
+    if (arg.startsWith("--")) {
+      const equals = arg.indexOf("=")
+      const name = equals < 0 ? arg : arg.slice(0, equals)
+      const hasValue = equals >= 0
+      if (DATE_FLAGS.has(name) && !hasValue) continue
+      if (name === "--iso-8601") continue
+      if (name === "--rfc-3339" && hasValue) continue
+      if (DATE_VALUES.has(name)) {
+        if (!hasValue) {
+          if (args[index + 1] === undefined) return false
+          index += 1
+        }
+        continue
+      }
+      return false
+    }
+    let rest = arg.slice(1)
+    while (rest) {
+      const option = rest[0]
+      rest = rest.slice(1)
+      if (option === "u" || option === "R") continue
+      if (option === "I") break
+      if (option === "d" || option === "f" || option === "r") {
+        if (!rest) {
+          if (args[index + 1] === undefined) return false
+          index += 1
+        }
+        break
+      }
+      return false
+    }
+  }
+  return true
 }
 
 function isReadOnlySed(args: readonly string[]): boolean {
@@ -91,6 +140,29 @@ function unquotedCommand(command: string): string {
     .trim()
     .replace(/'[^']*'|"[^"$`\\]*"/g, "")
     .replace(/&?\d?>\s*\/dev\/null(?=\s|$)|\d?>&\d/g, "")
+}
+
+/** Splits a pipeline on unquoted pipes only. `hasUnsafeSyntax` has already rejected other syntax. */
+function stagesOf(command: string): string[] {
+  const stages: string[] = []
+  let stage = ""
+  let quote = ""
+  for (const char of command) {
+    if (quote) {
+      stage += char
+      if (char === quote) quote = ""
+    } else if (char === "'" || char === '"') {
+      quote = char
+      stage += char
+    } else if (char === "|") {
+      stages.push(stage)
+      stage = ""
+    } else {
+      stage += char
+    }
+  }
+  stages.push(stage)
+  return stages
 }
 
 /** A glob is safe when its prefix stops expansion from producing an option; plain read-only programs ignore options. */

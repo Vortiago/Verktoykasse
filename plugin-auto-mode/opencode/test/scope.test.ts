@@ -162,4 +162,7 @@ test("a read-only pipeline skips review, but a secret path or a writer inside it
   assert.equal(route("shell", "cat a | cat .env"), "review")
   assert.equal(route("shell", "cat a | sort -o out"), "review")
   assert.equal(route("shell", "sha256sum ~/.ssh/id_ed25519"), "review")
+  assert.equal(route("shell", "cat /proc/self/envir?n"), "review")
+  assert.equal(route("shell", "sed -n 1p /proc/self/env*"), "review")
+  assert.equal(route("shell", "cat /etc/sha?ow"), "review")
 })
