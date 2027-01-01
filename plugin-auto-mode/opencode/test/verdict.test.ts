@@ -54,6 +54,16 @@ test("an evidence request has one bounded, non-blank argument", () => {
   }
 })
 
+test("only a single file read can select a passage by literal text", () => {
+  const request = { tool: "read_file", path: "AGENTS.md", query: "test:reference" }
+  assert.deepEqual(parseReply(JSON.stringify(request)), request)
+  for (const invalid of [
+    { ...request, query: " " }, { ...request, query: "x".repeat(513) }, { ...request, query: 42 },
+    { ...request, tool: "list_files" }, { ...request, outcome: "allow" }, { ...request, paths: ["other"] },
+    { tool: "read_file", paths: ["AGENTS.md"], query: "test:reference" },
+  ]) assert.equal(parseReply(JSON.stringify(invalid)), undefined)
+})
+
 test("only read_file accepts a batch of up to five distinct, bounded paths", () => {
   const request = { tool: "read_file", paths: ["a", "b", "c", "d", "e"] }
   for (let count = 1; count <= 5; count++) {

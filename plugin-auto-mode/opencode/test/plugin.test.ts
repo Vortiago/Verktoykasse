@@ -611,7 +611,7 @@ test("the log redacts sensitive and unrelated paths requested by the reviewer", 
     ["keys/credentials.json", "secret-path"],
     ["/tmp/opencode/outside.py", "ineligible-script"],
     ["../unrelated.py", "outside-project"],
-    ["token=privateFixture", "missing"],
+    ["token=privateFixture", "secret-path"],
   ]) {
     const command = `python3 log-${reason}.py`
     const { evaluate } = await load({
@@ -1096,6 +1096,70 @@ test("an explicit rule on a test command takes precedence over review", async ()
     assert.equal((await evaluate({ effect, resources: [command] })).effect, effect)
     assert.equal(prompts.length, 0)
   }
+})
+
+test("Full can list a command's search path and choose a program to read", linux, async (t) => {
+  const folder = temporaryFolder(t)
+  const command = `PATH=${folder}:$PATH TMPDIR=${folder} CI=true pnpm test:engine`
+  const script = join(folder, "runner")
+  writeFileSync(script, "#!/bin/sh\nrunEngine", { mode: 0o755 })
+  writeFileSync(join(folder, "unused"), "unusedProgram", { mode: 0o755 })
+  const list = JSON.stringify({ tool: "list_files", path: folder })
+  const { before, evaluate, prompts } = await load({
+    options: withLogging, answer: ["yes", list, readFileRequest(script), verdict("allow")],
+  })
+  await before(toolEvent("shell", { command }))
+  const event = await evaluate({ resources: [command], source: source("c1") })
+  assert.equal(event.effect, "allow")
+  assert.equal(prompts.length, 4)
+  assert.doesNotMatch(prompts[0] + prompts[1], /unused|runEngine/)
+  const listing = String(evidenceIn(prompts[2]).findings?.[0].result)
+  assert.match(listing, /runner/)
+  assert.match(listing, /unused/)
+  assert.doesNotMatch(prompts[2], /runEngine/)
+  assert.equal(evidenceIn(prompts[3]).findings?.[1].result, "#!/bin/sh\nrunEngine")
+  assert.doesNotMatch(prompts.join(""), /unusedProgram/)
+  const entry = await loggedReview(t, command)
+  assert.deepEqual(entry.fileRequests.map(({ status }: { status: string }) => status), ["ok", "ok"])
+  assert.doesNotMatch(JSON.stringify(entry), /runEngine|unusedProgram/)
+})
+
+test("a permission without a matching shell input cannot open a temporary search path", linux, async (t) => {
+  const folder = temporaryFolder(t)
+  const command = `PATH=${folder}:$PATH pnpm test`
+  for (const event of [
+    { action: "execute", resources: [command] },
+    { resources: [command], source: source("different") },
+    { resources: [`${command}:other`] },
+  ]) {
+    const { evaluate, before, prompts } = await load({
+      answer: [JSON.stringify({ tool: "list_files", path: folder }), verdict("deny")],
+    })
+    await before(toolEvent("shell", { command }))
+    await evaluate({ source: source("c1"), ...event })
+    assert.equal(evidenceIn(prompts.at(-1)).findings?.[0].result, null)
+  }
+})
+
+test("Full can read the checkout guide and review script together when the session starts in the parent", async (t) => {
+  const folder = mkdtempSync(join(home, "checkout-"))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  const instruction = "Use pnpm review:local before pushing. Check changes to session files first."
+  writeFileSync(join(folder, "AGENTS.md"), instruction)
+  writeFileSync(join(folder, "review.js"), "checkSessionFiles()")
+  const command = "pnpm review:local --trust-branch"
+  const { before, evaluate, prompts } = await load({
+    options: { mode: "enforce" },
+    answer: ["yes", readFilesRequest(["./AGENTS.md", "./review.js"]), verdict("deny")],
+  })
+  await before(toolEvent("shell", { command, workdir: folder }))
+  const event = await evaluate({ resources: [command], source: source("c1") })
+  assert.equal(event.effect, "deny")
+  assert.doesNotMatch(prompts[0] + prompts[1], /before pushing|checkSessionFiles/)
+  const result = evidenceIn(prompts[2])
+  assert.deepEqual(result.findings?.map(({ result }) => result), [instruction, "checkSessionFiles()"])
+  assert.deepEqual(result.userMessages, [])
+  assert.deepEqual(result.action.resources, [command])
 })
 
 test("a reference selects one clipped input even when nearby tools have the same name", async () => {

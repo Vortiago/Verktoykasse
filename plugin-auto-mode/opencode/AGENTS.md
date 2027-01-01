@@ -42,9 +42,17 @@ behaviour changes or the user asks. Record the answer here for the next change.
   OpenCode can report the script and its exit status as separate resources.
   [Check the first against the tool input](index.ts) and review the whole call.
   [Test the byte limit and private text near the end](test/inspect.test.ts).
-- Let the reviewer choose which files to read. A command can run below
-  [the npm project root](https://docs.npmjs.com/cli/v11/commands/npm-prefix/).
-  A required manifest path can be wrong. Check each path separately.
+- Let Full choose files and folders through [its read-only tools](prompt.ts).
+  If a lookup fails, fix the tool. Keep guesses about build systems and
+  additional file contents out of both initial prompts.
+- A command can run below [the project root](https://docs.npmjs.com/cli/v11/commands/npm-prefix/)
+  or in a [linked worktree](https://git-scm.com/docs/git-worktree#_list_output_format).
+  Resolve `./` from the shell's working directory. Check each requested path
+  against the [nearest registered checkout](test/inspect.test.ts), even in a subdirectory.
+  A guide can explain a task without granting permission.
+- For a temporary `PATH`, [test the listing and the program read separately](test/temporary-programs.test.ts).
+  A listing can show a replacement runner. Only a requested read can check a
+  native program against a known checksum. Neither operation runs the program.
 - For an unavailable file, check [`fileRequests`](log.ts) in the local review log.
   Match `step` to `steps[step - 1]`. A later read can fail after a successful
   script read. A [privacy match](test/plugin.test.ts) identifies a line to
@@ -81,6 +89,7 @@ behaviour changes or the user asks. Record the answer here for the next change.
   `fallbackModel` must never receive a request, even after a refusal.
 - [Project instructions](project.ts) identify routine work. Keep a short
   excerpt when a test name occurs only in the middle of a long guide.
+  Full can [search a requested file](test/inspect.test.ts) for a different passage.
   Only user messages, selected answers and standing notes can authorise
   high-risk actions. A summary cannot restore an approval.
 - For a push, track staged secret paths separately in each folder.

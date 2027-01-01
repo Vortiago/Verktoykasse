@@ -1,68 +1,39 @@
-// The reviewer can request project files, the current temporary script or earlier evidence in this session.
-import { constants } from "node:fs"
-import { lstat, open, opendir, readlink, realpath } from "node:fs/promises"
-import { dirname, isAbsolute, join, relative, sep } from "node:path"
+// Full chooses the files, directories and earlier session results to inspect.
+import { execFile } from "node:child_process"
+import { lstat, opendir, realpath } from "node:fs/promises"
+import { dirname, isAbsolute, join, parse, relative, sep } from "node:path"
+import { promisify } from "node:util"
 import { absolute, commandsIn } from "./commands.ts"
 import {
-  clip, excerpt, MAX_ACTION_CHARS, MAX_ARGUMENT_CHARS, MAX_USER_MESSAGE_CHARS, previewInputs, priorInputs, toolPart,
+  clip, excerpt, MAX_ACTION_CHARS, MAX_USER_MESSAGE_CHARS, previewInputs, priorInputs, toolPart,
   type Inspect, type Message, type PriorInput, type UserMessage,
 } from "./evidence.ts"
+import {
+  checkFile, checkText, externalFolderAllowed, pathProblem, permitted, projectFileProblem, requestedPath, TEMPORARY_ROOT,
+  type FileContext,
+} from "./file-access.ts"
 import { fileFailure, FileUnavailable, readShownFile } from "./files.ts"
 import { mayPushSecret } from "./git-files.ts"
 import type { ToolSource } from "./host.ts"
 import { hidesAnotherCommand } from "./read-only.ts"
 import { ruleFor, type Rule } from "./rules.ts"
-import { isProtected } from "./scope.ts"
 import { isSecretPath, PRIVATE_TEXT } from "./secrets.ts"
+import { inspectTemporary, temporaryScriptFor } from "./temporary-files.ts"
 
-interface Context {
-  directory: string
-  rules: readonly Rule[] | null
+interface Context extends FileContext {
   messages: readonly Message[]
   userMessages: readonly UserMessage[]
   source?: ToolSource
-  hooks?: readonly string[]
-  /** Only a matching tool input can grant a temporary script lookup. */
-  command?: string
   /** The permission alone can restrict a call, including one inside Code Mode. */
   shell?: string
-  workdir?: string | null
 }
 
-const SCRIPT_FOLDER = "/tmp/opencode/"
-// Linux names are case-sensitive. A versioned interpreter can also live in a virtual environment.
-const SCRIPT_INTERPRETER = /^(?:[\w./+-]*\/)?(python|node)(?:\d+(?:\.\d+)*)?$/
-// Give the reviewer the whole script or decline the lookup. Clipping could hide a side effect.
-const MAX_SCRIPT_BYTES = 64_000
 const MAX_CHARS = 8_000
 const MAX_ENTRIES = 60
 const MAX_RECENT = 50
 const MAX_MATCHES = 3
 const MAX_RESULT_CHARS = 64_000
 const MAX_SEARCH_CHARS = 256_000
-
-class ScriptTooLarge extends FileUnavailable {
-  constructor(bytes: number) {
-    super("too-large", { bytes, limit: MAX_SCRIPT_BYTES })
-    this.message = `temporary script unavailable: exceeds ${MAX_SCRIPT_BYTES.toLocaleString("en-GB")} bytes`
-  }
-}
-
-function checkText(text: string) {
-  const match = PRIVATE_TEXT.exec(text)
-  if (!match) return
-  if (text.includes("\0")) throw new FileUnavailable("binary")
-  let line = 1
-  for (let i = 0; i < match.index; i++) {
-    if (text[i] === "\n" || (text[i] === "\r" && text[i + 1] !== "\n")) line++
-  }
-  throw new FileUnavailable("private-text", { line })
-}
-
-function checkFile(file: { isFile(): boolean; nlink: number }) {
-  if (!file.isFile()) throw new FileUnavailable("not-file")
-  if (file.nlink !== 1) throw new FileUnavailable("multiple-links")
-}
 
 export function inspector(context: Context) {
   const calls = priorInputs(context.messages, context.source)
@@ -75,22 +46,16 @@ export function inspector(context: Context) {
       return sessionMatches(context.userMessages, priorResults(context), request.query)
     }
     try {
-      if (request.tool === "read_file" && script && request.path === script.path) {
-        if (script.blocked) throw new FileUnavailable(script.blocked)
-        return await readTemporaryScript(script.path)
-      }
-      const root = await realpath(context.directory)
-      const path = projectPath(request.path, root)
+      if (request.path.startsWith(TEMPORARY_ROOT)) return await inspectTemporary(request, context, script)
+      const { root, path } = await projectLocation(request.path, context)
       const hooks = request.tool === "read_file" ? context.hooks : undefined
-      const blocked = pathProblem(path, root, context.rules, hooks)
+      const blocked = projectFileProblem(path, root, context.rules, hooks)
       if (blocked) throw new FileUnavailable(blocked)
       const target = join(root, path)
       if (await realpath(target) !== target) throw new FileUnavailable("link-or-alias")
       if (request.tool === "list_files") return await listing(target, path, root, context.rules)
       checkFile(await lstat(target))
-      const text = await readShownFile(target)
-      checkText(text)
-      return clip(text, MAX_CHARS)
+      return filePassage(await readShownFile(target), request.query)
     } catch (error) {
       throw fileFailure(error)
     }
@@ -98,95 +63,49 @@ export function inspector(context: Context) {
   return { recentToolCalls, temporaryScript, ...shellEvidence(context, calls), inspect }
 }
 
+export function filePassage(text: string, query?: string) {
+  checkText(text)
+  if (!query || text.length <= MAX_CHARS) return clip(text, MAX_CHARS)
+  const index = text.indexOf(query)
+  return index < 0 ? "[no match]" : excerpt(text, index, query.length)
+}
+
 export function shellEvidence({ shell, directory, workdir }: Pick<Context, "shell" | "directory" | "workdir">, calls: readonly PriorInput[]) {
   if (!shell) return {}
   return { possibleSecretPush: mayPushSecret({ command: shell, workdir, directory }, calls) }
 }
 
-function temporaryScriptFor({ command, rules }: Context) {
-  if (process.platform !== "linux" || !command) return
-  const path = literalScriptPath(command)
-  if (!path) return
-  const allowed = rules && ruleFor("external_directory", join(dirname(path), "*"), rules)?.effect === "allow"
-  const blocked = allowed ? pathProblem(path.slice(1), "/", rules) : "permission"
-  return { path, blocked }
+async function projectLocation(request: string, context: FileContext) {
+  const directory = await realpath(context.directory)
+  const selected = requestedPath(request, { ...context, directory })
+  const folder = selected.root
+  if (folder === directory) return selected
+  if (!externalFolderAllowed(folder, context.rules)) throw new FileUnavailable("permission")
+  const drive = parse(folder).root
+  const blocked = pathProblem(folder.slice(drive.length).split(sep).join("/"), drive, context.rules)
+  if (blocked) throw new FileUnavailable(blocked)
+  // The session's repository must confirm the checkout. An unrelated workdir cannot extend the project.
+  const { stdout } = await promisify(execFile)("git", ["worktree", "list", "--porcelain", "-z"], { cwd: directory })
+  const root = registeredCheckout(stdout, folder)
+  if (root === folder) return selected
+  const prefix = relative(root, folder).split(sep).join("/")
+  // Keep parent components visible to the permission checks.
+  return { root, path: selected.path === "." ? prefix : `${prefix}/${selected.path}` }
 }
 
-function literalScriptPath(command: string) {
-  if (command.length > MAX_ACTION_CHARS || !command.includes(SCRIPT_FOLDER)) return
-  // Only spaces and tabs separate shell words. The general command parser also splits on other whitespace.
-  if (/[^\S \t]/.test(command) || hidesAnotherCommand(command)) return
-  // Only literal assignments may precede the interpreter. A quoted name can be a command.
-  const direct = command.trimStart().replace(/^(?:[A-Za-z_]\w*=[\w./:+,-]*[ \t]+)+/, "")
-  const [call, next] = commandsIn(direct)
-  if (!call || next) return
-  const [program, path] = call.words
-  if (!path?.startsWith(SCRIPT_FOLDER) || path.length > MAX_ARGUMENT_CHARS) return
-  const interpreter = SCRIPT_INTERPRETER.exec(program)?.[1]
-  const isPython = interpreter === "python" && path.endsWith(".py")
-  const isNode = interpreter === "node" && /\.[cm]?[jt]s$/.test(path)
-  if (isPython || isNode) return path
-}
-
-async function readTemporaryScript(path: string): Promise<string> {
-  if (await realpath(path) !== path) throw new FileUnavailable("link-or-alias")
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-  try {
-    // A parent folder in /tmp can change between realpath and open. Check the file we actually opened.
-    if (await readlink(`/proc/self/fd/${file.fd}`) !== path) throw new FileUnavailable("changed")
-    const info = await file.stat()
-    checkFile(info)
-    if (info.size > MAX_SCRIPT_BYTES) throw new ScriptTooLarge(info.size)
-    const bytes = Buffer.alloc(info.size + 1)
-    const { bytesRead } = await file.read(bytes)
-    if (bytesRead !== info.size) throw new FileUnavailable("changed")
-    const text = decodeScript(bytes.subarray(0, bytesRead))
-    checkText(text)
-    return text
-  } finally {
-    await file.close()
+function registeredCheckout(worktrees: string, folder: string) {
+  // A stale registration must not inherit access from a containing worktree.
+  const active = new Map<string, boolean>()
+  for (const entry of worktrees.split("\0\0")) {
+    const [name, head = ""] = entry.split("\0", 2)
+    if (!name.startsWith("worktree ")) continue
+    const root = name.slice("worktree ".length).split("/").join(sep)
+    active.set(root, head.startsWith("HEAD ") && !entry.includes("\0prunable"))
   }
-}
-
-function decodeScript(bytes: Uint8Array): string {
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes)
-  } catch {
-    throw new FileUnavailable("invalid-utf8")
-  }
-}
-
-/** Strip only a literal project prefix. Resolving first could hide a link or a parent component. */
-export function projectPath(path: string, root: string) {
-  if (path.startsWith("./")) return path.slice(2) || "."
-  if (path.startsWith(SCRIPT_FOLDER)) return path
-  if (path === root || path === root + sep) return "."
-  return path.startsWith(root + sep) ? path.slice(root.length + 1) : path
-}
-
-export function pathProblem(path: string, root: string, rules: Context["rules"], hooks?: readonly string[]): FileUnavailable["reason"] | undefined {
-  if (!rules) return "permission"
-  if (path.startsWith(SCRIPT_FOLDER)) return "ineligible-script"
-  if (/^[~/]/.test(path)) return "outside-project"
-  if (!path || /[\\:\0]/.test(path)) return "invalid-path"
-  const parts = path.split("/")
-  if (parts.includes("..")) return "outside-project"
-  if (parts.includes("")) return "invalid-path"
-  if (isSecretPath(path)) return "secret-path"
-  const hidden = path !== "." && parts.some((part) => part.startsWith("."))
-  if ((hidden || isProtected(path)) && !hooks?.includes(path)) return "protected-path"
-  if (!permitted(path, root, rules, ["read", "glob"])) return "permission"
-}
-
-function permitted(path: string, root: string, rules: readonly Rule[], actions: string[]): boolean {
-  let current = ""
-  for (const part of path.split("/")) {
-    current = current ? `${current}/${part}` : part
-    for (const name of [current, join(root, current)]) {
-      if (actions.some((action) => ruleFor(action, name, rules)?.effect !== "allow")) return false
-    }
-  }
-  return true
+  let root = folder
+  while (!active.has(root) && root !== dirname(root)) root = dirname(root)
+  if (!active.get(root)) throw new FileUnavailable("outside-project")
+  return root
 }
 
 export function sharedInputs(calls: readonly PriorInput[], { directory, rules }: Pick<Context, "directory" | "rules">) {
@@ -250,7 +169,7 @@ async function listing(target: string, path: string, root: string, rules: Contex
       break
     }
     const child = path === "." ? entry.name : `${path}/${entry.name}`
-    if (pathProblem(child, root, rules) || entry.isSymbolicLink()) continue
+    if (projectFileProblem(child, root, rules) || entry.isSymbolicLink()) continue
     if (entry.isDirectory()) names.push(`${entry.name}/`)
     if (!entry.isFile()) continue
     const file = await lstat(join(target, entry.name)).catch((error) => {
