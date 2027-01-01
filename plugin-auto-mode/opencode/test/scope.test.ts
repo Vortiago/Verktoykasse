@@ -155,3 +155,14 @@ test("reviews an edit outside the project or of a protected file, also when a ru
 test("reviews an edit that a link takes out of the project, also when a rule allows it", () => {
   assert.equal(route("edit", "a.ts", [rule("allow", "edit", "a*")], { targets: ["/etc/hosts"] }), "review")
 })
+
+test("a read-only pipeline skips review, but a secret path or a writer inside it does not", () => {
+  assert.equal(route("shell", "cat a | head -20"), "read-only")
+  assert.equal(route("shell", "rg -n foo src/*.ts | head"), "read-only")
+  assert.equal(route("shell", "cat a | cat .env"), "review")
+  assert.equal(route("shell", "cat a | sort -o out"), "review")
+  assert.equal(route("shell", "sha256sum ~/.ssh/id_ed25519"), "review")
+  assert.equal(route("shell", "cat /proc/self/envir?n"), "review")
+  assert.equal(route("shell", "sed -n 1p /proc/self/env*"), "review")
+  assert.equal(route("shell", "cat /etc/sha?ow"), "review")
+})
