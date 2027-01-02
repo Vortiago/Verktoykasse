@@ -7,10 +7,13 @@ import { createServer, type ServerResponse } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { TestContext } from "node:test"
+import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url))
 const SERVER_TIMEOUT_MS = 30_000
+// Limit status and registration reads to ten per second while the server catches up.
+const CHECK_INTERVAL_MS = 100
 export const WORKTREE = "repos/tools/feature"
 
 export interface Request {
@@ -187,9 +190,28 @@ export async function openCode(t: TestContext, configure: Configure, reply: Repl
   const request = await api(`${path}/prompt`, { text: "Add the time helper." })
   const idle = () => until(api(`experimental/${path}/wait`, {}))
   await idle()
-  const plugins = await api(`plugin?location[directory]=${encodeURIComponent(home)}`)
-  const active = plugins.filter((item: { state: { status: string } }) => item.state.status === "active")
-  const ids: string[] = active.map((item: { id: string }) => item.id)
+  const status = () => api(`rpc/clean-code-review/status?location[directory]=${encodeURIComponent(home)}`, {
+    input: { sessionID: session.id, includeHistory: true },
+  })
+  async function settledReview() {
+    let result = await status()
+    while (["idle", "pending", "running"].includes(result.state)) {
+      await delay(CHECK_INTERVAL_MS, undefined, { signal })
+      result = await status()
+    }
+    return result
+  }
+  async function activePlugins(): Promise<string[]> {
+    const plugins = await api(`plugin?location[directory]=${encodeURIComponent(home)}`)
+    const active = plugins.filter((item: { state: { status: string } }) => item.state.status === "active")
+    return active.map((item: { id: string }) => item.id)
+  }
+  async function reload() {
+    // OpenCode 2.6.7 acknowledges the reload before the replacement plugin registers its RPC.
+    await api("location/reload", {})
+    while (!(await activePlugins()).includes("clean-code-review")) await delay(CHECK_INTERVAL_MS, undefined, { signal })
+  }
+  const ids = await activePlugins()
   assert.ok(ids.includes("clean-code-review"), `expected clean-code-review, got ${ids.join(", ")}`)
-  return { api, home, path, ids, request, until, idle }
+  return { api, home, path, ids, request, until, idle, reload, status, settledReview }
 }

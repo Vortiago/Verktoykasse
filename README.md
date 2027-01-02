@@ -128,8 +128,8 @@ A directory is a skill when it holds a `SKILL.md`.
   Set `CLEAN_CODE_REVIEW_MODEL` under `env` in `~/.claude/settings.json` to
   choose another model.
 
-  The optional [OpenCode plugin](clean-code/README.md) reviews a successful
-  Build turn in the background. It can read permitted source and search for
+  The optional [OpenCode plugin](clean-code/README.md) reviews code after
+  a successful turn by any primary agent. It can read permitted source and search for
   callers. It uses the session model and variant unless you choose another.
   Click `review:` in the terminal status bar to see the result. Neither
   reviewer adds a message on a clean turn.

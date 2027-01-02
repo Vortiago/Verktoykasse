@@ -3,21 +3,26 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { JSX } from "@opentui/solid"
 import { COMPARISON_TIMEOUT_MS, ReviewRPC, type Status } from "./rpc.ts"
 
-// The interrupt hint and Auto Mode share the footer while Build runs.
+// The interrupt hint and Auto Mode share the footer while the agent runs.
 const FULL_PENDING_COLUMNS = 94
 const SHORT_PENDING_COLUMNS = 86
 
 export function warning(state: Status["state"]) {
-  return ["failed", "timeout", "invalid", "baseline", "partial", "overdue"].includes(state)
+  return ["failed", "delivery-failed", "timeout", "invalid", "baseline", "partial", "overdue"].includes(state)
+}
+
+export function countLabel(count: number, noun: "finding" | "model call") {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`
 }
 
 export function label({ state, durationMs, findings }: Status, columns = Infinity) {
   const count = findings.length
-  const found = count ? `${count} finding${count === 1 ? "" : "s"}` : ""
+  const found = count ? countLabel(count, "finding") : ""
   if (warning(state)) return found ? `review: ⚠ ${found}` : "review: ⚠"
   if (found) return `review: ${found}`
   if (state === "running") return `review: ${Math.floor(durationMs / 1000)}s`
   if (state === "clean") return "review: ✓"
+  if (state === "no-changes") return "review: skipped"
   if (state === "pending") {
     if (columns < SHORT_PENDING_COLUMNS) return "R…"
     return columns < FULL_PENDING_COLUMNS ? "review…" : "review: pending"
@@ -63,7 +68,8 @@ export function watchReview(
     if (disposed) return
     const request = ++revision
     try {
-      const status = await rpc.status({ sessionID }, { location }) as Status
+      const input = isOpen && current?.historyEnabled ? { sessionID, includeHistory: true } : { sessionID }
+      const status = await rpc.status(input, { location }) as Status
       if (request === revision) publish(status.state ? status : undefined)
     } catch {
       // The plugin can disappear on reload. A stale label would claim it is still active.
@@ -97,6 +103,7 @@ export function watchReview(
       context.ui.dialog.show(render, () => { isOpen = false })
       isOpen = true
       context.ui.dialog.set({ size: "medium", centered: true })
+      if (current.historyEnabled) void read()
     },
     dispose() {
       disposed = true

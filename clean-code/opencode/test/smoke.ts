@@ -1,6 +1,7 @@
 // The installed OpenCode CLI must finish a Build turn before the reviewer answers.
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
@@ -20,6 +21,12 @@ function write(request: Request, file: string) {
   const args = patch ? { patchText } : { path, content: CONTENT }
   const tool = { name: patch ? "patch" : "write", arguments: JSON.stringify(args) }
   return { tool_calls: [{ type: "function", id: file === FILE ? "first" : "fix", function: tool }] }
+}
+
+function shell(command: string, options = {}) {
+  const args = { command, workdir: WORKTREE, ...options }
+  const tool = { name: "shell", arguments: JSON.stringify(args) }
+  return { tool_calls: [{ type: "function", id: "shell", function: tool }] }
 }
 
 function model(findings: typeof FINDING[], lookups: Lookup[] =
@@ -48,21 +55,22 @@ function model(findings: typeof FINDING[], lookups: Lookup[] =
   return { main, reviews, reply, started: started.promise, release: release.resolve, done: done.promise }
 }
 
-function withReviewer(plugin: string) {
-  return { plugins: [{ package: plugin, options: { model: "fixture/review#low" } }] }
+function withReviewer(plugin: string, options: { history?: boolean } = {}) {
+  return { plugins: [{ package: plugin, options: { model: "fixture/review#low", ...options } }] }
 }
 
-function reviewTerminal(t: TestContext, reply: Reply) {
-  return isolated(t, withReviewer, reply, async (home, env) => terminal(t, home, env))
+function withHistory(plugin: string) {
+  return withReviewer(plugin, { history: true })
+}
+
+function reviewTerminal(t: TestContext, reply: Reply, configure = withReviewer) {
+  return isolated(t, configure, reply, async (home, env) => terminal(t, home, env, "Add the time helper."))
 }
 
 test("OpenCode loads each rule once, reviews after idle and queues one follow-up for Build", async t => {
   const mock = model([FINDING])
-  const { api, path, request, home, idle, until } = await openCode(t, withReviewer, mock.reply)
+  const { api, path, request, home, idle, until, status } = await openCode(t, withReviewer, mock.reply)
   assert.deepEqual((await api("provider")).map((provider: { id: string }) => provider.id), ["fixture"])
-  const status = () => api(`rpc/clean-code-review/status?location[directory]=${encodeURIComponent(home)}`, {
-    input: { sessionID: path.split("/")[1] },
-  })
   assert.equal(mock.main.length, 2)
   const first = JSON.stringify(mock.main[0].messages)
   for (const heading of ["# Clean code", "# Simplified Technical English"]) assert.equal(first.split(heading).length, 2)
@@ -96,6 +104,102 @@ test("OpenCode loads each rule once, reviews after idle and queues one follow-up
   assert.ok(readFileSync(join(home, WORKTREE, "src/fix.js"), "utf8").includes(QUOTE))
 })
 
+test("Plan can read the review status without starting a review for a discussion", async t => {
+  let reviews = 0
+  const { api, path, status } = await openCode(t, withHistory, async input => {
+    if (input.model === "review") reviews++
+    return { content: "Proposed plan." }
+  }, { agent: "plan" })
+  assert.equal((await api(path)).agent, "plan")
+  assert.equal((await status()).state, "idle")
+  assert.equal(reviews, 0)
+})
+
+test("a one-line shell edit runs only the local check", async t => {
+  let steps = 0
+  let reviews = 0
+  const { home, settledReview } = await openCode(t, withHistory, async input => {
+    if (input.model === "review") reviews++
+    if (input.tools?.length && ++steps === 1) return shell(`echo 'one()' > ${FILE}`)
+    return { content: "Done." }
+  })
+  assert.equal(readFileSync(join(home, WORKTREE, FILE), "utf8"), "one()\n")
+  const result = await settledReview()
+  assert.equal(result.state, "local")
+  assert.equal(result.history[0].modelCalls, 0)
+  assert.equal(reviews, 0)
+  assert.equal(steps, 2)
+})
+
+test("a background shell commits the final addition before the single model review", async t => {
+  const reviews: Request[] = []
+  let steps = 0
+  const { home, status, settledReview } = await openCode(t, withHistory, async input => {
+    if (input.model === "review") {
+      reviews.push(input)
+      return { content: '{"findings":[]}' }
+    }
+    if (!input.tools?.length) return { content: "Title" }
+    steps++
+    if (steps === 1) return write(input, FILE)
+    if (steps === 2) return shell(`
+      until test -e release; do sleep 0.05; done
+      printf '\\nlast()\\n' >> ${FILE}
+      git add ${FILE}
+      git -c user.name=Test -c user.email=test@example.org commit -qm 'test: add helper'
+    `, { background: true, timeout: 15_000 })
+    return { content: "Done." }
+  })
+  const cwd = join(home, WORKTREE)
+  assert.equal((await status()).state, "pending")
+  assert.equal(reviews.length, 0)
+  writeFileSync(join(cwd, "release"), "")
+  const result = await settledReview()
+  assert.match(execFileSync("git", ["show", `HEAD:${FILE}`], { cwd, encoding: "utf8" }), /last\(\)/)
+  assert.equal(result.state, "clean")
+  assert.equal(reviews.length, 1)
+  assert.match(JSON.stringify(reviews[0].messages), /last\(\)/)
+  assert.equal(steps, 4)
+})
+
+test("a shell left by a child cannot strand the parent review", async t => {
+  let childSteps = 0
+  let parentSteps = 0
+  const reviews: Request[] = []
+  const childIdle = Promise.withResolvers<void>()
+  const { home, status, settledReview, idle, until } = await openCode(t, withHistory, async input => {
+    if (input.model === "review") {
+      reviews.push(input)
+      return { content: '{"findings":[]}' }
+    }
+    if (!input.tools?.length) return { content: "Title" }
+    const messages = JSON.stringify(input.messages)
+    if (messages.includes("You are a subagent spawned by another session.")) {
+      if (++childSteps === 1) {
+        return shell("until test -e release; do sleep 0.05; done", { background: true, timeout: 15_000 })
+      }
+      return { content: "Child ready." }
+    }
+    parentSteps++
+    if (parentSteps === 1) return write(input, FILE)
+    if (parentSteps === 2) {
+      const args = { agent: "general", description: "Start a shell", prompt: "Run the fixture." }
+      const tool = { name: "subagent", arguments: JSON.stringify(args) }
+      return { tool_calls: [{ type: "function", id: "child", function: tool }] }
+    }
+    if (messages.includes("Child ready.")) childIdle.resolve()
+    return { content: "Done." }
+  })
+  await until(childIdle.promise)
+  await idle()
+  assert.equal((await status()).state, "pending")
+  assert.equal(reviews.length, 0)
+  writeFileSync(join(home, WORKTREE, "release"), "")
+  assert.equal((await settledReview()).state, "clean")
+  assert.equal(reviews.length, 1)
+  assert.ok(childSteps >= 3)
+})
+
 test("a permission plugin loaded later can withhold a search without waiting for the user", async t => {
   const mock = model([], [{ symbol: "activeDelay" }])
   const ask = fileURLToPath(new URL("ask", import.meta.url))
@@ -107,6 +211,40 @@ test("a permission plugin loaded later can withhold a search without waiting for
   assert.match(reply, /unavailable/)
   assert.doesNotMatch(reply, /show\(activeDelay\)/)
   assert.deepEqual(await api(`${path}/permission`), [])
+})
+
+test("OpenCode keeps review counts across a location reload without restoring files or notes", async t => {
+  const mock = model([FINDING])
+  const { idle, until, reload, status } = await openCode(t, withHistory, mock.reply)
+  mock.release()
+  await until(mock.done)
+  await idle()
+  const result = await status()
+  assert.equal(result.state, "findings")
+  assert.equal(result.history?.length, 1)
+  assert.equal(result.history[0].modelCalls, 2)
+  assert.equal(result.history[0].findingCount, 1)
+  await reload()
+  const reloaded = await status()
+  assert.equal(reloaded.state, "idle")
+  assert.deepEqual(reloaded.history, result.history)
+  assert.doesNotMatch(JSON.stringify(reloaded), /time\.js|unused|Dead code|fix\.js/)
+  assert.equal(mock.reviews.length, 2)
+})
+
+test("the open review dialog shows a silent result in the session history", { skip: !hasTerminal }, async t => {
+  const mock = model([])
+  t.after(() => mock.release())
+  const { host, until } = await reviewTerminal(t, mock.reply, withHistory)
+  await until(mock.started)
+  const running = await until(host.screen(/review: [1-9]\d*s/))
+  host.click(running, "review:")
+  await until(host.screen(/No reviews recorded yet/))
+  mock.release()
+  const done = await until(host.screen(/Review history \(UTC\)[\s\S]*clean[\s\S]*0 findings[\s\S]*fixture\/review#low[\s\S]*2 model calls/))
+  assert.match(done, /\d{4}-\d{2}-\d{2} \d\d:\d\d:\d\d/)
+  assert.equal(mock.reviews.length, 2)
+  assert.equal(mock.main.length, 2)
 })
 
 test("the terminal shows pending edits until Build finishes and updates the open dialog", { skip: !hasTerminal }, async t => {
@@ -121,9 +259,10 @@ test("the terminal shows pending edits until Build finishes and updates the open
   const { host, until } = await reviewTerminal(t, reply)
   const pending = await until(host.screen(/review: pending/))
   host.click(pending, "review: pending")
-  const waiting = await until(host.screen(/Waiting for Build/))
+  const waiting = await until(host.screen(/Waiting for the agent/))
   assert.match(waiting, /fixture\/review#low/)
-  assert.doesNotMatch(waiting, /Files in review|Sent to Build for verification/)
+  assert.doesNotMatch(waiting, /Review history|No reviews recorded/)
+  assert.doesNotMatch(waiting, /Files in review|Sent to the agent for verification/)
   assert.equal(mock.reviews.length, 0)
   finish.resolve()
   await until(host.screen(/Reviewing the added lines/))
@@ -134,10 +273,19 @@ test("the terminal shows pending edits until Build finishes and updates the open
   assert.equal(mock.reviews.length, 2)
 })
 
-test("the terminal opens a running review and updates the dialog on delivery", { skip: !hasTerminal }, async t => {
+test("a custom primary agent shows its running review and delivery in the terminal", { skip: !hasTerminal }, async t => {
   const mock = model([FINDING])
-  const { host, until } = await reviewTerminal(t, mock.reply)
+  t.after(() => mock.release())
+  const { host, until } = await isolated(t, plugin => ({
+    ...withReviewer(plugin), agents: { plan: { disabled: true }, writer: { mode: "primary" } },
+  }), mock.reply, async (home, env) => terminal(t, home, env))
+  await until(host.screen(/Build · build/))
+  host.press("BTab")
+  await until(host.screen(/writer · build/i))
+  host.press("Add the time helper.")
+  host.press("Enter")
   const running = await until(host.screen(/review: [1-9]\d*s/))
+  assert.match(running, /writer/i)
   host.click(running, "review:")
   const details = await until(host.screen(/Reviewing the added lines/))
   assert.match(details, /fixture\/review#low/)
@@ -145,6 +293,7 @@ test("the terminal opens a running review and updates the dialog on delivery", {
   mock.release()
   await until(mock.done)
   const finished = await until(host.screen(/Suggested fix: Remove it./))
+  assert.match(finished, /Sent to the agent for verification/)
   assert.match(finished, /src\/time\.js:1/)
   assert.match(finished, /Dead code/)
   host.press("Escape")

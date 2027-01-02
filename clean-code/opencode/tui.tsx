@@ -1,24 +1,26 @@
-// The prompt footer opens a read-only view of the current Build session's review.
+// The prompt footer opens a read-only view of the current session's review.
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import type { MouseEvent } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
-import type { Status } from "./rpc.ts"
-import { label, warning, watchReview } from "./status-line.ts"
+import { plain, type HistoryEntry, type Status } from "./rpc.ts"
+import { countLabel, label, warning, watchReview } from "./status-line.ts"
 
 const description: Record<Status["state"], string> = {
-  idle: "Ready. Reviews start after Build finishes a request with eligible code changes.",
-  pending: "Waiting for Build and its background tasks to finish. The reviewer then checks which edits qualify.",
+  idle: "Ready. Reviews start after a request with eligible code changes.",
+  "no-changes": "No eligible code additions remained. Neither the local check nor the model ran.",
+  pending: "Waiting for the agent and its background tasks to finish. The reviewer then checks which edits qualify.",
   running: "Reviewing the added lines…",
   clean: "No findings in the reviewed lines.",
   findings: "Review complete.",
   local: "Only the local comment check ran. Model review starts at ten added lines.",
   baseline: "The plugin could not record the original files. It skipped this review.",
-  failed: "The review or delivery failed.",
+  failed: "The review failed before it could finish.",
+  "delivery-failed": "The reviewer found issues but could not queue the note for the agent.",
   timeout: "The model review timed out.",
   overdue: "The review exceeded its time budget. No result is available yet.",
   invalid: "The reviewer did not return a usable verdict.",
-  partial: "The model saw only part of the changes or returned findings that could not be verified.",
+  partial: "The review is incomplete. Some changes or findings could not be checked.",
   cancelled: "The session or files changed. The plugin cancelled this review.",
 }
 
@@ -30,8 +32,10 @@ function click(action: () => void) {
   }
 }
 
-function plain(text: string) {
-  return text.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, "�")
+function historyLine(entry: HistoryEntry) {
+  const time = new Date(entry.finishedAt).toISOString().slice(0, 19).replace("T", " ")
+  const duration = (entry.durationMs / 1000).toFixed(1)
+  return `${time} · ${entry.state} · ${duration}s · ${countLabel(entry.findingCount, "finding")}`
 }
 
 function Details(props: { status: Status }) {
@@ -60,7 +64,7 @@ function Details(props: { status: Status }) {
           </box>
           <Show when={props.status.findings.length}>
             <box gap={1}>
-              <text fg={text().base}><strong>Sent to Build for verification</strong></text>
+              <text fg={text().base}><strong>Sent to the agent for verification</strong></text>
               <For each={props.status.findings}>
                 {item => (
                   <box>
@@ -78,6 +82,27 @@ function Details(props: { status: Status }) {
               <For each={props.status.files}>{path => <text fg={text().muted}>{plain(path)}</text>}</For>
             </box>
           </Show>
+          <Show when={props.status.history}>
+            <box>
+              <text fg={text().base}><strong>Review history (UTC)</strong></text>
+              <Show when={props.status.historyUnavailable}>
+                <text fg={text().feedback.warning.base}>Review history may be incomplete.</text>
+              </Show>
+              <Show when={!props.status.historyUnavailable && !props.status.history?.length}>
+                <text fg={text().muted}>No reviews recorded yet.</text>
+              </Show>
+              <For each={props.status.history}>
+                {entry => (
+                  <box>
+                    <text fg={warning(entry.state) ? text().feedback.warning.base : text().base}>{historyLine(entry)}</text>
+                    <text fg={text().muted}>
+                      {plain(entry.model)} · {countLabel(entry.modelCalls, "model call")}
+                    </text>
+                  </box>
+                )}
+              </For>
+            </box>
+          </Show>
         </box>
       </scrollbox>
     </box>
@@ -92,7 +117,7 @@ function Indicator(props: { sessionID?: string }) {
   const directory = createMemo(() => {
     if (!props.sessionID) return (context.location ?? context.data.location.default()).directory
     const session = context.data.session.get(props.sessionID)
-    if (session?.agent === "build" && !session.parentID && !session.revert) return session.location.directory
+    if (session && !session.parentID && !session.revert) return session.location.directory
   })
   let watch: ReturnType<typeof watchReview> | undefined
 

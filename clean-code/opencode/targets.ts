@@ -1,4 +1,4 @@
-// Resolve the paths that Build names without walking the directories below a home session.
+// Resolve tool paths without walking the directories below a home session.
 import { lstat, realpath } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, join, relative, resolve, sep } from "node:path"

@@ -9,8 +9,8 @@ export const SOURCE = ReviewRPC.id
 // Each assertion also runs the other installed permission hooks.
 const PARALLEL_CHECKS = 8
 
-export function eligible(session: SessionInfo, directory: string): session is SessionInfo & { agent: "build" } {
-  return session.agent === "build" && !session.parentID && session.location.directory === directory &&
+export function eligible(session: SessionInfo, directory: string) {
+  return !session.parentID && session.location.directory === directory &&
     session.time.archived === undefined && !session.revert
 }
 
@@ -58,14 +58,15 @@ async function checkFiles(paths: string[], check: (path: string) => Promise<bool
   return permitted
 }
 
-export function accessFor(ctx: Context, sessionID: string) {
+export function accessFor(ctx: Context, sessionID: string, toolAgent?: string) {
   const { directory } = ctx.location
   return async (root: string, paths: string[], signal?: AbortSignal, symbol?: string) => {
     if (!paths.length) return []
     signal?.throwIfAborted()
     const session = await ctx.session.get({ sessionID })
-    if (!eligible(session, directory)) return []
-    const [{ data }, canonical] = await Promise.all([ctx.agent.get({ agentID: session.agent }), realpath(directory)])
+    const agent = session.agent ?? toolAgent
+    if (!eligible(session, directory) || !agent) return []
+    const [{ data }, canonical] = await Promise.all([ctx.agent.get({ agentID: agent }), realpath(directory)])
     const rules = [...data.permissions, ...(session.permissions ?? [])].map(({ action, resource, effect }) =>
       ({ action: matcher(action), resource: matcher(resource), effect }))
     const allowed = (action: string, name: string) =>
@@ -73,7 +74,7 @@ export function accessFor(ctx: Context, sessionID: string) {
     const permitted = async (action: string, resources: string[]) => {
       signal?.throwIfAborted()
       try {
-        await ctx.permission.assert({ action, resources, sessionID, agent: session.agent, metadata: { source: SOURCE } })
+        await ctx.permission.assert({ action, resources, sessionID, agent, metadata: { source: SOURCE } })
         return true
       } catch {
         return false // OpenCode can still refuse an allowed path through a hard policy.

@@ -51,6 +51,13 @@ test("session is the default and an override chooses its own variant", () => {
   for (const timeoutMs of [null, 0, "5", 1.5, Infinity]) assert.throws(() => optionsFor({ timeoutMs }), /timeoutMs/)
 })
 
+test("review history needs an explicit boolean opt-in", () => {
+  assert.equal(optionsFor({}).history, false)
+  assert.equal(optionsFor({ history: false }).history, false)
+  assert.equal(optionsFor({ history: true }).history, true)
+  for (const history of ["true", "false", 1, null, {}]) assert.throws(() => optionsFor({ history }), /history/)
+})
+
 test("the reviewer gets the rules and added lines, and can search before it asks for a range", async () => {
   const search = { symbol: "show" }
   const file = { path: "caller.ts", start: 1, end: 300 }
@@ -97,6 +104,13 @@ test("a partial verdict keeps verified findings and cannot claim a complete chec
   assert.deepEqual(await review(input), { state: "partial", findings: [finding] })
   input.changes[path].excerpt += "x".repeat(100_001)
   assert.deepEqual(await review(input), { state: "partial", findings: [] })
+})
+
+test("a visible string resembling a line marker cannot verify a truncated addition", async () => {
+  const { input } = trial({ findings: [{ ...finding, line: 12 }] })
+  input.changes[path].added[12] = quote
+  input.changes[path].excerpt = `+1 show("+12 ${quote}")\n+2 ${"x".repeat(100_000)}\n+12 ${quote}`
+  assert.deepEqual(await review(input), { state: "invalid", findings: [] })
 })
 
 test("the plugin never follows a malformed reply or a fourth lookup", async () => {

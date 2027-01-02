@@ -1,7 +1,7 @@
 {
   "name": "opencode-clean-code-review",
   "version": "0.1.0",
-  "description": "Review a Build turn against the clean-code rules in the background.",
+  "description": "Review the primary agent's code against the clean-code rules in the background.",
   "type": "module",
   "exports": {
     ".": "./opencode/index.ts",
