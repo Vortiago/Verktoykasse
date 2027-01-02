@@ -1,3 +1,4 @@
+import { prReviewSource } from "../background/records.ts"
 import type { Message, readWorker } from "../background/worker.ts"
 import type { CardView } from "./state.ts"
 
@@ -78,7 +79,7 @@ export function conversationRows(messages: readonly Message[], users: readonly M
   const visible = [...combined.values()].sort((a, b) => b.time.created - a.time.created).flatMap(message => {
     const text = displayText(messageText(message))
     if (!text) return []
-    const author = authors.get(message.id)
+    const author = message.metadata?.source === prReviewSource ? undefined : authors.get(message.id)
     const role = message.type === "assistant" ? "Thread" : author === "coordinator" ? "Coordinator" : author === "user" ? "User" : "Input"
     return [{ id: message.id, role, text }]
   })

@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises"
 
 export const state = join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "ocbox")
 export const reportSource = "ocfleet.thread-report"
+export const prReviewSource = "ocfleet.pr-review"
 export const workerID = /^ocbox-[A-Za-z0-9]{8}$/
 export const sessionID = /^ses_[A-Za-z0-9]+$/
 export const activation = join(state, "reports-since")

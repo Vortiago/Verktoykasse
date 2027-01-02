@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto"
 import { lstat, readdir } from "node:fs/promises"
 import { join } from "node:path"
-import { binding, locked, optional, recordFile, recordOwner, sameBinding, save, sessionID, state, threadRecord, workerID, type Assignment, type Binding } from "../background/records.ts"
+import { binding, locked, optional, prReviewSource, recordFile, recordOwner, sameBinding, save, sessionID, state, threadRecord, workerID, type Assignment, type Binding } from "../background/records.ts"
 import type { Message } from "../background/worker.ts"
 import { checkQuestion } from "./worker/shape.ts"
 
@@ -165,7 +165,8 @@ export async function observeQuestions(thread: Binding, messages: Message[], ear
       const { question, call, at, user } = observation
       if (at <= Math.max(assignment.lastResolvedAt ?? 0, ledger.prunedThrough ?? 0)) continue
       const id = identity("card", thread, call)
-      const automaticOrigin = user?.metadata?.source === automaticAnswerSource ||
+      const source = user?.metadata?.source
+      const automaticOrigin = source === automaticAnswerSource || source === prReviewSource ||
         ledger.cards.some(card => card.answer?.author === "coordinator" && card.answer.promptID === user?.id)
       const existing = ledger.cards.find(card => card.id === id)
       if (existing) {

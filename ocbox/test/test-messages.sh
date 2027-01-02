@@ -63,3 +63,18 @@ conversation ocbox-12345678 | jq -e '
   .data == [{id:"msg_answer",type:"synthetic",text:"Accepted option",source:"ocfleet.question-answer"}]
 ' >/dev/null
 echo 'ok: forwarded answers are not passed off as ordinary human prompts'
+
+page=$(jq -ec --argjson limit 5 -f ../messages.jq <<'JSON'
+{"data":[{"id":"msg_review","type":"user","text":"Check the review evidence.",
+  "metadata":{"source":"ocfleet.pr-review","author":"coordinator","head":"private","comments":[{"id":"private"}]}},
+  {"id":"msg_human","type":"user","text":"Continue the work.","metadata":{"author":"private"}}]}
+JSON
+)
+jq -e '.data[0].metadata == {source:"ocfleet.pr-review"} and (.data[1] | has("metadata") | not)' <<<"$page" >/dev/null
+conversation ocbox-12345678 | jq -e '
+  .data == [
+    {id:"msg_review",type:"synthetic",text:"Check the review evidence.",source:"ocfleet.pr-review"},
+    {id:"msg_human",type:"user",text:"Continue the work."}
+  ]
+' >/dev/null
+echo 'ok: review evidence keeps only its synthetic origin in the Coordinator conversation'

@@ -101,4 +101,20 @@ test("replayed receipts withhold only the affected questions, including against 
   assert.equal((await cardsFor(thread))[0].needsUser, false)
   await observe([automaticPrompt, automaticQuestion])
   assert.equal((await cardsFor(thread))[0].needsUser, true)
+
+  const reviewPrompt = message(17, "user", {
+    text: "Check the review evidence.", metadata: { source: "ocfleet.pr-review" },
+  })
+  const reviewQuestion = question(18, "What format should the reviewed file use?")
+  // The user page can recover the origin after tools push the prompt out of the mixed page.
+  await observeQuestions(thread, [reviewQuestion], reviewPrompt)
+  const reviewCard = (await cardsFor(thread)).at(-1)!
+  assert.equal(reviewCard.needsUser, true)
+  assert.deepEqual(report(reviewCard).metadata.cards, [])
+  await assert.rejects(submit(thread, {
+    key: "review-answer", choices: [{ id: reviewCard.id, option: "JSON" }], author: "coordinator",
+  }), /needs the user/)
+  assert.ok(await submit(thread, {
+    key: "review-human-answer", choices: [{ id: reviewCard.id, option: "CSV" }], author: "user",
+  }))
 })

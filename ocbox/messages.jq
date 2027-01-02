@@ -27,7 +27,8 @@ def message:
   | if .type == "user" then
       $header + {text, files: [.files[]? | {name, mime}]}
        + if .metadata.source == "tasklist-sidecar" or .metadata.source == "ocfleet.question-answer"
-            or .metadata.source == "ocfleet.coordinator-answer" then {metadata: {source: .metadata.source}} else {} end
+            or .metadata.source == "ocfleet.coordinator-answer" or .metadata.source == "ocfleet.pr-review"
+         then {metadata: {source: .metadata.source}} else {} end
     elif .type == "synthetic" then $header + {text, description}
     elif .type == "shell" then $header + {command, status, exit, output: {output: .output.output}}
     elif .type == "assistant" then

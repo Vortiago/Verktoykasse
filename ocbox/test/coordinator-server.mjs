@@ -443,6 +443,18 @@ exec "${cli}" "$@"
   await idle(second, b.session)
   assert.equal(await sync(b), "current")
 
+  // A reply from an automatic review wake must not start a Coordinator report turn.
+  const beforeReview = await reportCount()
+  secondModel.reply("REVIEW_WAKE_REPLY")
+  await second.api(`session/${b.session}/prompt`, {
+    text: "Check the review evidence.", metadata: { source: "ocfleet.pr-review" },
+  })
+  await idle(second, b.session)
+  assert.ok((await messages(second, b.session, "assistant")).some(message =>
+    message.content?.some(part => part.type === "text" && part.text === "REVIEW_WAKE_REPLY")))
+  assert.equal(await sync(b), "current")
+  assert.equal(await reportCount(), beforeReview)
+
   // Real worker permission wait, with no approval from the relay.
   secondModel.queueCall("read", { path: "/workspace/CONTEXT.md" })
   await second.api(`session/${b.session}/prompt`, { text: "Read the context." })

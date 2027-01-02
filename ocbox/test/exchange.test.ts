@@ -17,6 +17,17 @@ const shellDone = (created: number): Message => ({
   metadata: { source: "shell", shellID: `sh_${created}`, state: "completed" },
 })
 
+test("Conversation shows review evidence as neutral input even if a saved author shares its ID", () => {
+  const review: Message = { id: "msg_review", type: "user", time: at(1), text: "Check the review evidence.",
+    metadata: { source: "ocfleet.pr-review" } }
+  for (const author of ["user", "coordinator"] as const) {
+    const answer: CardView = { id: "card_fixture", state: "answered", text: "Which format?", options: ["JSON", "CSV"],
+      openedAt: 0, needsUser: false, answer: { option: "JSON", author, at: 1, promptID: review.id } }
+    assert.deepEqual(conversationRows([review], [review], [answer]).rows,
+      [{ id: review.id, role: "Input", text: review.text }])
+  }
+})
+
 test("legacy sends behind 90 assistant steps survive a failed page and refresh without polling completed scans", async () => {
   const owner = "ses_historyFixture"
   const binding = { ...target, owner, container: "a".repeat(64) }
