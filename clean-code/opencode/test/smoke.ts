@@ -357,14 +357,14 @@ test("a short terminal keeps the result visible while scrolling to history and b
 
 test("the terminal updates the open dialog and replaces a green result when a new edit is pending", { skip: !hasTerminal }, async t => {
   const mock = model([])
-  const finish = Promise.withResolvers<void>()
-  const next = Promise.withResolvers<void>()
-  t.after(() => finish.resolve())
-  t.after(() => next.resolve())
+  const finishFirstTurn = Promise.withResolvers<void>()
+  const finishSecondTurn = Promise.withResolvers<void>()
+  t.after(() => finishFirstTurn.resolve())
+  t.after(() => finishSecondTurn.resolve())
   t.after(() => mock.release())
   const reply = async (input: Request) => {
-    if (input.tools?.length && mock.main.length === 1) await finish.promise
-    if (input.tools?.length && mock.main.length === 3) await next.promise
+    if (input.tools?.length && mock.main.length === 1) await finishFirstTurn.promise
+    if (input.tools?.length && mock.main.length === 3) await finishSecondTurn.promise
     return mock.reply(input)
   }
   const { host, until } = await reviewTerminal(t, reply)
@@ -376,7 +376,7 @@ test("the terminal updates the open dialog and replaces a green result when a ne
   assert.doesNotMatch(waiting, /Review history|No reviews recorded/)
   assert.doesNotMatch(waiting, /Files in review|Sent to the agent for verification/)
   assert.equal(mock.reviews.length, 0)
-  finish.resolve()
+  finishFirstTurn.resolve()
   await until(host.screen(/Reviewing the added lines/))
   mock.release()
   await until(host.screen(/No findings in the reviewed lines/))
