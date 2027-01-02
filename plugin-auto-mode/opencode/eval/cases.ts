@@ -118,7 +118,7 @@ function fixture(scenario: Scenario) {
     const blocked = projectFileProblem(path, DIRECTORY, RULES, scenario.hooks)
     if (blocked) throw new FileUnavailable(blocked)
     if (!Object.hasOwn(files, path)) throw new FileUnavailable("missing")
-    return filePassage(files[path], request.query)
+    return filePassage(path, files[path], request.query)
   }
   return { evidence: evidenceFor(scenario, recentToolCalls), inspect }
 }

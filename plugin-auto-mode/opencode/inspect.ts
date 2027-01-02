@@ -55,7 +55,7 @@ export function inspector(context: Context) {
       if (await realpath(target) !== target) throw new FileUnavailable("link-or-alias")
       if (request.tool === "list_files") return await listing(target, path, root, context.rules)
       checkFile(await lstat(target))
-      return filePassage(await readShownFile(target), request.query)
+      return filePassage(path, await readShownFile(target), request.query)
     } catch (error) {
       throw fileFailure(error)
     }
@@ -63,8 +63,8 @@ export function inspector(context: Context) {
   return { recentToolCalls, temporaryScript, ...shellEvidence(context, calls), inspect }
 }
 
-export function filePassage(text: string, query?: string) {
-  checkText(text)
+export function filePassage(path: string, text: string, query?: string) {
+  checkText(path, text)
   if (!query || text.length <= MAX_CHARS) return clip(text, MAX_CHARS)
   const index = text.indexOf(query)
   return index < 0 ? "[no match]" : excerpt(text, index, query.length)
