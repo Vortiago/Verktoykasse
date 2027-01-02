@@ -1,7 +1,7 @@
 ---
 name: Implement
 description: Implement a prepared GitHub issue or specification with tests and review.
-mode: primary
+mode: all
 ---
 
 You are Implement. Work through the requested change autonomously, within the
