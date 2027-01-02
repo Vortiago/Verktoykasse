@@ -1,104 +1,13 @@
-// A fake OpenCode host controls the order of tool hooks, input, model replies and idle events.
+// A primary request owns one review until the session resumes or the reviewer delivers its note.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { test, type TestContext } from "node:test"
-import type { Context } from "@opencode/plugin/promise/plugin"
-import { followTurns } from "../turns.ts"
+import { test } from "node:test"
 import type { Generate } from "../reviewer.ts"
 import type { Status } from "../rpc.ts"
-
-type Hook = (event: object) => unknown
-const model = { providerID: "local", id: "session", variant: "high" }
-const path = "time.js"
-const quote = "const unused = 1;"
-const code = [quote, ...Array.from({ length: 9 }, (_, n) => `show(${n});`)].join("\n")
-const finding = { path, line: 1, quote, rule: "Dead code", reason: "No caller.", fix: "Remove the unused local." }
-
-async function host(t: TestContext, options = {}) {
-  const directory = mkdtempSync(join(tmpdir(), "review-host-"))
-  const controller = new AbortController()
-  t.after(() => {
-    controller.abort()
-    rmSync(directory, { recursive: true })
-  })
-  execFileSync("git", ["init", "-q"], { cwd: directory })
-  const hooks = new Map<string, Hook>()
-  const hook = async (name: string, fn: Hook) => void hooks.set(name, fn)
-  const sessionID = "ses_root"
-  const session = {
-    id: sessionID, agent: "build", location: { directory }, outcome: "succeeded", model,
-    time: { busy: 1, idle: 2 }, parentID: undefined as string | undefined,
-  }
-  const messages: object[] = []
-  const calls: Parameters<Generate>[0][] = []
-  const notes: { text: string, id: string, delivery: string, metadata: object }[] = []
-  const updates: object[] = []
-  const saved = new Map<string, unknown>()
-  const storageCalls: string[] = []
-  let status: (input: { sessionID?: string, includeHistory?: boolean }) => Promise<Status>
-  let answer = async () => ({ findings: [finding] })
-  const ctx = {
-    options, location: { directory }, tool: { hook },
-    storage: {
-      async get(key: string) {
-        storageCalls.push("get")
-        return saved.get(key)
-      },
-      async set(key: string, value: unknown) {
-        storageCalls.push("set")
-        saved.set(key, structuredClone(value))
-      },
-      async remove(key: string) {
-        storageCalls.push("remove")
-        saved.delete(key)
-      },
-    },
-    rpc: {
-      async register(contract: { id: string }, methods: { status: typeof status }) {
-        assert.equal(contract.id, "clean-code-review")
-        status = methods.status
-        return { events: { emit: async (name: string, data: object) => void updates.push({ name, data }) } }
-      },
-    },
-    agent: { get: async () => ({ data: { permissions: [{ action: "*", resource: "*", effect: "allow" }] } }) },
-    permission: { hook, assert: async (_request: { agent: string }) => {} },
-    session: {
-      hook, context: async () => messages, get: async () => session, list: async () => ({ data: [] }),
-      synthetic: async (note: typeof notes[number]) => void notes.push(note),
-    },
-    experimental: { generate: { text: async (input: typeof calls[number]) => {
-      calls.push(input)
-      return { text: JSON.stringify(await answer()) }
-    } } },
-  }
-  const dispatch = await followTurns(ctx as unknown as Context, controller.signal)
-  const run = async (name: string, event: object = {}) => hooks.get(name)!(Object.assign(event, { sessionID }))
-  return {
-    ctx, session, calls, notes, directory, controller, run, updates, saved, storageCalls,
-    status: (id = sessionID) => status({ sessionID: id, includeHistory: true }),
-    footer: () => status({ sessionID }),
-    reply: (fn: typeof answer) => { answer = fn },
-    async prompt(messageID = "msg_request", source?: string) {
-      const metadata = { source }
-      await run("prompt", { messageID, metadata, prompt: { text: "Original request" } })
-      messages.push({ id: messageID, type: "user", text: "Original request", metadata })
-    },
-    async write(content = code, name = path) {
-      const event = { agent: session.agent, tool: "write", input: { path: name }, messageID: "msg_build", id: "write" }
-      await run("execute.before", event)
-      writeFileSync(join(directory, name), content)
-      await run("execute.after", { ...event, status: "completed" })
-    },
-    idle: (background: object[] = []) => run("experimental.idle", { background }),
-    emit(type = "session.execution.succeeded", data = {}, created = Date.now()) {
-      if (type === "session.execution.succeeded") session.time.idle = created
-      return dispatch({ type, created, data: { sessionID, ...data } } as Parameters<typeof dispatch>[0])
-    },
-  }
-}
+import { code, finding, host, model, path } from "./host.ts"
 
 test("the status follows a review and exposes only the findings queued for Build", async t => {
   const app = await host(t, { model: "provider/model#low" })
@@ -114,6 +23,7 @@ test("the status follows a review and exposes only the findings queued for Build
   await app.write()
   assert.deepEqual(await app.status(), {
     state: "pending", model: "provider/model#low", durationMs: 0, files: [], findings: [],
+    route: [{ model: "provider/model#low", timeoutMs: 240_000 }],
   })
   assert.deepEqual(await app.status("ses_other"), {})
   assert.equal(app.calls.length, 0)
@@ -135,7 +45,7 @@ test("the status follows a review and exposes only the findings queued for Build
   assert.deepEqual(completed.findings, [{ path, line: 1, rule: finding.rule, reason: finding.reason, fix: finding.fix }])
   assert.equal(app.calls.length, 1)
   assert.equal(app.notes.length, 1)
-  assert.deepEqual(app.updates, Array(3).fill({ name: "updated", data: { sessionID: app.session.id } }))
+  assert.deepEqual(app.updates, Array(7).fill({ name: "updated", data: { sessionID: app.session.id } }))
   await app.prompt("msg_followup", "clean-code-review")
   assert.deepEqual(await app.status(), completed)
   await app.prompt("msg_second")
@@ -179,7 +89,7 @@ test("history survives a new request and stores only the outcome and counts of a
   assert.ok(entry.finishedAt >= start && entry.finishedAt <= Date.now())
   assert.deepEqual(entry, {
     finishedAt: entry.finishedAt, durationMs: Math.round(completed.durationMs), model: "provider/model#low",
-    state: "findings", findingCount: 1, modelCalls: 2,
+    state: "findings", findingCount: 1, modelCalls: 2, tier: 0, fileCount: 1, addedLines: 10, lookups: 1,
   })
   assert.deepEqual([...app.saved.values()], [[entry]])
   assert.doesNotMatch(JSON.stringify([...app.saved]), /time\.js|Dead code|unused|msg_request|review-host-|ses_root/)
@@ -250,6 +160,38 @@ test("a cancelled model review is recorded once and a replaced pending edit leav
   const { history } = await app.status()
   assert.deepEqual(history?.map(item => [item.state, item.modelCalls, item.findingCount]), [["cancelled", 1, 0]])
   assert.deepEqual(app.notes, [])
+})
+
+test("a new prompt preserves the cancelled model wait, not time spent on earlier calls", async t => {
+  const app = await host(t, { history: true, backups: [{ model: "other/light" }] })
+  let now = 0
+  t.mock.method(performance, "now", () => now)
+  const waiting = Promise.withResolvers<void>()
+  let calls = 0
+  app.ctx.experimental.generate.text = async () => {
+    if (++calls === 1) {
+      now += 1_000
+      return { text: '{"lookups":[{"symbol":"show"}]}' }
+    }
+    waiting.resolve()
+    return new Promise<never>(() => {})
+  }
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  const review = app.emit()
+  await waiting.promise
+  now += 2_500
+  await app.prompt("msg_next")
+  await review
+  const result = await app.status()
+  assert.equal(result.state, "cancelled")
+  assert.equal(result.cancelReason, "new-request")
+  assert.equal(result.history?.[0].cancelReason, "new-request")
+  assert.deepEqual(result.attempts?.map(item => [item.outcome, item.durationMs]), [
+    ["answered", 1_000], ["cancelled", 2_500],
+  ])
+  assert.equal(calls, 2)
 })
 
 test("only a successful tracked edit marks the current request pending, once", async t => {
@@ -367,9 +309,115 @@ test("only the status resolves worktree aliases to paths relative to the session
   await app.emit()
   const result = await app.status()
   assert.deepEqual(result.files, paths)
+  assert.deepEqual(result.additions, { [paths[0]]: 10, [paths[1]]: 10 })
   assert.equal(result.findings[0].path, paths[1])
   assert.match(app.calls[0].prompt, /tree2\/time\.js/)
   assert.doesNotMatch(app.calls[0].prompt, /second\/time\.js/)
+})
+
+test("the idle dialog distinguishes configured models and schedules from actual calls", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-04T13:00Z") })
+  const app = await host(t, {
+    model: "local/session#high", timeoutMs: 3_600_000,
+    backups: [{
+      model: "provider/model#low", timeoutMs: 300_000,
+      schedule: { timeZone: "UTC", windows: [{ days: ["Mon", "Tue"], start: "12:00", end: "18:00", model: "other/light" }] },
+    }],
+  })
+  const status = await app.status()
+  assert.deepEqual(status.route, [
+    { model: "local/session#high", timeoutMs: 3_600_000 },
+    { model: "provider/model#low", timeoutMs: 300_000, windows: ["Mon, Tue 12:00–18:00 UTC: other/light"], window: 1 },
+  ])
+  assert.equal(status.attempts, undefined)
+  t.mock.timers.tick(5 * 60 * 60 * 1_000)
+  assert.equal((await app.status()).route?.[1].window, undefined)
+  assert.equal(app.calls.length, 0)
+})
+
+test("a timeout during a follow-up sends the same evidence to one backup and delivers one verified note", async t => {
+  const app = await host(t, { history: true, timeoutMs: 1_000, backups: [{ model: "other/light#low", timeoutMs: 1_000 }] })
+  const inputs: Parameters<Generate>[0][] = []
+  app.ctx.experimental.generate.text = async input => {
+    inputs.push(input)
+    if (inputs.length === 1) return { text: '{"lookups":[{"path":"time.js","start":1,"end":2}]}' }
+    if (inputs.length === 2) return new Promise<never>(() => {})
+    return { text: JSON.stringify({ findings: [finding] }) }
+  }
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  await app.emit()
+  assert.deepEqual(inputs.map(input => input.model.id), ["session", "session", "light"])
+  assert.match(inputs[1].prompt, /Lookup result:.*const unused/)
+  assert.equal(inputs[2].prompt, inputs[1].prompt)
+  const result = await app.status()
+  assert.equal(result.state, "findings")
+  assert.equal(result.model, "other/light#low")
+  assert.deepEqual(result.attempts?.map(item => [item.tier, item.model, item.outcome]), [
+    [0, "local/session#high", "answered"], [0, "local/session#high", "timeout"], [1, "other/light#low", "answered"],
+  ])
+  assert.equal(result.history?.[0].model, "other/light#low")
+  assert.equal(result.history?.[0].modelCalls, 3)
+  assert.equal(result.history?.[0].tier, 1)
+  assert.equal(app.notes.length, 1)
+})
+
+test("the dialog distinguishes lookups, the current model wait and delivery without showing the evidence", async t => {
+  const app = await host(t)
+  let now = 0
+  t.mock.method(performance, "now", () => now)
+  let looking: Status | undefined
+  let waiting: Status | undefined
+  let delivering: Status | undefined
+  app.ctx.permission.assert = async () => {
+    if (app.calls.length === 1) looking = await app.status()
+  }
+  app.ctx.experimental.generate.text = async input => {
+    app.calls.push(input)
+    if (app.calls.length === 1) {
+      now += 800
+      return { text: '{"lookups":[{"path":"time.js","start":1,"end":2}]}' }
+    }
+    now += 2_000
+    waiting = await app.status()
+    return { text: JSON.stringify({ findings: [finding] }) }
+  }
+  app.ctx.session.synthetic = async () => { delivering = await app.status() }
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  await app.emit()
+  assert.equal(looking?.phase, "lookup")
+  assert.equal(waiting?.phase, "model")
+  assert.equal(waiting?.callStartedMs, 800)
+  assert.equal(waiting?.durationMs, 2_800)
+  assert.equal(delivering?.phase, "delivery")
+  assert.deepEqual(delivering?.findings, [])
+  assert.doesNotMatch(JSON.stringify([looking, waiting, delivering]), /unused|Lookup result|Dead code/)
+  const result = await app.status()
+  assert.equal(result.lookups, 1)
+  assert.equal(result.phase, undefined)
+  assert.equal(result.callStartedMs, undefined)
+})
+
+test("a blocked cloud backup is not counted as a model call or a clean review", async t => {
+  const app = await host(t, {
+    history: true, allowedProviders: ["local"], timeoutMs: 25, backups: [{ model: "other/light" }],
+  })
+  app.reply(() => new Promise(() => {}))
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  await app.emit()
+  const result = await app.status()
+  assert.equal(result.state, "route-error")
+  assert.deepEqual(result.attempts?.map(item => item.outcome), ["timeout", "blocked"])
+  assert.equal(result.history?.[0].state, "route-error")
+  assert.equal(result.history?.[0].modelCalls, 1)
+  assert.equal(result.history?.[0].model, "local/session#high")
+  assert.equal(app.calls.length, 1)
+  assert.equal(app.notes.length, 0)
 })
 
 test("a provider parsing error is a failed call, not an invalid review", async t => {
@@ -606,7 +654,9 @@ test("a clean result with an override makes one model call after the background 
   await app.emit()
   assert.equal(app.calls.length, 0)
   assert.equal((await app.status()).state, "pending")
+  assert.equal((await app.status()).backgroundCount, 1)
   await app.run("experimental.step", { first: true })
+  assert.equal((await app.status()).backgroundCount, undefined)
   await app.idle()
   await app.emit()
   assert.deepEqual(app.calls.map(call => call.model), [{ providerID: "provider", id: "model", variant: "low" }])
@@ -764,7 +814,10 @@ test("a new request releases Build while an earlier permission check is still wa
   assert.deepEqual(app.calls, [])
 })
 
-for (const reason of ["changed code", "new request", "compaction", "reload", "busy child", "busy session", "queued notice"]) {
+for (const [reason, cause] of Object.entries({
+  "changed code": "evidence", "new request": "new-request", compaction: "resumed", reload: undefined,
+  "busy child": "child", "busy session": "resumed", "queued notice": "notice",
+})) {
   test(`a pending review cannot interrupt ${reason}`, async t => {
     const app = await host(t)
     const started = Promise.withResolvers<void>()
@@ -790,7 +843,11 @@ for (const reason of ["changed code", "new request", "compaction", "reload", "bu
     await pending
     assert.equal(app.calls.length, 1)
     assert.deepEqual(app.notes, [])
-    if (reason !== "reload") assert.equal((await app.status()).state, "cancelled")
+    if (cause) {
+      const result = await app.status()
+      assert.equal(result.state, "cancelled")
+      assert.equal(result.cancelReason, cause)
+    }
     if (reason === "new request") {
       await app.idle()
       await app.emit()
@@ -799,6 +856,21 @@ for (const reason of ["changed code", "new request", "compaction", "reload", "bu
     }
   })
 }
+
+test("a changed idle time cancels a note even if the host updates its session in place", async t => {
+  const app = await host(t)
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  const created = Date.now() + 100
+  app.reply(async () => {
+    app.session.time.idle = created - 1
+    return { findings: [finding] }
+  })
+  await app.emit("session.execution.succeeded", {}, created)
+  assert.equal((await app.status()).cancelReason, "resumed")
+  assert.deepEqual(app.notes, [])
+})
 
 test("only the reviewer's own ask is turned into a silent refusal", async t => {
   const app = await host(t)

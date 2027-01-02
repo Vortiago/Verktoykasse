@@ -1,7 +1,7 @@
 // Each touched Git worktree has one baseline, even when a session starts above several worktrees.
 import { execFile } from "node:child_process"
 import { lstat, realpath } from "node:fs/promises"
-import { join, relative } from "node:path"
+import { join, relative, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { inside, type Access } from "./permissions.ts"
 import type { Change, Lookup } from "./reviewer.ts"
@@ -12,7 +12,10 @@ type Sources = Record<string, string>
 type Changes = Record<string, Change>
 type Baseline = { before: Inventory, dirty: Sources, started: number }
 type Move = { source: string, paths: string[], isNew: boolean }
-type Tree = { root: string, files: Inventory, changes: Changes, permitted: ReturnType<typeof permissionsFor> }
+type Tree = { root: string, files: Inventory, changes: Changes, moves: Map<string, Move>, permitted: ReturnType<typeof permissionsFor> }
+type ReviewedFile = { root: string, stamp: string, display: string, movedThrough?: string[] }
+export type RecheckFile = ReviewedFile & { lines: number[] }
+export type Evidence = Awaited<ReturnType<ReturnType<typeof trackChanges>["finish"]>>
 
 const ADAPTER = fileURLToPath(new URL("../review/opencode.py", import.meta.url))
 // Limit parallel Python processes and the number of permissions checked before a tool can run.
@@ -63,11 +66,12 @@ function inventory(root: string, signal: AbortSignal) {
   return run<Inventory>(root, "inventory", {}, signal)
 }
 
-async function baseline(root: string, access: Access, signal: AbortSignal): Promise<Baseline> {
+async function baseline(root: string, access: Access, signal: AbortSignal, watched?: ReadonlyMap<string, RecheckFile>): Promise<Baseline> {
   const started = Date.now()
   const before = await inventory(root, signal)
-  const { selected } = batch(before, Object.keys(before), path => !before[path].blob)
-  const permitted = await access(root, selected, signal)
+  const { selected } = batch(before, Object.keys(before), path =>
+    !before[path].blob && (!watched || watched.has(join(root, path))))
+  const permitted = await permissionsFor(root, access, watched)(selected, signal)
   const files = subset(before, permitted)
   const dirty = permitted.length ? await run<Sources>(root, "read", { files }, signal) : {}
   return { before, dirty, started }
@@ -125,10 +129,10 @@ async function markNewSource(tree: Tracked, { root, path, from }: Target, { befo
   move.isNew = modified !== undefined && modified > started
 }
 
-function permissionsFor(root: string, moves: Map<string, Move>, access: Access) {
+function permissionsFor(root: string, access: Access, watched?: ReadonlyMap<string, RecheckFile>, moves?: Map<string, Move>) {
   return async (paths: string[], signal: AbortSignal, symbol?: string) => {
-    if (!moves.size) return access(root, paths, signal, symbol)
-    const namesFor = (path: string) => moves.get(path)?.paths ?? [path]
+    if (!moves?.size && !watched) return access(root, paths, signal, symbol)
+    const namesFor = (path: string) => moves?.get(path)?.paths ?? watched?.get(join(root, path))?.movedThrough ?? [path]
     const names = [...new Set(paths.flatMap(namesFor))]
     const allowed = new Set(await access(root, names, signal, symbol))
     return paths.filter(path => namesFor(path).every(name => allowed.has(name)))
@@ -146,7 +150,21 @@ function changedPaths(files: Inventory, tree: Tracked, { before, started }: Base
   })
 }
 
-export function trackChanges(directory: string, access: Access, signal: AbortSignal) {
+function corrections(root: string, tree: Tracked, { before }: Baseline, files: Inventory, watched: ReadonlyMap<string, RecheckFile>) {
+  const selected: string[] = []
+  let partial = false
+  for (const [absolute, file] of watched) {
+    if (file.root !== root) continue
+    const path = relative(root, absolute).split(sep).join("/")
+    if (tree.targets && !tree.targets.has(path)) continue
+    // A file replaced before the follow-up, moved or no longer readable cannot prove a fix.
+    if (before[path]?.stamp !== file.stamp || !files[path]?.stamp || tree.moves.has(path)) partial = true
+    else if (files[path].stamp !== file.stamp) selected.push(path)
+  }
+  return { selected, partial }
+}
+
+export function trackChanges(directory: string, access: Access, signal: AbortSignal, watched?: ReadonlyMap<string, RecheckFile>) {
   const trees = new Map<string, Tracked>()
   let partial = false
 
@@ -163,14 +181,18 @@ export function trackChanges(directory: string, access: Access, signal: AbortSig
   signal.addEventListener("abort", release, { once: true })
 
   async function track(target: Target) {
-    const { root } = target
+    const { root, path, from } = target
+    if (watched) {
+      if (path && !watched.has(join(root, path)) && !(from && watched.has(join(root, from)))) return
+      if (!path && !Array.from(watched.values()).some(file => file.root === root)) return
+    }
     let tree = trees.get(root)
     if (!tree) {
       if (trees.size >= MAX_WORKTREES) {
         partial = true
         return
       }
-      tree = { baseline: baseline(root, access, signal), targets: new Set(), moves: new Map(), completedTargets: [] }
+      tree = { baseline: baseline(root, access, signal, watched), targets: new Set(), moves: new Map(), completedTargets: [] }
       trees.set(root, tree)
     }
     claim(tree, target)
@@ -189,18 +211,21 @@ export function trackChanges(directory: string, access: Access, signal: AbortSig
     if (tree.overlaps) return
     const start = await tree.baseline
     const files = await inventory(root, signal)
-    const changed = changedPaths(files, tree, start)
+    const changed = watched ? corrections(root, tree, start, files, watched) : changedPaths(files, tree, start)
     partial ||= changed.partial
-    const permitted = permissionsFor(root, tree.moves, access)
+    const permitted = permissionsFor(root, access, watched, tree.moves)
     const names = await permitted(changed.selected, signal)
+    if (watched && names.length !== changed.selected.length) partial = true
     if (!names.length || tree.overlaps) return
     const source = (name: string) => tree.moves.get(name)?.source ?? name
+    const recheck = watched && Object.fromEntries(names.map(name => [name, watched.get(join(root, name))!.lines]))
     const result = await run<{ changes: Changes, partial: boolean }>(root, "analyse", {
       files: subset(files, names), before: subset(start.before, names, source), dirty: subset(start.dirty, names, source),
+      recheck,
     }, signal)
     partial ||= result.partial
     const { changes } = result
-    if (!tree.overlaps && Object.keys(changes).length) return { root, changes, files, permitted }
+    if (!tree.overlaps && Object.keys(changes).length) return { root, changes, files, moves: tree.moves, permitted }
   }
 
   async function finish() {
@@ -208,8 +233,8 @@ export function trackChanges(directory: string, access: Access, signal: AbortSig
       const results = await Promise.all([...trees].map(([root, tree]) => compare(root, tree)))
       partial ||= Array.from(trees.values()).some(tree => tree.overlaps)
       const changed = results.filter((tree): tree is Tree => !!tree && !trees.get(tree.root)?.overlaps)
-      const sessionRoot = changed.length > 1 ? await realpath(directory) : undefined
-      return { ...evidenceFor(changed, signal, sessionRoot), partial }
+      const sessionRoot = !watched && changed.length > 1 ? await realpath(directory) : undefined
+      return { ...evidenceFor(changed, signal, { sessionRoot, watched }), partial }
     } finally {
       release()
     }
@@ -222,16 +247,22 @@ function excerpt(source: string, start: number, end: number) {
   return source.split("\n").slice(start - 1, end).map((line, index) => `${start + index} ${line}`).join("\n")
 }
 
-function evidenceFor(trees: Tree[], signal: AbortSignal, sessionRoot?: string) {
+type Locations = { sessionRoot?: string, watched?: ReadonlyMap<string, RecheckFile> }
+
+function evidenceFor(trees: Tree[], signal: AbortSignal, { sessionRoot, watched }: Locations) {
   const changes: Changes = {}
-  const paths = new Map<string, { absolute: string, display: string }>()
+  const paths = new Map<string, ReviewedFile & { absolute: string, addedLines: number }>()
   const prefix = (index: number) => trees.length > 1 ? `tree${index + 1}/` : ""
-  trees.forEach(({ root, changes: local }, index) => {
+  trees.forEach(({ root, changes: local, files, moves }, index) => {
     for (const [path, change] of Object.entries(local)) {
       const alias = prefix(index) + path
       const absolute = join(root, path)
       changes[alias] = change
-      paths.set(alias, { absolute, display: sessionRoot ? relative(sessionRoot, absolute) : path })
+      const display = watched?.get(absolute)?.display ?? (sessionRoot ? relative(sessionRoot, absolute) : path)
+      paths.set(alias, {
+        absolute, display, addedLines: Object.keys(change.added).length,
+        root, stamp: files[path].stamp!, movedThrough: moves.get(path)?.paths,
+      })
     }
   })
 

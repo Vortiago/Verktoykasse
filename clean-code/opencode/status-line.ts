@@ -1,6 +1,7 @@
 // The footer and the open dialog follow one session. Only the elapsed time changes between events.
 import type { Plugin } from "@opencode/plugin/tui"
 import type { JSX } from "@opentui/solid"
+import { openDialog } from "../sidecar-core/dialog.ts"
 import { COMPARISON_TIMEOUT_MS, ReviewRPC, type Status } from "./rpc.ts"
 
 // The interrupt hint and Auto Mode share the footer while the agent runs.
@@ -8,19 +9,35 @@ const FULL_PENDING_COLUMNS = 94
 const SHORT_PENDING_COLUMNS = 86
 
 export function warning(state: Status["state"]) {
-  return ["failed", "delivery-failed", "timeout", "invalid", "baseline", "partial", "overdue"].includes(state)
+  return ["failed", "delivery-failed", "route-error", "timeout", "invalid", "baseline", "partial", "overdue", "unverified"].includes(state)
 }
 
-export function countLabel(count: number, noun: "finding" | "model call") {
+export function footerTone({ state, findings }: Status) {
+  if (warning(state)) return "error"
+  if (state === "pending" || state === "open") return "warning"
+  if (state === "running") return "base"
+  if (state === "clean" || state === "resolved") return "success"
+  if (findings.length && (state === "findings" || state === "local")) return "success"
+  return "muted"
+}
+
+export function countLabel(count: number, noun: string) {
   return `${count} ${noun}${count === 1 ? "" : "s"}`
 }
 
-export function label({ state, durationMs, findings }: Status, columns = Infinity) {
+export function label({ state, durationMs, findings, attempts, recheck }: Status, columns = Infinity) {
   const count = findings.length
-  const found = count ? countLabel(count, "finding") : ""
-  if (warning(state)) return found ? `review: ⚠ ${found}` : "review: ⚠"
-  if (found) return `review: ${found}`
-  if (state === "running") return `review: ${Math.floor(durationMs / 1000)}s`
+  if (warning(state)) {
+    if (recheck) return recheck.unverified ? "review: ⚠ unverified" : "review: ⚠"
+    return count ? `review: ⚠ ${countLabel(count, "finding")}` : "review: ⚠"
+  }
+  if (state === "resolved") return "review: resolved"
+  if (state === "open") return `review: ${recheck?.open ?? count} open`
+  if (count && !recheck) return `review: ${count} sent`
+  if (state === "running") {
+    const tier = attempts?.at(-1)?.tier
+    return `review: ${recheck ? "recheck " : ""}${tier ? `B${tier} · ` : ""}${Math.floor(durationMs / 1000)}s`
+  }
   if (state === "clean") return "review: ✓"
   if (state === "no-changes") return "review: skipped"
   if (state === "pending") {
@@ -41,7 +58,7 @@ export function watchReview(
   let current: Status | undefined
   let revision = 0
   let disposed = false
-  let isOpen = false
+  let closeDialog: (() => void) | undefined
   let stop: (() => void) | undefined
   let timer: ReturnType<typeof setInterval> | undefined
   let recovery: ReturnType<typeof setTimeout> | undefined
@@ -53,7 +70,7 @@ export function watchReview(
 
   function publish(status: Status | undefined) {
     stopClock()
-    if (!status && isOpen) context.ui.dialog.clear()
+    if (!status) closeDialog?.()
     current = status
     show(status)
     if (status?.state !== "running") return
@@ -68,7 +85,7 @@ export function watchReview(
     if (disposed) return
     const request = ++revision
     try {
-      const input = isOpen && current?.historyEnabled ? { sessionID, includeHistory: true } : { sessionID }
+      const input = closeDialog && current?.historyEnabled ? { sessionID, includeHistory: true } : { sessionID }
       const status = await rpc.status(input, { location }) as Status
       if (request === revision) publish(status.state ? status : undefined)
     } catch {
@@ -99,18 +116,16 @@ export function watchReview(
   })
   return {
     open(render: () => JSX.Element) {
-      if (!current || isOpen) return
-      context.ui.dialog.show(render, () => { isOpen = false })
-      isOpen = true
-      context.ui.dialog.set({ size: "medium", centered: true })
-      if (current.historyEnabled) void read()
+      if (!current || closeDialog) return
+      closeDialog = openDialog(context.ui.dialog, render, () => { closeDialog = undefined })
+      if (current.historyEnabled || current.route?.some(tier => tier.windows)) void read()
     },
     dispose() {
       disposed = true
       revision++
       current = undefined
       stopClock()
-      if (isOpen) context.ui.dialog.clear()
+      closeDialog?.()
       stop?.()
       offConnected()
       offUpdated()

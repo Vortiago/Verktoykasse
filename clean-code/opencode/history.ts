@@ -1,11 +1,13 @@
 // Only the current session can read its review summaries. Source and findings stay in memory.
 import { createHash } from "node:crypto"
-import { plain, type HistoryEntry, type Outcome } from "./rpc.ts"
+import { MAX_FINDINGS } from "./limits.ts"
+import { cancellation, isResolution, plain, resolutionOf, type HistoryEntry, type Outcome, type RecheckCounts } from "./rpc.ts"
 
 // Cap each session's storage and the number of rows in one dialog.
 const MAX_ENTRIES = 20
 const outcomes = new Set<Outcome>([
-  "clean", "findings", "local", "partial", "invalid", "timeout", "failed", "cancelled", "baseline", "no-changes", "delivery-failed",
+  "clean", "findings", "local", "partial", "invalid", "timeout", "failed", "cancelled",
+  "baseline", "no-changes", "delivery-failed", "route-error", "resolved", "open", "unverified",
 ])
 
 interface Storage {
@@ -22,13 +24,34 @@ function count(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
 }
 
+function parseCounts(state: Outcome, { resolved, open, unverified }: RecheckCounts) {
+  if (!count(resolved) || !count(open) || !count(unverified)) return
+  const total = resolved + open + unverified
+  if (!total || total > MAX_FINDINGS) return
+  const counts = { resolved, open, unverified }
+  if (isResolution(state)) return resolutionOf(counts) === state ? counts : undefined
+  if (["baseline", "failed", "route-error", "invalid", "timeout", "partial", "cancelled"].includes(state)) return counts
+}
+
 function parse(value: unknown): HistoryEntry | undefined {
   if (!value || typeof value !== "object") return
-  const { finishedAt, durationMs, state, model, modelCalls, findingCount } = value as Partial<HistoryEntry>
+  const { finishedAt, durationMs, state, model, modelCalls, findingCount, tier, cancelReason,
+    fileCount, addedLines, lookups, recheck } = value as Partial<HistoryEntry>
   if (!count(finishedAt) || !Number.isFinite(new Date(finishedAt).getTime()) || !count(durationMs)) return
   if (!state || !outcomes.has(state) || !count(modelCalls) || !count(findingCount)) return
   if (typeof model !== "string" || !model || plain(model) !== model) return
-  return { finishedAt, durationMs, state, model, modelCalls, findingCount }
+  const entry: HistoryEntry = { finishedAt, durationMs, state, model, modelCalls, findingCount }
+  if (recheck !== undefined) {
+    if (!recheck || findingCount) return
+    entry.recheck = parseCounts(state, recheck)
+    if (!entry.recheck) return
+  } else if (isResolution(state)) return
+  if (count(tier) && tier <= 2) entry.tier = tier
+  if (state === "cancelled" && typeof cancelReason === "string" && Object.hasOwn(cancellation, cancelReason)) {
+    entry.cancelReason = cancelReason
+  }
+  if (count(fileCount) && count(addedLines) && count(lookups)) Object.assign(entry, { fileCount, addedLines, lookups })
+  return entry
 }
 
 export function reviewHistory(storage: Storage, location: { directory: string, workspaceID?: string }) {

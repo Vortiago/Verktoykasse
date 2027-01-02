@@ -1,111 +1,228 @@
 // The prompt footer opens a read-only view of the current session's review.
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import type { MouseEvent } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
-import { plain, type HistoryEntry, type Status } from "./rpc.ts"
-import { countLabel, label, warning, watchReview } from "./status-line.ts"
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { click } from "../sidecar-core/click.ts"
+import { TabbedDialog } from "../sidecar-core/tabbed-dialog.tsx"
+import { plain, type HistoryEntry, type Resolution, type Status } from "./rpc.ts"
+import { MAX_FINDINGS, MAX_LOOKUPS, MAX_ROUNDS, MIN_ADDED_LINES } from "./limits.ts"
+import { actualModel, attemptLabel, configuredModels, historyModel, modelWait } from "./model-lines.ts"
+import { coverage, elapsed, explanation, headline, historyLine, historySummary, lastResult } from "./review-summary.ts"
+import { countLabel, footerTone, label, warning, watchReview } from "./status-line.ts"
 
-const description: Record<Status["state"], string> = {
-  idle: "Ready. Reviews start after a request with eligible code changes.",
-  "no-changes": "No eligible code additions remained. Neither the local check nor the model ran.",
-  pending: "Waiting for the agent and its background tasks to finish. The reviewer then checks which edits qualify.",
-  running: "Reviewing the added lines…",
-  clean: "No findings in the reviewed lines.",
-  findings: "Review complete.",
-  local: "Only the local comment check ran. Model review starts at ten added lines.",
-  baseline: "The plugin could not record the original files. It skipped this review.",
-  failed: "The review failed before it could finish.",
-  "delivery-failed": "The reviewer found issues but could not queue the note for the agent.",
-  timeout: "The model review timed out.",
-  overdue: "The review exceeded its time budget. No result is available yet.",
-  invalid: "The reviewer did not return a usable verdict.",
-  partial: "The review is incomplete. Some changes or findings could not be checked.",
-  cancelled: "The session or files changed. The plugin cancelled this review.",
-}
+type Review = { status: Status, sessionID?: string }
 
-function click(action: () => void) {
-  return (event: MouseEvent) => {
-    if (event.button !== 0 || event.isDragging) return
-    event.stopPropagation()
-    action()
-  }
-}
-
-function historyLine(entry: HistoryEntry) {
-  const time = new Date(entry.finishedAt).toISOString().slice(0, 19).replace("T", " ")
-  const duration = (entry.durationMs / 1000).toFixed(1)
-  return `${time} · ${entry.state} · ${duration}s · ${countLabel(entry.findingCount, "finding")}`
-}
-
-function Details(props: { status: Status }) {
+function useDialogText() {
   const context = usePlugin()
-  const dimensions = useTerminalDimensions()
-  const text = () => context.theme.surface("dialog").text
-  const [height, setHeight] = createSignal(1)
-  // Reserve space for the title, dialog margins and gaps on small terminals.
-  const bodyHeight = () => Math.min(height(), Math.max(2, dimensions().height - 8))
+  return () => context.theme.surface("dialog").text
+}
+
+function tone({ state, findings }: Status) {
+  if (state === "resolved") return "success"
+  if (warning(state) || findings.length) return "warning"
+  return state === "clean" ? "success" : "info"
+}
+
+function Progress(props: Review) {
+  const text = useDialogText()
   return (
-    <box paddingX={2} paddingY={1} gap={1}>
-      <box flexDirection="row" justifyContent="space-between">
-        <text fg={text().base}><strong>Clean-code review</strong></text>
-        <text fg={text().muted} selectable={false} onMouseUp={click(() => context.ui.dialog.clear())}>Close · esc</text>
-      </box>
-      <scrollbox height={bodyHeight()} scrollX={false}>
-        <box flexShrink={0} gap={1} onSizeChange={function () { setHeight(this.height) }}>
+    <box flexDirection="row" justifyContent="space-between" gap={1}>
+      <text fg={text().feedback[tone(props.status)].base} flexShrink={1}><strong>● {headline(props.status)}</strong></text>
+      <Show when={props.status.durationMs > 0}>
+        <text fg={text().muted} flexShrink={0}>Elapsed: {elapsed(props.status.durationMs)}</text>
+      </Show>
+    </box>
+  )
+}
+
+function Overview(props: Review) {
+  const text = useDialogText()
+  return (
+    <box border={["left"]} borderColor={text().feedback[tone(props.status)].base} paddingLeft={1}>
+      <text fg={text().base}>{props.sessionID ? explanation(props.status) : "Open a session to see its reviews."}</text>
+      <Show when={coverage(props.status)}>
+        {(summary: () => string) => <text fg={text().muted}>{summary()}</text>}
+      </Show>
+      <Show when={actualModel(props.status)}>
+        {(model: () => string) => <text fg={text().base}><strong>{model()}</strong></text>}
+      </Show>
+      <Show when={modelWait(props.status)}>
+        {(wait: () => string) => <text fg={text().muted}>{wait()}</text>}
+      </Show>
+      <Show when={lastResult(props.status)}>
+        {(last: () => string) => <text fg={text().muted}>{last()}</text>}
+      </Show>
+    </box>
+  )
+}
+
+const resolutionLabel = { open: "Still open", resolved: "Resolved", unverified: "Unverified" }
+
+function Findings(props: Review) {
+  const text = useDialogText()
+  return (
+    <box gap={1}>
+      <text fg={text().base}>
+        <strong>{props.status.recheck ? "Recheck · original locations" : "Sent to the agent for verification"}</strong>
+      </text>
+      <For each={props.status.findings}>
+        {item => (
           <box>
-            <text fg={warning(props.status.state) ? text().feedback.warning.base : text().base}>
-              {description[props.status.state]}
+            <text fg={text().base}>
+              <Show when={item.resolution}>
+                {(resolution: () => Resolution) => (
+                  <span style={{ fg: text().feedback[resolution() === "resolved" ? "success" : "warning"].base }}>
+                    {resolutionLabel[resolution()]} ·{" "}
+                  </span>
+                )}
+              </Show>
+              <strong>{plain(item.path)}:{item.line}</strong> · {plain(item.rule)}
             </text>
+            <Show when={item.resolution !== "resolved"}>
+              <text fg={text().base}>{plain(item.reason)}</text>
+              <text fg={text().muted}>Suggested fix: {plain(item.fix)}</text>
+            </Show>
+          </box>
+        )}
+      </For>
+    </box>
+  )
+}
+
+function ReviewPolicy() {
+  const text = useDialogText()
+  return (
+    <box>
+      <text fg={text().base}><strong>What gets checked</strong></text>
+      <text fg={text().muted}>Local: long comments in eligible code additions, including shell edits.</text>
+      <text fg={text().muted}>Model review starts at {MIN_ADDED_LINES} added lines. Discussion alone makes no call.</text>
+      <text fg={text().muted}>Per review: up to {MAX_ROUNDS} rounds · {MAX_LOOKUPS} lookups · {MAX_FINDINGS} findings</text>
+      <text fg={text().muted}>One silent recheck if the agent changes a flagged file. No second note.</text>
+    </box>
+  )
+}
+
+function Settings(props: Review) {
+  const text = useDialogText()
+  return (
+    <box gap={1}>
+      <box>
+        <text fg={text().muted}>
+          <span style={{ fg: text().base }}><strong>Model route</strong></span>
+          {(props.status.route?.length ?? 0) > 1 ? "  ·  Switch only on a model timeout" : ""}
+        </text>
+        <For each={configuredModels(props.status)}>{line => <text fg={text().muted}>{line}</text>}</For>
+      </box>
+      <ReviewPolicy />
+    </box>
+  )
+}
+
+function Activity(props: Review) {
+  const text = useDialogText()
+  return (
+    <box gap={1}>
+      <Overview status={props.status} sessionID={props.sessionID} />
+      <Show when={props.status.findings.length}><Findings status={props.status} /></Show>
+      <Show when={props.status.attempts?.length}>
+        <box>
+          <text fg={text().base}><strong>Attempts</strong></text>
+          <For each={props.status.attempts}>
+            {(item, index) => (
+              <text fg={text().muted}>
+                <span style={{ fg: text().base }}>{index() + 1}{"  "}</span>{attemptLabel(item)}
+              </text>
+            )}
+          </For>
+        </box>
+      </Show>
+      <Show when={!props.status.recheck && props.status.files.length}><Files status={props.status} /></Show>
+    </box>
+  )
+}
+
+function Files(props: Review) {
+  const text = useDialogText()
+  return (
+    <box>
+      <text fg={text().base}><strong>Files in review ({props.status.files.length})</strong></text>
+      <For each={props.status.files}>
+        {path => (
+          <text fg={text().base}>
+            <Show when={props.status.additions?.[path]}>
+              {(count: () => number) => <span style={{ fg: text().feedback.info.base }}>+{count()}{"  "}</span>}
+            </Show>
+            {plain(path)}
+          </text>
+        )}
+      </For>
+    </box>
+  )
+}
+
+function History(props: { entries: HistoryEntry[], unavailable?: boolean }) {
+  const text = useDialogText()
+  return (
+    <box>
+      <text fg={text().base}>
+        <strong>Review history (UTC)</strong>
+        {props.entries.length ? `  ·  ${countLabel(props.entries.length, "result")}` : ""}
+      </text>
+      <Show when={props.entries.length}>
+        <text fg={text().muted}>{historySummary(props.entries)}</text>
+      </Show>
+      <Show when={props.unavailable}>
+        <text fg={text().feedback.warning.base}>Review history may be incomplete.</text>
+      </Show>
+      <Show when={!props.unavailable && !props.entries.length}>
+        <text fg={text().muted}>No reviews recorded yet.</text>
+      </Show>
+      <For each={props.entries}>
+        {entry => (
+          <box>
+            <text fg={warning(entry.state) ? text().feedback.warning.base : text().base}>{historyLine(entry)}</text>
             <text fg={text().muted}>
-              Model: {plain(props.status.model)}
-              {props.status.durationMs > 0 ? ` · ${(props.status.durationMs / 1000).toFixed(1)} s` : ""}
+              {historyModel(entry)} · {countLabel(entry.modelCalls, "model call")}
+              {entry.lookups === undefined ? "" : ` · ${countLabel(entry.lookups, "lookup")}`}
             </text>
           </box>
-          <Show when={props.status.findings.length}>
-            <box gap={1}>
-              <text fg={text().base}><strong>Sent to the agent for verification</strong></text>
-              <For each={props.status.findings}>
-                {item => (
-                  <box>
-                    <text fg={text().base}><strong>{plain(item.path)}:{item.line}</strong> · {plain(item.rule)}</text>
-                    <text fg={text().base}>{plain(item.reason)}</text>
-                    <text fg={text().muted}>Suggested fix: {plain(item.fix)}</text>
-                  </box>
-                )}
-              </For>
-            </box>
-          </Show>
-          <Show when={props.status.files.length}>
-            <box>
-              <text fg={text().base}><strong>Files in review ({props.status.files.length})</strong></text>
-              <For each={props.status.files}>{path => <text fg={text().muted}>{plain(path)}</text>}</For>
-            </box>
-          </Show>
-          <Show when={props.status.history}>
-            <box>
-              <text fg={text().base}><strong>Review history (UTC)</strong></text>
-              <Show when={props.status.historyUnavailable}>
-                <text fg={text().feedback.warning.base}>Review history may be incomplete.</text>
-              </Show>
-              <Show when={!props.status.historyUnavailable && !props.status.history?.length}>
-                <text fg={text().muted}>No reviews recorded yet.</text>
-              </Show>
-              <For each={props.status.history}>
-                {entry => (
-                  <box>
-                    <text fg={warning(entry.state) ? text().feedback.warning.base : text().base}>{historyLine(entry)}</text>
-                    <text fg={text().muted}>
-                      {plain(entry.model)} · {countLabel(entry.modelCalls, "model call")}
-                    </text>
-                  </box>
-                )}
-              </For>
-            </box>
-          </Show>
-        </box>
-      </scrollbox>
+        )}
+      </For>
     </box>
+  )
+}
+
+function PastReviews(props: Review) {
+  const text = useDialogText()
+  return (
+    <Switch fallback={<text fg={text().muted}>Loading history…</text>}>
+      <Match when={!props.sessionID}><text fg={text().muted}>Open a session to see its history.</text></Match>
+      <Match when={!props.status.historyEnabled}>
+        <text fg={text().muted}>History is off. Set "history" to true in the reviewer options to save counts.</text>
+      </Match>
+      <Match when={props.status.history}>
+        {(entries: () => HistoryEntry[]) => <History entries={entries()} unavailable={props.status.historyUnavailable} />}
+      </Match>
+    </Switch>
+  )
+}
+
+function Details(props: Review) {
+  const context = usePlugin()
+  const text = useDialogText()
+  const title = () => {
+    const agent = props.sessionID && context.data.session.get(props.sessionID)?.agent
+    return agent ? `Clean-code review · ${plain(agent)}` : "Clean-code review"
+  }
+  return (
+    <TabbedDialog
+      title={title()} text={text()} close={() => context.ui.dialog.clear()}
+      tabs={[
+        { label: "Activity", pinned: () => <Progress {...props} />, render: () => <Activity {...props} /> },
+        { label: "History", render: () => <PastReviews {...props} /> },
+        { label: "Settings", render: () => <Settings {...props} /> },
+      ]}
+    />
   )
 }
 
@@ -130,7 +247,9 @@ function Indicator(props: { sessionID?: string }) {
   })
 
   function open() {
-    watch?.open(() => <Show when={status()}>{(value: () => Status) => <Details status={value()} />}</Show>)
+    watch?.open(() => (
+      <Show when={status()}>{(value: () => Status) => <Details status={value()} sessionID={props.sessionID} />}</Show>
+    ))
   }
 
   context.keymap.layer(() => ({
@@ -141,20 +260,18 @@ function Indicator(props: { sessionID?: string }) {
     }],
   }))
 
-  const colour = () => {
+  function colour(current: Status) {
     const text = context.theme.text
-    const current = status()
-    if (!current || hovered()) return text.base
-    if (warning(current.state) || current.findings.length) return text.feedback.warning.base
-    if (current.state === "clean") return text.feedback.success.base
-    return current.state === "pending" || current.state === "running" ? text.base : text.muted
+    const tone = footerTone(current)
+    return tone === "base" || tone === "muted" ? text[tone] : text.feedback[tone].base
   }
   return (
     <Show when={status()}>
       {(value: () => Status) => (
         <text
-          fg={colour()} selectable={false} wrapMode="none" flexShrink={value().state === "pending" ? 0 : 1}
-          onMouseOver={() => setHovered(true)} onMouseOut={() => setHovered(false)} onMouseUp={click(open)}
+          fg={colour(value())} bg={hovered() ? context.theme.background.raised.high : undefined}
+          selectable={false} wrapMode="none" flexShrink={value().state === "pending" ? 0 : 1}
+          onMouseOver={() => setHovered(true)} onMouseOut={() => setHovered(false)} onMouse={click(open)}
         >{label(value(), dimensions().width)}</text>
       )}
     </Show>

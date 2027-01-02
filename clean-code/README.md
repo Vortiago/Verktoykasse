@@ -4,6 +4,8 @@ The plugin reviews code after any primary agent finishes your request. A clean
 review adds no message. If it finds a problem, it sends the agent one note
 with the file, line, rule and suggested fix. **The note can start another turn.**
 The agent checks the finding against your request before making a correction.
+If the agent changes a flagged file, the plugin [rechecks the findings once](#after-a-correction).
+The recheck never sends another note.
 
 ## Install
 
@@ -30,33 +32,78 @@ Remove the plugin entry to stop background review. The rules stay installed.
 ## Review status
 
 Click the review status in the terminal or choose **Show clean-code review**
-from the command palette. The dialog shows the model, elapsed time, changed
-files in the review and findings sent to the agent. Opening it makes no model call.
+from the command palette. Opening the dialog makes no model call.
 
-| Status | Meaning |
-| --- | --- |
-| `review: on` | The plugin is ready. No review result is available for this request. |
-| `review: pending` | The reviewer waits for the agent and its background tasks to finish. |
-| `review: skipped` | The comparison found no eligible additions. Neither check ran. |
-| `review: 34s` | The review has run for 34 seconds, including time in the model queue. |
-| `review: ✓` | The model and local check finished with no findings in the reviewed lines. |
-| `review: local` | Only the local comment check ran. |
-| `review: 2 findings` | The plugin queued two findings for the agent to verify. |
-| `review: cancelled` | The request stopped or the session or files changed during the review. |
-| `review: ⚠` | A check failed, timed out or was incomplete. The dialog explains what happened. |
+The footer uses your theme. These colours apply to the default dark theme.
+New pending edits turn a green result amber again.
+
+| Status | Colour | Meaning |
+| --- | --- | --- |
+| `review: on` | Muted | The plugin is ready. No review result is available for this request. |
+| `review: pending` | Amber | The reviewer waits for the agent and its background tasks to finish. |
+| `review: skipped` | Muted | The comparison found no eligible additions. Neither check ran. |
+| `review: 34s` | White | The review has run for 34 seconds, including time in the model queue. |
+| `review: B1 · 34s` | White | The first backup is active. The clock includes time on the primary. `B2` indicates the second backup. |
+| `review: ✓` | Green | The model and local check finished with no findings in the reviewed lines. |
+| `review: local` | Muted | Only the local comment check ran. It found nothing. |
+| `review: 2 sent` | Green | The plugin queued two findings. This is a delivery count, not an open issue count. |
+| `review: recheck 7s` | White | The reviewer is checking the agent's corrections. |
+| `review: resolved` | Green | The recheck confirmed every original finding was resolved. This is not a full review of the new code. |
+| `review: 1 open` | Amber | The recheck still found one issue. It did not send another note. |
+| `review: ⚠ unverified` | Red | The reviewer could not verify every fix. Open Activity for the reason. |
+| `review: cancelled` | Muted | The request stopped or the session or files changed during the review. |
+| `review: ⚠` | Red | A check failed, timed out or was incomplete. The warning stays red even if the plugin queued a finding. |
 
 The first successful `edit`, `write` or `patch` in a tracked Git worktree
 sets `pending`. The plugin checks eligibility and detects shell changes
 when the agent finishes. The timer and file list appear only when a review starts.
-Open a warning to distinguish an incomplete review, an invalid reply, a timeout
-and a note that the plugin could not deliver.
 
 To leave room for Auto Mode, the status bar shows `review…` at 86 to 93
 columns and `R…` below 86 columns. Both open the same pending review.
 
-A warning can include a finding count. The plugin keeps the latest details
-in memory for up to 64 sessions per location. A new request clears those
-details. A plugin reload clears them for all sessions.
+### Review dialog
+
+The dialog opens on **Activity**. Click a tab or press `Left` or `Right` to
+switch. Scroll with `Up`, `Down`, `Home`, `End` or the mouse. Press `Esc` to close.
+
+- **Activity** shows the current step, elapsed time, findings and actual model
+  calls. The result stays visible while you scroll. **This call** measures
+  elapsed time, not generation progress. OpenCode 2.6.7 does not report token counts.
+- **History** shows [saved results](#review-history), including the original
+  delivery and any later recheck. Opening this tab never runs another review.
+- **Settings** shows the configured primary, backups, timeouts, schedule
+  and review limits. This view is read-only.
+
+On **Activity**, **Running** identifies the current request. **Used** identifies
+the model that answered. **Last request** identifies a failed or cancelled call.
+Check **Attempts** for timeouts and rejected routes. Open a warning to see why
+a review, recheck or delivery did not finish.
+
+The plugin keeps the latest details in memory for up to 64 sessions per
+location. A new request clears those details. A plugin reload clears them
+for all sessions.
+
+## After a correction
+
+The plugin follows the response to its own note until the agent finishes
+and background work stops. It compares only the flagged files in that response.
+An unrelated edit, a discussion or a write that leaves the same contents
+does not start a recheck. The original delivery stays visible as **sent**.
+
+A correction can remove one line without adding any. The ten-line threshold
+applies only to the first review. The local comment check stays local.
+For model findings, a recheck can make one more model request under the same
+provider restrictions and timeout policy. A timeout can still use a configured
+backup. These calls can incur charges.
+
+The model receives the original findings for changed files and the permitted
+current excerpts, not the conversation. It cannot request lookups or add findings.
+Removing the quoted line does not prove a fix. A new request can cancel the recheck.
+
+Activity shows each result beside its original location. If the agent changes
+only some flagged files, findings in the others count as **unverified**.
+The plugin omits their details, as it does for files it can no longer read.
+An incomplete original review stays incomplete even if the agent fixes every reported issue.
 
 ## Review history
 
@@ -65,10 +112,15 @@ see **Review history (UTC)** in the review dialog. The newest result appears
 first. OpenCode stores the last 20 results per top-level session at that location.
 They survive new requests and plugin reloads.
 
-Each row shows the finish time, duration, outcome, selected model, model calls
-and number of findings queued for the agent. A model call counts when the reviewer
-requests it, even if the request times out. A local check makes zero model
-calls. A failed baseline also shows zero calls. Pending edits alone add no row.
+The summary counts completed model reviews, rechecks, local checks, skips,
+cancellations and incomplete checks separately. A timeout counts as a model call, not a
+completed review. The reviewer does not count requests blocked before dispatch.
+
+Each row shows the finish time, duration, outcome, last model used and call
+count. When available, it includes file, line and lookup counts. A cancellation
+can show why the reviewer stopped, for example a new request or changed files.
+Initial reviews show how many findings the reviewer queued. Rechecks record
+counts of resolved, open and unverified findings separately. Pending edits alone add no row.
 
 The history omits filenames, source, prompts, replies, error details and finding
 text. Turning history off hides saved rows and stops further reads and writes.
@@ -94,21 +146,49 @@ choose a separate reviewer, edit the entry in `plugins` in `opencode.jsonc`:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `model` | `"session"` | `provider/model` uses that model's default variant. `provider/model#variant` selects a variant, for example `provider/model#low`. |
-| `timeoutMs` | `240000` | Time for all reviewer calls and lookups together, including time in a provider queue. |
+| `timeoutMs` | `240000` | Primary budget for calls and lookups together, including time in a provider queue. |
+| `profile` | none | Name of a [shared model profile](../sidecar-core/README.md#model-profiles). |
+| `backups` | `[]` | Up to two ordered backups, each with its own model, timeout and optional schedule. |
+| `schedule` | none | Time windows that replace the primary model. |
+| `allowedProviders` | no extra restriction | Exact provider IDs. Use only your local providers for local-only review. |
 | `history` | `false` | Set to `true` to keep review summaries in OpenCode plugin storage. |
+
+The reviewer rejects unknown options at setup. This prevents a misspelt
+provider restriction from silently allowing a request.
 
 **Choose a provider you trust with the project's source.** A fixed model
 receives code even when the primary agent uses a different provider. The reviewer receives
 the bundled rules, numbered additions, nearby lines and any permitted lookup
 results. It receives no conversation history.
 
+### Use a backup on timeout
+
+Use the [shared example](../sidecar-core/README.md#model-profiles) for a
+60-minute primary and a five-minute backup that changes by time of day.
+Reference it in the plugin options:
+
+```json
+{ "profile": "review", "history": true }
+```
+
+Direct options take precedence. Remove `model` and `timeoutMs` to inherit both.
+You can also put the example's `model`, `timeoutMs` and `backups` directly
+in the plugin options without a profile file.
+
+**A backup receives the same numbered additions and any permitted lookup results
+already in the pending request.** Each timeout cancels the previous request.
+The next tier gets its own time budget but no extra lookups or review rounds.
+OpenCode does not report generation progress. A timeout measures elapsed time,
+not inactivity. A slow lookup, provider error, invalid reply or cancellation
+cannot trigger a backup.
+
 ## What triggers a review
 
 - A top-level session must finish a user request successfully and become idle.
   The plugin waits for background work. Build, Plan and custom primary agents
   use the same checks with their own permissions. Discussion and plan documents
-  alone need no model review. Subagents, task reminders and the review's own
-  follow-up cannot start a review.
+  alone need no model review. Subagents and task reminders cannot start a review.
+  The response to a reviewer note can only start the silent recheck.
 - The plugin records a baseline before the first edit, write, patch or shell
   command in each of the first four Git worktrees. The session can start
   above those worktrees.
@@ -135,7 +215,8 @@ and skips reads that need approval. When a patch moves a file, every path
 in the move must permit the read. Other permission plugins still apply.
 For example, Auto Mode can ask its own model to check a caller search.
 
-- At most three reviewer calls, three lookups and five findings per review.
+- At most three review rounds, three lookups and five findings per review.
+  Each configured backup permits one extra call after a model timeout.
   Model calls can incur charges. The agent can also use tokens to check a note.
   If the reviewer shares a queue with the agent, each can delay the other.
 - Up to 100,000 characters of numbered source. Each lookup returns at most

@@ -70,6 +70,29 @@ class Turn(unittest.TestCase):
         self.assertEqual(read_sources(self.repo, end), {})
         self.assertEqual(analyse(self.repo, end, {}, {})["changes"], {})
 
+    def test_only_a_recheck_retains_context_for_a_deletion_without_additions(self):
+        self.code.write_text("unused = 1\nfirst = 1\n")
+        before = inventory(self.repo)
+        dirty = read_sources(self.repo, before)
+        self.code.write_text("first = 1\n")
+        after = inventory(self.repo)
+        self.assertEqual(analyse(self.repo, after, before, dirty)["changes"], {})
+        changes = analyse(self.repo, after, before, dirty, {self.code.name: [1]})["changes"]
+        self.assertEqual(changes[self.code.name]["added"], {})
+        self.assertEqual(changes[self.code.name]["excerpt"], " 1 first = 1")
+
+    def test_a_distant_edit_cannot_hide_the_flagged_code_from_a_recheck(self):
+        original = "first = 1\n" + "show(first)\n" * 50
+        self.code.write_text(original)
+        before = inventory(self.repo)
+        dirty = read_sources(self.repo, before)
+        self.code.write_text(original + "show(2)\n")
+        changes = analyse(self.repo, inventory(self.repo), before, dirty, {self.code.name: [1]})["changes"]
+        excerpt = changes[self.code.name]["excerpt"]
+        self.assertIn(" 1 first = 1", excerpt)
+        self.assertNotIn(" 25 show(first)", excerpt)
+        self.assertIn("+52 show(2)", excerpt)
+
     def test_ignores_generated_private_binary_and_linked_files(self):
         before = inventory(self.repo)
         for name, text in {

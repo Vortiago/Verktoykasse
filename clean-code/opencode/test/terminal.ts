@@ -11,14 +11,29 @@ export const hasTerminal = spawnSync("tmux", ["-V"]).status === 0
 const FRAME_TIMEOUT_MS = 10_000
 const FRAME_INTERVAL_MS = 100
 
-export function terminal(t: TestContext, home: string, env: NodeJS.ProcessEnv, prompt?: string) {
+function footerLabel(frame: string, label: string) {
+  const rows = frame.split("\n")
+  // The note in the transcript also contains "review:". The footer is below it.
+  const row = rows.findLastIndex(line => line.includes(label))
+  assert.ok(row >= 0, `expected ${label} in the isolated terminal`)
+  const line = rows[row]
+  return { row, before: line.slice(0, line.indexOf(label)) }
+}
+
+function foreground(frame: string, label: string) {
+  const { before } = footerLabel(frame, label)
+  const rgb = [...before.matchAll(/\x1b\[(?:\d+;)*?38;2;(\d+);(\d+);(\d+)[;m]/g)].at(-1)
+  assert.ok(rgb, `expected a true-colour foreground before ${label}, got ${JSON.stringify(before)}`)
+  return rgb.slice(1).map(Number)
+}
+
+export function terminal(t: TestContext, home: string, env: NodeJS.ProcessEnv) {
   const options = {
     cwd: home, env: { ...env, SHELL: "/bin/sh", LANG: "C.UTF-8", TERM: "xterm-256color" }, encoding: "utf8" as const,
   }
   const socket = ["-S", join(home, "test.sock"), "-f", "/dev/null"]
   const tmux = (...args: string[]) => execFileSync("tmux", [...socket, ...args], options)
-  const args = prompt ? ["--prompt", prompt] : []
-  tmux("new-session", "-d", "-x", "156", "-y", "42", "opencode", "--standalone", ...args)
+  tmux("new-session", "-d", "-x", "156", "-y", "42", "opencode", "--standalone")
   t.after(() => { spawnSync("tmux", [...socket, "kill-server"], options) })
 
   async function screen(pattern: RegExp) {
@@ -32,12 +47,15 @@ export function terminal(t: TestContext, home: string, env: NodeJS.ProcessEnv, p
   }
 
   function click(contents: string, label: string) {
-    const rows = contents.split("\n")
-    const row = rows.findIndex(line => line.includes(label))
-    assert.ok(row >= 0)
-    const position = `${rows[row].indexOf(label) + 2};${row + 1}`
+    const { row, before } = footerLabel(contents, label)
+    const position = `${before.length + 2};${row + 1}`
     tmux("send-keys", "-l", `\x1b[<0;${position}M\x1b[<0;${position}m`)
   }
 
-  return { screen, click, press: (key: string) => tmux("send-keys", key) }
+  return {
+    screen, click,
+    foreground: (label: string) => foreground(tmux("capture-pane", "-ep"), label),
+    press: (key: string) => tmux("send-keys", key),
+    resize: (columns: number, rows: number) => tmux("resize-window", "-x", String(columns), "-y", String(rows)),
+  }
 }

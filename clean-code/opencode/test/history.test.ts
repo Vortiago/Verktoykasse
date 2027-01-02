@@ -62,6 +62,29 @@ test("invalid stored records cannot inject text or fields into the status", asyn
   assert.deepEqual(history, [entry])
 })
 
+test("a saved recheck cannot claim a result that contradicts its counts", async () => {
+  const storage = store()
+  const recheck = { resolved: 1, open: 0, unverified: 0 }
+  const resolved = { ...entry, state: "resolved", recheck }
+  storage.get = async () => [
+    { ...resolved, recheck: { ...recheck, path: "private.js" } },
+    { ...entry, recheck }, { ...entry, state: "resolved" }, { ...resolved, findingCount: 1 },
+    { ...resolved, recheck: { ...recheck, unverified: 1 } }, { ...resolved, recheck: { ...recheck, open: 1 } },
+    { ...resolved, state: "open" }, { ...resolved, state: "unverified" },
+    { ...resolved, recheck: { ...recheck, resolved: 6 } },
+  ]
+  const { history } = await reviewHistory(storage, location).read("ses_1")
+  assert.deepEqual(history, [resolved])
+})
+
+test("cancelled history cannot display an arbitrary reason from storage", async () => {
+  const storage = store()
+  const cancelled = { ...entry, state: "cancelled" }
+  storage.get = async () => [{ ...cancelled, cancelReason: "private error", addedLines: 12, fileCount: -1, lookups: 2 }]
+  const { history } = await reviewHistory(storage, location).read("ses_1")
+  assert.deepEqual(history, [cancelled])
+})
+
 test("storage errors expose no details and do not poison the next save", async t => {
   const storage = store()
   const history = reviewHistory(storage, location)

@@ -1,12 +1,14 @@
-// Reviews numbered additions. A lookup returns evidence to the same model within the same time budget.
+// Reviews numbered additions. The evidence and lookup limit stay with the review when the model changes.
 import { readFileSync } from "node:fs"
-import { within } from "./deadline.ts"
-import type { Model } from "./options.ts"
+import { modelAt, type Model, type Profile } from "../sidecar-core/model-profile.ts"
+import { modelRun, RouteError, type RunOptions } from "../sidecar-core/model-run.ts"
+import { MAX_DIFF_CHARS, MAX_FINDINGS, MAX_LOOKUPS, MAX_ROUNDS, MIN_ADDED_LINES } from "./limits.ts"
 
 export interface Change {
   added: Record<number, string>
   excerpt: string
   comments: { line: number, length: number }[]
+  positions?: Record<number, number>
 }
 
 export interface Finding {
@@ -21,28 +23,24 @@ export interface Finding {
 export type Lookup = { path: string, start: number, end: number } | { symbol: string }
 export type Generate = (input: { model: Model, prompt: string }, options: { signal: AbortSignal }) => Promise<{ text: string }>
 export interface ReviewResult {
-  state: "clean" | "findings" | "partial" | "invalid" | "timeout" | "failed" | "local" | "cancelled"
+  state: "clean" | "findings" | "partial" | "invalid" | "timeout" | "failed" | "local" | "cancelled" | "route-error"
   findings: Finding[]
 }
 
-interface Review {
-  changes: Record<string, Change>
+export interface ReviewModel extends Pick<RunOptions, "signal" | "models" | "onAttempt"> {
   model?: Model
-  timeoutMs: number
-  signal: AbortSignal
+  profile: Profile
   generate: Generate
+}
+
+interface Review extends ReviewModel {
+  changes: Record<string, Change>
   lookup: (request: Lookup, signal: AbortSignal) => Promise<string>
 }
 
 const RULES = readFileSync(new URL("../clean-code-rules.md", import.meta.url), "utf8")
-const MIN_ADDED_LINES = 10
-const MAX_FINDINGS = 5
-const MAX_DIFF_CHARS = 100_000
-const MAX_LOOKUPS = 3
 const MAX_LINES = 80
 const MAX_EXCERPT_CHARS = 8_000
-// One search, one read of its caller, and the verdict.
-const MAX_CALLS = 3
 
 const INSTRUCTIONS = `Review only the added lines (+number) against the clean-code rules.
 Each finding wakes the primary agent. Report only clear violations with a specific, local, behaviour-preserving fix.
@@ -103,7 +101,7 @@ function verified(item: Finding, changes: Review["changes"], shown: Map<string, 
     shown.has(path) && changes[path].added[line] === quote && shown.get(path)!.split("\n").includes(`+${line} ${quote}`)
 }
 
-function parseReply(text: string) {
+export function parseReply(text: string) {
   try {
     return JSON.parse(text)
   } catch {
@@ -111,14 +109,22 @@ function parseReply(text: string) {
   }
 }
 
-async function ask(input: Review, model: Model, signal: AbortSignal) {
+export function modelFailure(error: unknown, signal: AbortSignal) {
+  if (signal.aborted) return "cancelled"
+  if (error instanceof RouteError) return "route-error"
+  return error instanceof Error && error.name === "TimeoutError" ? "timeout" : "failed"
+}
+
+async function ask(input: Review) {
   const { changes, generate, lookup } = input
+  const run = modelRun(input.profile, {
+    capability: "text", session: input.model, models: input.models, signal: input.signal, onAttempt: input.onAttempt,
+  })
   const { shown, partial } = excerpts(changes)
   let prompt = `${INSTRUCTIONS}\nNumbered source:\n${JSON.stringify(Object.fromEntries(shown))}`
   let remaining = MAX_LOOKUPS
-  for (let call = 1; call <= MAX_CALLS; call++) {
-    signal.throwIfAborted()
-    const result = await generate({ model, prompt }, { signal })
+  for (let round = 1; round <= MAX_ROUNDS; round++) {
+    const result = await run.request((model, signal) => generate({ model, prompt }, { signal }))
     const answer = parseReply(result.text)
     if (!answer || Object.keys(answer).length !== 1) break
     if (Array.isArray(answer.findings)) {
@@ -126,16 +132,15 @@ async function ask(input: Review, model: Model, signal: AbortSignal) {
       if (answer.findings.length && !findings.length) break
       return { findings, partial: partial || findings.length !== answer.findings.length }
     }
-    if (!Array.isArray(answer.lookups) || !answer.lookups.length || answer.lookups.length > remaining || call === MAX_CALLS) break
+    if (!Array.isArray(answer.lookups) || !answer.lookups.length || answer.lookups.length > remaining || round === MAX_ROUNDS) break
     const requests: (Lookup | undefined)[] = answer.lookups.map(parseLookup)
     if (!requests.every(request => request !== undefined)) break
     remaining -= requests.length
     for (const request of requests) {
-      signal.throwIfAborted()
-      const evidence = (await lookup(request, signal)).slice(0, MAX_EXCERPT_CHARS)
+      const evidence = (await run.inspect(signal => lookup(request, signal))).slice(0, MAX_EXCERPT_CHARS)
       prompt += `\nLookup result: ${JSON.stringify({ request, evidence })}`
     }
-    if (!remaining || call === MAX_CALLS - 1) prompt += "\nFinal round. Return findings only. Omit unverified claims."
+    if (!remaining || round === MAX_ROUNDS - 1) prompt += "\nFinal round. Return findings only. Omit unverified claims."
   }
 }
 
@@ -151,11 +156,11 @@ function hasEnoughAdditions(changes: Review["changes"]) {
 export async function review(input: Review): Promise<ReviewResult> {
   if (input.signal.aborted) return { state: "cancelled", findings: [] }
   const findings = measured(input.changes).slice(0, MAX_FINDINGS)
-  const { model } = input
+  const { model } = modelAt(input.profile.primary, input.model)
   if (!model || findings.length === MAX_FINDINGS || !hasEnoughAdditions(input.changes)) return { state: "local", findings }
 
   try {
-    const reply = await within(input.signal, input.timeoutMs, signal => ask(input, model, signal))
+    const reply = await ask(input)
     if (!reply) return { state: "invalid", findings }
     for (const item of reply.findings) {
       if (!findings.some(found => found.path === item.path && found.line === item.line)) findings.push(item)
@@ -164,8 +169,7 @@ export async function review(input: Review): Promise<ReviewResult> {
     if (reply.partial) return { state: "partial", findings }
     return { state: findings.length ? "findings" : "clean", findings }
   } catch (error) {
-    if (input.signal.aborted) return { state: "cancelled", findings: [] }
-    const timedOut = error instanceof Error && error.name === "TimeoutError"
-    return { state: timedOut ? "timeout" : "failed", findings }
+    const state = modelFailure(error, input.signal)
+    return { state, findings: state === "cancelled" ? [] : findings }
   }
 }
