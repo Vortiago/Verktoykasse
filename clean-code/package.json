@@ -13,6 +13,7 @@
     "opencode/*.ts",
     "opencode/tui.tsx",
     "sidecar-core/*.ts",
+    "sidecar-core/*.tsx",
     "review/generated_files.py",
     "review/long_comments.py",
     "review/opencode.py",

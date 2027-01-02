@@ -10,6 +10,9 @@ const titles: Record<Status["state"], string> = {
   "no-changes": "Skipped",
   clean: "Model review complete",
   findings: "Review complete",
+  resolved: "Resolved",
+  open: "Still open",
+  unverified: "Unverified",
   local: "Local check only",
   baseline: "Baseline missing",
   failed: "Review failed",
@@ -35,7 +38,10 @@ const descriptions = {
   pending: "Waiting for the agent and its background tasks to finish. The reviewer then checks which edits qualify.",
   running: "Reviewing the added lines…",
   clean: "No findings in the reviewed lines. The agent received no note.",
-  findings: "The agent has a note to verify. A queued finding does not mean the code has changed.",
+  findings: "The reviewer sent a note. It checks the original findings once if the agent changes a flagged file.",
+  resolved: "The recheck confirmed the fixes for the original findings only.",
+  open: "The recheck still found a problem. The reviewer did not send another note.",
+  unverified: "The recheck could not confirm every fix. The reviewer did not send another note.",
   baseline: "The reviewer could not record the original files. It skipped this review.",
   failed: "The review failed before it could finish. A local finding can still reach the agent.",
   "route-error": "Check the model, effort and allowed providers. The reviewer stopped before sending the rejected request.",
@@ -47,8 +53,32 @@ const descriptions = {
   cancelled: "The session or files changed. The reviewer discarded the result.",
 }
 
+const recheckDescriptions: Partial<Record<Status["state"], string>> = {
+  pending: "Waiting for the agent and its background tasks to finish.",
+  running: "Checking the original findings only. This check cannot start another turn.",
+  baseline: "The reviewer could not record the files before the correction. It skipped the recheck.",
+  failed: "The recheck failed. The reviewer did not send another note.",
+  timeout: "The recheck ran out of time. No further model attempt is available.",
+  overdue: "The recheck exceeded its time limit. No result is available yet.",
+  partial: "The original review or the file comparison was incomplete. The counts cover only the original findings.",
+}
+
+type Counts = NonNullable<Status["recheck"]>
+
+function originalCount({ resolved, open, unverified }: Counts) {
+  return resolved + open + unverified
+}
+
 export function explanation(status: Status) {
   if (status.cancelReason) return `${cancellation[status.cancelReason]} The reviewer discarded the result.`
+  if (status.recheck && status.state !== "local") {
+    const reason = recheckDescriptions[status.state] ?? descriptions[status.state]
+    const missing = originalCount(status.recheck) - status.findings.length
+    if (missing > 0 && (status.state === "unverified" || status.state === "partial")) {
+      return `${reason} No readable change for ${countLabel(missing, "original finding")}.`
+    }
+    return reason
+  }
   if (status.state !== "local") return descriptions[status.state]
   const { addedLines } = reviewCounts(status)
   if (addedLines !== undefined && addedLines < MIN_ADDED_LINES) {
@@ -59,9 +89,23 @@ export function explanation(status: Status) {
   return "Only the comment check ran. No reviewer model was available."
 }
 
-export function headline({ state, phase, backgroundCount, findings }: Status) {
+function resolutionSummary({ resolved, open, unverified }: Counts) {
+  return [open && `${open} open`, unverified && `${unverified} unverified`, resolved && `${resolved} resolved`]
+    .filter(Boolean).join(" · ")
+}
+
+export function headline({ state, phase, backgroundCount, findings, recheck }: Status) {
+  if (recheck && state === "running" && phase !== "verify") return "Rechecking findings"
   if (state === "running" && phase) return activity[phase]
   if (state === "pending" && backgroundCount) return `Waiting for ${countLabel(backgroundCount, "background task")}`
+  if (recheck && state === "pending") return "Recheck pending"
+  if (recheck) {
+    const counts = resolutionSummary(recheck)
+    if (["resolved", "open", "unverified"].includes(state)) return counts
+    if (state === "failed") return `Recheck failed · ${counts}`
+    if (state === "partial") return `Incomplete recheck · ${counts}`
+    return `Recheck · ${titles[state]} · ${counts}`
+  }
   if (state === "findings") return `${countLabel(findings.length, "finding")} queued`
   return titles[state]
 }
@@ -70,6 +114,11 @@ export function coverage(status: Status) {
   const { fileCount, addedLines, lookups } = reviewCounts(status)
   if (fileCount === undefined || addedLines === undefined) return
   const calls = status.attempts?.filter(wasSent).length ?? 0
+  if (status.recheck) {
+    return [
+      countLabel(originalCount(status.recheck), "original finding"), countLabel(fileCount, "file"), countLabel(calls, "model call"),
+    ].join(" · ")
+  }
   return [
     countLabel(fileCount, "file"), countLabel(addedLines, "added line"),
     countLabel(calls, "model call"), `${lookups ?? 0} of ${MAX_LOOKUPS} lookups`,
@@ -87,8 +136,14 @@ export function lastResult({ state, history }: Status) {
   if (state !== "idle" && state !== "pending") return
   const latest = history?.[0]
   if (!latest) return
+  if (latest.recheck) return `Recheck: ${recheckResult(latest)} · ${timestamp(latest)} UTC`
   const outcome = latest.state === "findings" ? `${countLabel(latest.findingCount, "finding")} queued` : titles[latest.state]
   return `Last result: ${outcome} · ${timestamp(latest)} UTC`
+}
+
+function recheckResult({ state, recheck }: HistoryEntry) {
+  const counts = resolutionSummary(recheck!)
+  return ["open", "resolved", "unverified"].includes(state) ? counts : `${titles[state]} · ${counts}`
 }
 
 function timestamp({ finishedAt }: HistoryEntry) {
@@ -97,24 +152,27 @@ function timestamp({ finishedAt }: HistoryEntry) {
 
 export function historyLine(entry: HistoryEntry) {
   const { fileCount, addedLines, state, durationMs, findingCount } = entry
-  const parts = [timestamp(entry), state, elapsed(durationMs)]
+  const parts = [timestamp(entry), entry.recheck ? `recheck · ${recheckResult(entry)}` : state, elapsed(durationMs)]
   if (fileCount !== undefined && addedLines !== undefined) {
     parts.push(countLabel(fileCount, "file"), countLabel(addedLines, "added line"))
   }
-  parts.push(entry.cancelReason ? cancellation[entry.cancelReason] : `${countLabel(findingCount, "finding")} queued`)
+  if (entry.cancelReason) parts.push(cancellation[entry.cancelReason])
+  else if (!entry.recheck) parts.push(`${countLabel(findingCount, "finding")} queued`)
   return parts.join(" · ")
 }
 
 export function historySummary(history: readonly HistoryEntry[]) {
-  const counts = { reviewed: 0, local: 0, skipped: 0, cancelled: 0, incomplete: 0 }
+  const counts = { reviewed: 0, rechecked: 0, local: 0, skipped: 0, cancelled: 0, incomplete: 0 }
   for (const { state, modelCalls } of history) {
-    if (modelCalls && (state === "clean" || state === "findings")) counts.reviewed++
+    if (state === "resolved" || state === "open") counts.rechecked++
+    else if (modelCalls && (state === "clean" || state === "findings")) counts.reviewed++
     else if (state === "no-changes") counts.skipped++
     else if (state === "local" || state === "cancelled") counts[state]++
     else counts.incomplete++
   }
   return [
-    countLabel(counts.reviewed, "model review"), `${counts.local} local`, `${counts.skipped} skipped`,
+    countLabel(counts.reviewed, "model review"), ...(counts.rechecked ? [countLabel(counts.rechecked, "recheck")] : []),
+    `${counts.local} local`, `${counts.skipped} skipped`,
     `${counts.cancelled} cancelled`, `${counts.incomplete} incomplete`,
   ].join(" · ")
 }

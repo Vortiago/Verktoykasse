@@ -57,12 +57,13 @@ export function actualModel({ route, attempts, state }: Status) {
   return `${label}: ${tierName(last.tier)} · ${plain(last.model)}`
 }
 
-export function modelWait({ route, attempts, callStartedMs, durationMs }: Status) {
+export function modelWait({ route, attempts, callStartedMs, durationMs, recheck }: Status) {
   const call = attempts?.at(-1)
   if (!route || call?.outcome !== "running" || callStartedMs === undefined) return
   const next = route[call.tier + 1] ? `On timeout: ${tierName(call.tier + 1)}` : "No further backup"
   const budget = limit(route[call.tier].timeoutMs)
-  return `This call: ${elapsed(durationMs - callStartedMs)} · ${budget} limit across calls and lookups · ${next}`
+  const scope = recheck ? "" : " across calls and lookups"
+  return `This call: ${elapsed(durationMs - callStartedMs)} · ${budget} limit${scope} · ${next}`
 }
 
 export function historyModel(entry: HistoryEntry) {

@@ -5,10 +5,11 @@ import type { ToolHooks } from "@opencode/plugin/promise/tool"
 import { within } from "../sidecar-core/deadline.ts"
 import { optionsFor } from "./options.ts"
 import { accessFor, eligible, refusePrompts, SOURCE } from "./permissions.ts"
-import { review, type Finding, type ReviewResult } from "./reviewer.ts"
+import { followUpFor, recheck, type FollowUp } from "./recheck.ts"
+import { review, type Finding, type ReviewModel, type ReviewResult } from "./reviewer.ts"
 import { COMPARISON_TIMEOUT_MS, type CancelReason } from "./rpc.ts"
 import { registerStatus, type Finish } from "./status.ts"
-import { trackChanges } from "./worktrees.ts"
+import { trackChanges, type Evidence } from "./worktrees.ts"
 
 const CLEAR_STATUS_EVENTS = [
   "session.agent.selected", "session.archived", "session.deleted", "session.moved",
@@ -23,7 +24,6 @@ export const EVENTS = [
 
 type TurnEvent = Extract<OpenCodeEvent, { type: (typeof EVENTS)[number] }>
 type Tracker = ReturnType<typeof trackChanges>
-type Evidence = Awaited<ReturnType<Tracker["finish"]>>
 // A slow filesystem or permission hook must not keep the agent waiting for a baseline.
 const BASELINE_TIMEOUT_MS = 5_000
 type Turn = {
@@ -38,8 +38,21 @@ type Turn = {
   idle?: number
   succeededAt?: number
   delivered?: boolean
+  confirmDelivery?: () => void
+  recheck?: FollowUp
   reviewing: boolean
   finish?: Finish
+}
+
+function nextTurn(requestID: string, model: Turn["model"], recheck?: FollowUp): Turn {
+  return {
+    requestID, startedAt: Date.now(), controller: new AbortController(),
+    pending: new Set(), edits: new Set(), model, reviewing: false, recheck,
+  }
+}
+
+function checkFor(turn: Turn, session?: SessionInfo) {
+  return { model: turn.model ?? session?.model, originalCount: turn.recheck?.originals.length }
 }
 
 function idleAt(session: SessionInfo, turn: Turn, created: number) {
@@ -67,11 +80,12 @@ async function capture(ctx: Context, turn: Turn, { sessionID, agent, tool, input
     if (!eligible(session, directory)) return
     // Admission can precede delivery by a turn. Read history only if the delivery event has yet to arrive.
     if (!turn.delivered) {
+      if (turn.recheck) return
       const messages = await ctx.session.context({ sessionID })
       if (!messages.some(message => message.type === "user" && message.id === turn.requestID)) return
     }
     signal.throwIfAborted()
-    turn.tracker ??= trackChanges(directory, accessFor(ctx, sessionID, agent), signal)
+    turn.tracker ??= trackChanges(directory, accessFor(ctx, sessionID, agent), signal, turn.recheck?.watched)
   }
   return turn.tracker.before(tool, input)
 }
@@ -107,10 +121,7 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     if (turns.get(sessionID)?.requestID === messageID) return
     if (!turns.get(sessionID)?.finish) status.clear(sessionID)
     forget(sessionID, "new-request")
-    turns.set(sessionID, {
-      requestID: messageID, startedAt: Date.now(), controller: new AbortController(),
-      pending: new Set(), edits: new Set(), model: options.model, reviewing: false,
-    })
+    turns.set(sessionID, nextTurn(messageID, options.model))
   })
 
   // A session with no explicit model still resolves a model and variant for each primary request.
@@ -136,7 +147,7 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
       })
     } catch {
       if (turns.get(sessionID) !== turn) return
-      status.skip(sessionID, "baseline", started, turn.model)
+      status.skip(sessionID, "baseline", started, checkFor(turn))
       forget(sessionID)
       console.warn("clean-code-review: could not capture the baseline, skipping this turn")
     }
@@ -147,7 +158,7 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     if (!turn?.edits?.size || turn.reviewing) return
     if (!turn.edits.delete(callKey(event.messageID, event.id)) || event.status !== "completed") return
     turn.edits = undefined
-    status.pending(event.sessionID, turn.model, turn.controller.signal)
+    status.pending(event.sessionID, checkFor(turn), turn.controller.signal)
   })
 
   await ctx.session.hook("experimental.step", ({ sessionID }) => {
@@ -172,57 +183,90 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     if (!finish) return
     if (evidence.partial && ["clean", "local", "findings"].includes(state)) state = "partial"
     if (!findings.length) return finish(state)
-    // The note can wake the agent before synthetic returns. Its own events must not cancel delivery.
+    // OpenCode can deliver this exact note and start the agent before synthetic returns.
     turn.finish = undefined
+    const followUp = nextTurn(`msg_review_${turn.requestID}`, turn.model, followUpFor(evidence, findings, state))
+    followUp.confirmDelivery = () => finish(state, findings)
+    turns.set(sessionID, followUp)
     try {
       await ctx.session.synthetic({
-        sessionID, id: `msg_review_${turn.requestID}`, delivery: "queue",
+        sessionID, id: followUp.requestID, delivery: "queue",
         metadata: { source: SOURCE, requestID: turn.requestID },
         description: `Clean-code review: ${findings.length} to check`,
         text: note(turn.requestID, findings, evidence.location),
       })
-      finish(state, findings)
+      followUp.confirmDelivery()
     } catch {
+      if (followUp.delivered) return
+      if (turns.get(sessionID) === followUp) forget(sessionID)
       finish("delivery-failed")
       console.warn("clean-code-review: could not queue the findings")
+    } finally {
+      followUp.confirmDelivery = undefined
     }
   }
 
-  async function hasBusyChild(sessionID: string) {
+  async function invalidated(turn: Turn, evidence: Evidence, sessionID: string, idle: number | undefined, created: number): Promise<CancelReason | undefined> {
+    if (!await within(turn.controller.signal, COMPARISON_TIMEOUT_MS, evidence.current)) return "evidence"
     const children = await ctx.session.list({ parentID: sessionID })
-    return children.data.some(({ time }) => (time.busy ?? 0) > (time.idle ?? 0))
+    if (children.data.some(({ time }) => (time.busy ?? 0) > (time.idle ?? 0))) return "child"
+    const current = await ctx.session.get({ sessionID })
+    if (!eligible(current, directory) || idleAt(current, turn, created) !== idle) return "resumed"
   }
 
-  async function complete(session: SessionInfo, turn: Turn, created: number) {
-    const { id: sessionID, time: { idle } } = session
-    if (!turn.tracker) return status.clear(sessionID)
+  async function assess(session: SessionInfo, turn: Turn, evidence: Evidence) {
+    const sessionID = session.id
     const signal = turn.controller.signal
-    const started = performance.now()
-    const evidence = await within(signal, COMPARISON_TIMEOUT_MS, turn.tracker.finish)
-    if (signal.aborted) return
-    const model = turn.model ?? session.model
-    if (!evidence.paths.size) return status.skip(sessionID, evidence.partial ? "partial" : "no-changes", started, model)
-    const run = status.start(sessionID, model, evidence.paths)
+    const check = checkFor(turn, session)
+    const run = status.start(sessionID, check, evidence.paths)
     turn.finish = run.finish
-    const result = await review({
-      ...options, model, signal,
+    const input: ReviewModel = {
+      profile: options.profile, model: check.model, signal,
       models: async signal => (await ctx.model.list(undefined, { signal })).data,
       generate: (input, request) => ctx.experimental.generate.text(input, request),
       onAttempt: run.onAttempt,
+    }
+    if (turn.recheck) {
+      const result = await recheck(turn.recheck, evidence, input)
+      return { run, publish: () => run.finish(result.state, result.findings) }
+    }
+    const result = await review({
+      ...input,
       changes: evidence.changes,
       lookup(request, deadline) {
         run.advance("lookup")
         return evidence.lookup(request, deadline)
       },
     })
+    return {
+      run,
+      publish() {
+        if (result.findings.length) run.advance("delivery")
+        return deliver(sessionID, turn, evidence, result)
+      },
+    }
+  }
+
+  async function complete(session: SessionInfo, turn: Turn, created: number) {
+    const { id: sessionID, time: { idle } } = session
+    if (!turn.tracker) {
+      if (!turn.recheck) status.clear(sessionID)
+      return
+    }
+    const signal = turn.controller.signal
+    const started = performance.now()
+    const evidence = await within(signal, COMPARISON_TIMEOUT_MS, turn.tracker.finish)
+    if (signal.aborted) return
+    if (!evidence.paths.size) {
+      if (!turn.recheck) return status.skip(sessionID, evidence.partial ? "partial" : "no-changes", started, checkFor(turn, session))
+      if (!evidence.partial) return status.unchanged(sessionID)
+    }
+    const { run, publish } = await assess(session, turn, evidence)
     if (signal.aborted) return
     run.advance("verify")
-    if (!await within(signal, COMPARISON_TIMEOUT_MS, evidence.current)) return run.finish("cancelled", [], "evidence")
-    if (await hasBusyChild(sessionID)) return run.finish("cancelled", [], "child")
-    const current = await ctx.session.get({ sessionID })
-    if (!eligible(current, directory) || idleAt(current, turn, created) !== idle) return run.finish("cancelled", [], "resumed")
-    if (result.findings.length) run.advance("delivery")
-    await deliver(sessionID, turn, evidence, result)
+    const reason = await invalidated(turn, evidence, sessionID, idle, created)
+    if (reason) return run.finish("cancelled", [], reason)
+    if (!signal.aborted) await publish()
   }
 
   async function onSuccess(sessionID: string, turn: Turn, created: number) {
@@ -239,7 +283,7 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     } catch {
       if (!turn.controller.signal.aborted) {
         if (turn.finish) turn.finish("failed")
-        else if (turn.tracker) status.skip(sessionID, "failed", started, turn.model)
+        else if (turn.tracker) status.skip(sessionID, "failed", started, checkFor(turn))
         console.warn("clean-code-review: could not finish the review")
       }
     }
@@ -251,8 +295,7 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     const { sessionID } = event.data
     const turn = turns.get(sessionID)
     if (turn && event.created < turn.startedAt) return
-    // Pending edits have no visible source. Comparison checks the new agent's permissions at idle.
-    if (event.type === "session.agent.selected" && turn && !turn.reviewing) return
+    if (event.type === "session.agent.selected" && turn && !turn.reviewing) return status.changeAgent(sessionID)
     if (clearsStatus.has(event.type)) status.clear(sessionID)
     if (event.type === "session.deleted") status.removeHistory(sessionID)
     if (!turn) return
@@ -264,7 +307,10 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
         return
       case "session.inbox.delivered":
         turn.pending.delete(event.data.inboxID)
-        if (turn.requestID === event.data.inboxID) turn.delivered = true
+        if (turn.requestID === event.data.inboxID) {
+          turn.delivered = true
+          turn.confirmDelivery?.()
+        } else if (turn.recheck && turn.delivered) forget(sessionID, "notice")
         return
       case "session.inbox.enqueued":
         turn.pending.add(event.data.inboxID)

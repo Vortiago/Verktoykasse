@@ -1,21 +1,14 @@
 // The prompt footer opens a read-only view of the current session's review.
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import type { MouseEvent } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
-import { plain, type HistoryEntry, type Status } from "./rpc.ts"
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { click } from "../sidecar-core/click.ts"
+import { TabbedDialog } from "../sidecar-core/tabbed-dialog.tsx"
+import { plain, type HistoryEntry, type Resolution, type Status } from "./rpc.ts"
 import { MAX_FINDINGS, MAX_LOOKUPS, MAX_ROUNDS, MIN_ADDED_LINES } from "./limits.ts"
 import { actualModel, attemptLabel, configuredModels, historyModel, modelWait } from "./model-lines.ts"
 import { coverage, elapsed, explanation, headline, historyLine, historySummary, lastResult } from "./review-summary.ts"
 import { countLabel, footerTone, label, warning, watchReview } from "./status-line.ts"
-
-function click(action: () => void) {
-  return (event: MouseEvent) => {
-    if (event.button !== 0 || event.isDragging) return
-    event.stopPropagation()
-    action()
-  }
-}
 
 type Review = { status: Status, sessionID?: string }
 
@@ -25,32 +18,19 @@ function useDialogText() {
 }
 
 function tone({ state, findings }: Status) {
+  if (state === "resolved") return "success"
   if (warning(state) || findings.length) return "warning"
   return state === "clean" ? "success" : "info"
 }
 
-function Header(props: Review & { scrollable: boolean }) {
-  const context = usePlugin()
+function Progress(props: Review) {
   const text = useDialogText()
-  const agent = () => props.sessionID && context.data.session.get(props.sessionID)?.agent
   return (
-    <box flexShrink={0}>
-      <box flexDirection="row" justifyContent="space-between">
-        <text fg={text().base} flexShrink={1} wrapMode="none" truncate>
-          <strong>Clean-code review</strong>
-          <Show when={agent()}>{(name: () => string) => ` · ${plain(name())}`}</Show>
-        </text>
-        <box flexDirection="row" gap={2} flexShrink={0}>
-          <Show when={props.scrollable}><text fg={text().muted}>↑↓ Scroll</text></Show>
-          <text fg={text().muted} selectable={false} onMouseUp={click(() => context.ui.dialog.clear())}>Close · esc</text>
-        </box>
-      </box>
-      <box flexDirection="row" justifyContent="space-between" gap={1}>
-        <text fg={text().feedback[tone(props.status)].base} flexShrink={1}><strong>● {headline(props.status)}</strong></text>
-        <Show when={props.status.durationMs > 0}>
-          <text fg={text().muted} flexShrink={0}>Elapsed: {elapsed(props.status.durationMs)}</text>
-        </Show>
-      </box>
+    <box flexDirection="row" justifyContent="space-between" gap={1}>
+      <text fg={text().feedback[tone(props.status)].base} flexShrink={1}><strong>● {headline(props.status)}</strong></text>
+      <Show when={props.status.durationMs > 0}>
+        <text fg={text().muted} flexShrink={0}>Elapsed: {elapsed(props.status.durationMs)}</text>
+      </Show>
     </box>
   )
 }
@@ -76,17 +56,32 @@ function Overview(props: Review) {
   )
 }
 
+const resolutionLabel = { open: "Still open", resolved: "Resolved", unverified: "Unverified" }
+
 function Findings(props: Review) {
   const text = useDialogText()
   return (
     <box gap={1}>
-      <text fg={text().base}><strong>Sent to the agent for verification</strong></text>
+      <text fg={text().base}>
+        <strong>{props.status.recheck ? "Recheck · original locations" : "Sent to the agent for verification"}</strong>
+      </text>
       <For each={props.status.findings}>
         {item => (
           <box>
-            <text fg={text().base}><strong>{plain(item.path)}:{item.line}</strong> · {plain(item.rule)}</text>
-            <text fg={text().base}>{plain(item.reason)}</text>
-            <text fg={text().muted}>Suggested fix: {plain(item.fix)}</text>
+            <text fg={text().base}>
+              <Show when={item.resolution}>
+                {(resolution: () => Resolution) => (
+                  <span style={{ fg: text().feedback[resolution() === "resolved" ? "success" : "warning"].base }}>
+                    {resolutionLabel[resolution()]} ·{" "}
+                  </span>
+                )}
+              </Show>
+              <strong>{plain(item.path)}:{item.line}</strong> · {plain(item.rule)}
+            </text>
+            <Show when={item.resolution !== "resolved"}>
+              <text fg={text().base}>{plain(item.reason)}</text>
+              <text fg={text().muted}>Suggested fix: {plain(item.fix)}</text>
+            </Show>
           </box>
         )}
       </For>
@@ -102,11 +97,12 @@ function ReviewPolicy() {
       <text fg={text().muted}>Local: long comments in eligible code additions, including shell edits.</text>
       <text fg={text().muted}>Model review starts at {MIN_ADDED_LINES} added lines. Discussion alone makes no call.</text>
       <text fg={text().muted}>Per review: up to {MAX_ROUNDS} rounds · {MAX_LOOKUPS} lookups · {MAX_FINDINGS} findings</text>
+      <text fg={text().muted}>One silent recheck if the agent changes a flagged file. No second note.</text>
     </box>
   )
 }
 
-function Models(props: Review) {
+function Settings(props: Review) {
   const text = useDialogText()
   return (
     <box gap={1}>
@@ -117,6 +113,17 @@ function Models(props: Review) {
         </text>
         <For each={configuredModels(props.status)}>{line => <text fg={text().muted}>{line}</text>}</For>
       </box>
+      <ReviewPolicy />
+    </box>
+  )
+}
+
+function Activity(props: Review) {
+  const text = useDialogText()
+  return (
+    <box gap={1}>
+      <Overview status={props.status} sessionID={props.sessionID} />
+      <Show when={props.status.findings.length}><Findings status={props.status} /></Show>
       <Show when={props.status.attempts?.length}>
         <box>
           <text fg={text().base}><strong>Attempts</strong></text>
@@ -129,6 +136,7 @@ function Models(props: Review) {
           </For>
         </box>
       </Show>
+      <Show when={!props.status.recheck && props.status.files.length}><Files status={props.status} /></Show>
     </box>
   )
 }
@@ -184,31 +192,37 @@ function History(props: { entries: HistoryEntry[], unavailable?: boolean }) {
   )
 }
 
-function Details(props: Review) {
-  const dimensions = useTerminalDimensions()
+function PastReviews(props: Review) {
   const text = useDialogText()
-  const [height, setHeight] = createSignal(1)
-  // Keep the outcome, timer and close button above the scrolling details.
-  const bodyHeight = () => Math.min(height(), Math.max(2, dimensions().height - 9))
   return (
-    <box paddingX={2} paddingY={1} gap={1}>
-      <Header status={props.status} sessionID={props.sessionID} scrollable={height() > bodyHeight()} />
-      <scrollbox focused height={bodyHeight()} scrollX={false}>
-        <box flexShrink={0} gap={1} onSizeChange={function () { setHeight(this.height) }}>
-          <Overview status={props.status} sessionID={props.sessionID} />
-          <Show when={props.status.findings.length}><Findings status={props.status} /></Show>
-          <Show when={["idle", "pending", "no-changes"].includes(props.status.state)}><ReviewPolicy /></Show>
-          <Models status={props.status} />
-          <Show when={props.status.files.length}><Files status={props.status} /></Show>
-          <Show when={props.status.history}>
-            {(entries: () => HistoryEntry[]) => <History entries={entries()} unavailable={props.status.historyUnavailable} />}
-          </Show>
-          <Show when={props.sessionID && !props.status.historyEnabled}>
-            <text fg={text().muted}>History is off. Set "history" to true in the reviewer options to save counts.</text>
-          </Show>
-        </box>
-      </scrollbox>
-    </box>
+    <Switch fallback={<text fg={text().muted}>Loading history…</text>}>
+      <Match when={!props.sessionID}><text fg={text().muted}>Open a session to see its history.</text></Match>
+      <Match when={!props.status.historyEnabled}>
+        <text fg={text().muted}>History is off. Set "history" to true in the reviewer options to save counts.</text>
+      </Match>
+      <Match when={props.status.history}>
+        {(entries: () => HistoryEntry[]) => <History entries={entries()} unavailable={props.status.historyUnavailable} />}
+      </Match>
+    </Switch>
+  )
+}
+
+function Details(props: Review) {
+  const context = usePlugin()
+  const text = useDialogText()
+  const title = () => {
+    const agent = props.sessionID && context.data.session.get(props.sessionID)?.agent
+    return agent ? `Clean-code review · ${plain(agent)}` : "Clean-code review"
+  }
+  return (
+    <TabbedDialog
+      title={title()} text={text()} close={() => context.ui.dialog.clear()}
+      tabs={[
+        { label: "Activity", pinned: () => <Progress {...props} />, render: () => <Activity {...props} /> },
+        { label: "History", render: () => <PastReviews {...props} /> },
+        { label: "Settings", render: () => <Settings {...props} /> },
+      ]}
+    />
   )
 }
 
@@ -257,7 +271,7 @@ function Indicator(props: { sessionID?: string }) {
         <text
           fg={colour(value())} bg={hovered() ? context.theme.background.raised.high : undefined}
           selectable={false} wrapMode="none" flexShrink={value().state === "pending" ? 0 : 1}
-          onMouseOver={() => setHovered(true)} onMouseOut={() => setHovered(false)} onMouseUp={click(open)}
+          onMouseOver={() => setHovered(true)} onMouseOut={() => setHovered(false)} onMouse={click(open)}
         >{label(value(), dimensions().width)}</text>
       )}
     </Show>

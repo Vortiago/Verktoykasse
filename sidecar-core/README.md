@@ -34,10 +34,49 @@ from this directory.
 | `reminder.ts` | a mark on a prompt that a sidecar sends, so no plugin takes it for the user's words |
 | `watch.ts`, `use-watch.tsx` | terminal state that follows the server, without late or stale reads |
 | `click.ts`, `dialog.ts`, `dialog-frame.tsx` | clicks, and a large dialog with a header and a scrolling body |
+| `tabbed-dialog.tsx` | a [tabbed dialog](#tabbed-dialog) with a fixed title and optional pinned content |
 
 `sidecar.js` knows nothing about OpenCode. It takes a `Job`, which holds the
 prompt and reads the reply, and a `Host`, which connects it to a tool. The
 file defines both types.
+
+## Tabbed dialog
+
+Use `TabbedDialog` when live activity competes with history or settings for space.
+For a single view, keep `DialogHeader` and `fitContent`.
+
+Each plugin supplies its own labels and views. The first tab opens by default.
+Click a tab or press `Left` or `Right` to switch. Only the selected tab
+mounts its content. Switching tabs starts the new view at the top.
+`pinned` keeps a short status above the scrolling body.
+
+```tsx
+import { usePlugin } from "@opencode/plugin/tui"
+import { TabbedDialog } from "./sidecar-core/tabbed-dialog.tsx"
+
+function Details(props: { status: string, history: string }) {
+  const context = usePlugin()
+  return (
+    <TabbedDialog
+      title="Example"
+      text={context.theme.surface("dialog").text}
+      close={() => context.ui.dialog.clear()}
+      tabs={[
+        { label: "Activity", render: () => <text>{props.status}</text> },
+        { label: "History", render: () => <text>{props.history}</text> },
+      ]}
+    />
+  )
+}
+```
+
+Use `openDialog` from `dialog.ts` to open the view. Supply a fixed list of
+two or more tabs. Keep long-lived state in the plugin, outside the tab.
+Include both `sidecar-core/*.ts` and `sidecar-core/*.tsx` in the plugin's
+`package.json` files list. Run the vendor command after adding the imports.
+
+[Clean-code Review](../clean-code/opencode/tui.tsx) shows a pinned live result.
+Its `npm run smoke` tests exercise the packaged dialog in OpenCode with `tmux`.
 
 ## Model profiles
 

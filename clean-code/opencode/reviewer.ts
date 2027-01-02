@@ -2,12 +2,13 @@
 import { readFileSync } from "node:fs"
 import { modelAt, type Model, type Profile } from "../sidecar-core/model-profile.ts"
 import { modelRun, RouteError, type RunOptions } from "../sidecar-core/model-run.ts"
-import { MAX_FINDINGS, MAX_LOOKUPS, MAX_ROUNDS, MIN_ADDED_LINES } from "./limits.ts"
+import { MAX_DIFF_CHARS, MAX_FINDINGS, MAX_LOOKUPS, MAX_ROUNDS, MIN_ADDED_LINES } from "./limits.ts"
 
 export interface Change {
   added: Record<number, string>
   excerpt: string
   comments: { line: number, length: number }[]
+  positions?: Record<number, number>
 }
 
 export interface Finding {
@@ -26,16 +27,18 @@ export interface ReviewResult {
   findings: Finding[]
 }
 
-interface Review extends Pick<RunOptions, "signal" | "models" | "onAttempt"> {
-  changes: Record<string, Change>
+export interface ReviewModel extends Pick<RunOptions, "signal" | "models" | "onAttempt"> {
   model?: Model
   profile: Profile
   generate: Generate
+}
+
+interface Review extends ReviewModel {
+  changes: Record<string, Change>
   lookup: (request: Lookup, signal: AbortSignal) => Promise<string>
 }
 
 const RULES = readFileSync(new URL("../clean-code-rules.md", import.meta.url), "utf8")
-const MAX_DIFF_CHARS = 100_000
 const MAX_LINES = 80
 const MAX_EXCERPT_CHARS = 8_000
 
@@ -98,12 +101,18 @@ function verified(item: Finding, changes: Review["changes"], shown: Map<string, 
     shown.has(path) && changes[path].added[line] === quote && shown.get(path)!.split("\n").includes(`+${line} ${quote}`)
 }
 
-function parseReply(text: string) {
+export function parseReply(text: string) {
   try {
     return JSON.parse(text)
   } catch {
     return undefined // A parser error can quote source from the reply.
   }
+}
+
+export function modelFailure(error: unknown, signal: AbortSignal) {
+  if (signal.aborted) return "cancelled"
+  if (error instanceof RouteError) return "route-error"
+  return error instanceof Error && error.name === "TimeoutError" ? "timeout" : "failed"
 }
 
 async function ask(input: Review) {
@@ -160,9 +169,7 @@ export async function review(input: Review): Promise<ReviewResult> {
     if (reply.partial) return { state: "partial", findings }
     return { state: findings.length ? "findings" : "clean", findings }
   } catch (error) {
-    if (input.signal.aborted) return { state: "cancelled", findings: [] }
-    if (error instanceof RouteError) return { state: "route-error", findings }
-    const timedOut = error instanceof Error && error.name === "TimeoutError"
-    return { state: timedOut ? "timeout" : "failed", findings }
+    const state = modelFailure(error, input.signal)
+    return { state, findings: state === "cancelled" ? [] : findings }
   }
 }

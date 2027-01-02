@@ -14,7 +14,8 @@ export function wasSent({ outcome }: Attempt) {
   return outcome !== "blocked" && outcome !== "incompatible"
 }
 
-export type Outcome = ReviewResult["state"] | "baseline" | "no-changes" | "delivery-failed"
+export type Resolution = "resolved" | "open" | "unverified"
+export type Outcome = ReviewResult["state"] | "baseline" | "no-changes" | "delivery-failed" | Resolution
 
 // Only these reasons can enter history. A provider error or a prompt must never become a reason.
 export const cancellation = {
@@ -33,6 +34,7 @@ export type HistoryEntry = {
   model: string
   modelCalls: number
   findingCount: number
+  recheck?: Record<Resolution, number>
   tier?: number
   fileCount?: number
   addedLines?: number
@@ -55,7 +57,8 @@ export interface Status {
   lookups?: number
   files: string[]
   additions?: Record<string, number>
-  findings: Omit<Finding, "quote">[]
+  findings: (Omit<Finding, "quote"> & { resolution?: Resolution })[]
+  recheck?: Record<Resolution, number>
   historyEnabled?: boolean
   history?: HistoryEntry[]
   historyUnavailable?: boolean
@@ -69,12 +72,16 @@ export function reviewCounts({ additions, files, lookups }: Status) {
 
 const text = { type: "string" } as const
 const count = { type: "integer", minimum: 0 } as const
+const recheck = {
+  type: "object", properties: { resolved: count, open: count, unverified: count },
+  required: ["resolved", "open", "unverified"], additionalProperties: false,
+} as const
 const session = { type: "object", properties: { sessionID: text }, additionalProperties: false } as const
 const entry = {
   type: "object",
   properties: {
     finishedAt: count, durationMs: count, state: text, model: text, modelCalls: count, findingCount: count,
-    tier: count, fileCount: count, addedLines: count, lookups: count, cancelReason: text,
+    tier: count, fileCount: count, addedLines: count, lookups: count, cancelReason: text, recheck,
   },
   required: ["finishedAt", "durationMs", "state", "model", "modelCalls", "findingCount"],
   additionalProperties: false,
@@ -96,7 +103,7 @@ const tier = {
 } as const
 const finding = {
   type: "object",
-  properties: { path: text, line: { type: "integer" }, rule: text, reason: text, fix: text },
+  properties: { path: text, line: { type: "integer" }, rule: text, reason: text, fix: text, resolution: text },
   required: ["path", "line", "rule", "reason", "fix"],
   additionalProperties: false,
 } as const
@@ -110,7 +117,7 @@ export const ReviewRPC = {
         type: "object",
         properties: {
           state: text, model: text, durationMs: { type: "number" }, remainingMs: { type: "number" },
-          backgroundCount: count, phase: text, callStartedMs: { type: "number" }, lookups: count, cancelReason: text,
+          backgroundCount: count, phase: text, callStartedMs: { type: "number" }, lookups: count, cancelReason: text, recheck,
           attempts: { type: "array", items: attempt },
           route: { type: "array", items: tier },
           additions: { type: "object", additionalProperties: count },

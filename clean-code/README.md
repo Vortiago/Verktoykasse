@@ -4,6 +4,8 @@ The plugin reviews code after any primary agent finishes your request. A clean
 review adds no message. If it finds a problem, it sends the agent one note
 with the file, line, rule and suggested fix. **The note can start another turn.**
 The agent checks the finding against your request before making a correction.
+If the agent changes a flagged file, the plugin [rechecks the findings once](#after-a-correction).
+The recheck never sends another note.
 
 ## Install
 
@@ -44,7 +46,11 @@ New pending edits turn a green result amber again.
 | `review: B1 · 34s` | White | The first backup is active. The clock includes time on the primary. `B2` indicates the second backup. |
 | `review: ✓` | Green | The model and local check finished with no findings in the reviewed lines. |
 | `review: local` | Muted | Only the local comment check ran. It found nothing. |
-| `review: 2 findings` | Green | The plugin queued two findings for the agent to verify. |
+| `review: 2 sent` | Green | The plugin queued two findings. This is a delivery count, not an open issue count. |
+| `review: recheck 7s` | White | The reviewer is checking the agent's corrections. |
+| `review: resolved` | Green | The recheck confirmed every original finding was resolved. This is not a full review of the new code. |
+| `review: 1 open` | Amber | The recheck still found one issue. It did not send another note. |
+| `review: ⚠ unverified` | Red | The reviewer could not verify every fix. Open Activity for the reason. |
 | `review: cancelled` | Muted | The request stopped or the session or files changed during the review. |
 | `review: ⚠` | Red | A check failed, timed out or was incomplete. The warning stays red even if the plugin queued a finding. |
 
@@ -57,33 +63,44 @@ columns and `R…` below 86 columns. Both open the same pending review.
 
 ### Review dialog
 
-The header shows the current agent, review step and elapsed time.
-It stays visible while you scroll with the arrow keys or mouse.
-Use `Home` or `End` for a long review. Press `Esc` to close.
+The dialog opens on **Activity**. Click a tab or press `Left` or `Right` to
+switch. Scroll with `Up`, `Down`, `Home`, `End` or the mouse. Press `Esc` to close.
 
-- **Pending:** see whether the reviewer is waiting for the agent or background
-  tasks. The review clock starts after the file comparison.
-- **In progress:** distinguish a model wait from a lookup, a final file check
-  or delivery. **This call** measures the current wait, not generation progress.
-- **Result:** see eligible files, added lines, model calls and lookups.
-  The file list shows additions per file. An incomplete review can cover
-  fewer lines than this list shows.
-- **Findings:** inspect the file, line, rule, reason and suggested fix.
-  A queued note does not mean the agent has applied a fix.
-- **Idle:** check the review thresholds and, with history enabled, the last result.
+- **Activity** shows the current step, elapsed time, findings and actual model
+  calls. The result stays visible while you scroll. **This call** measures
+  elapsed time, not generation progress. OpenCode 2.6.7 does not report token counts.
+- **History** shows [saved results](#review-history), including the original
+  delivery and any later recheck. Opening this tab never runs another review.
+- **Settings** shows the configured primary, backups, timeouts, schedule
+  and review limits. This view is read-only.
 
-**Primary** and **Backup** show the configured models, timeouts and schedule.
-**Running** identifies the current request. **Used** identifies the model
-that answered. **Last request** identifies a failed or cancelled call.
-**Attempts** shows timeouts, rejected routes, elapsed time and token counts
-when available. OpenCode 2.6.7 returns text without token counts.
-
-Open a warning to distinguish an incomplete review, an invalid reply, a timeout
-and a note that the plugin could not deliver.
+On **Activity**, **Running** identifies the current request. **Used** identifies
+the model that answered. **Last request** identifies a failed or cancelled call.
+Check **Attempts** for timeouts and rejected routes. Open a warning to see why
+a review, recheck or delivery did not finish.
 
 The plugin keeps the latest details in memory for up to 64 sessions per
 location. A new request clears those details. A plugin reload clears them
 for all sessions.
+
+## After a correction
+
+The plugin follows the response to its own note until the agent finishes
+and background work stops. It compares only the flagged files in that response.
+An unrelated edit, a discussion or a write that leaves the same contents
+does not start a recheck. The original delivery stays visible as **sent**.
+
+A correction can remove one line without adding any. The ten-line threshold
+applies only to the first review. The local comment check stays local.
+For model findings, a recheck can make one more model request under the same
+provider restrictions and timeout policy. A timeout can still use a configured
+backup. These calls can incur charges.
+
+The model receives the original findings for changed files and the permitted
+current excerpts, not the conversation. It cannot request lookups or add findings.
+The recheck shows the original locations and which findings remain open.
+If the evidence is missing or the reply is unusable, the plugin does not
+claim a fix. A new request can cancel the recheck.
 
 ## Review history
 
@@ -99,7 +116,8 @@ completed review. The reviewer does not count requests blocked before dispatch.
 Each row shows the finish time, duration, outcome, last model used and call
 count. When available, it includes file, line and lookup counts. A cancellation
 can show why the reviewer stopped, for example a new request or changed files.
-Other rows show how many findings the reviewer queued. Pending edits alone add no row.
+Initial reviews show how many findings the reviewer queued. Rechecks record
+counts of resolved, open and unverified findings separately. Pending edits alone add no row.
 
 The history omits filenames, source, prompts, replies, error details and finding
 text. Turning history off hides saved rows and stops further reads and writes.
@@ -166,8 +184,8 @@ cannot trigger a backup.
 - A top-level session must finish a user request successfully and become idle.
   The plugin waits for background work. Build, Plan and custom primary agents
   use the same checks with their own permissions. Discussion and plan documents
-  alone need no model review. Subagents, task reminders and the review's own
-  follow-up cannot start a review.
+  alone need no model review. Subagents and task reminders cannot start a review.
+  The response to a reviewer note can only start the silent recheck.
 - The plugin records a baseline before the first edit, write, patch or shell
   command in each of the first four Git worktrees. The session can start
   above those worktrees.

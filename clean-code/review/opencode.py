@@ -147,29 +147,45 @@ def original(repo, entry, dirty, blobs):
     return None if text and text.startswith("version https://git-lfs.github.com/spec/") else text
 
 
-def additions(name, previous, lines, source):
+def current_positions(changes, watched):
+    """Map the original line numbers before grouped opcodes trim the unchanged regions."""
+    positions = {}
+    for action, old_start, old_end, start, _ in changes.get_opcodes():
+        for number in watched:
+            if old_start <= number - 1 < old_end:
+                positions[number] = start + number - old_start if action == "equal" else start + 1
+    return positions
+
+
+def additions(name, previous, lines, source, watched=()):
     # The default heuristic drops repeated lines as anchors at 200 lines, inflating a one-line edit.
     changes = SequenceMatcher(None, previous, lines, autojunk=False)
-    added, excerpt = {}, []
+    positions = current_positions(changes, watched) if watched else {}
+    visible = set()
+    for number in positions.values():
+        visible.update(range(max(0, number - 1 - CONTEXT_LINES), min(len(lines), number + CONTEXT_LINES)))
+    added = {}
     for group in changes.get_grouped_opcodes(CONTEXT_LINES):
         for action, _, _, start, end in group:
-            for index in range(start, end):
-                if action != "equal":
-                    added[index + 1] = lines[index]
-                marker = " " if action == "equal" else "+"
-                excerpt.append(f"{marker}{index + 1} {lines[index]}")
-    numbers = set(added)
+            visible.update(range(start, end))
+            if action != "equal":
+                added.update((index + 1, lines[index]) for index in range(start, end))
+    excerpt = [f"{'+' if index + 1 in added else ' '}{index + 1} {lines[index]}" for index in sorted(visible)]
+    numbers = set(range(1, len(lines) + 1)) if watched else set(added)
     comments = [{"line": min(numbers.intersection(range(start, start + length))), "length": length}
                 for start, length in find_long_comments(source, Path(name).suffix, numbers)]
-    return {"added": added, "excerpt": "\n".join(excerpt), "comments": comments}
+    result = {"added": added, "excerpt": "\n".join(excerpt), "comments": comments}
+    if watched:
+        result["positions"] = positions
+    return result
 
 
-def analyse(repo, files, before, dirty):
+def analyse(repo, files, before, dirty, recheck=None):
     changed = {name: entry for name, entry in files.items() if entry != before.get(name)}
     sources = read_sources(repo, changed)
     blobs = readable_blobs(repo, sources, before)
     result = {}
-    partial = False
+    partial = recheck is not None and len(sources) != len(changed)
     remaining = MAX_BATCH_LINES
     for name, source in sources.items():
         old = original(repo, before.get(name), dirty.get(name), blobs)
@@ -186,8 +202,9 @@ def analyse(repo, files, before, dirty):
         if remaining < 0:
             partial = True
             break
-        change = additions(name, previous, lines, source)
-        if change["added"]:
+        watched = (recheck or {}).get(name, ())
+        change = additions(name, previous, lines, source, watched)
+        if change["added"] or watched:
             result[name] = change
     return {"changes": result, "partial": partial}
 

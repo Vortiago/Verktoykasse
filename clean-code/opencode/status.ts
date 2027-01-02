@@ -16,6 +16,14 @@ export type Finish = (state: Outcome, findings?: Status["findings"], cancelReaso
 type Active = { sessionID: string, status: Status, started?: number }
 
 type Options = { model?: Model, timeoutMs: number, history: boolean, profile: Profile }
+type Check = { model?: Model, originalCount?: number }
+
+function recheckCounts(total?: number, findings: Status["findings"] = []) {
+  if (!total) return {}
+  const resolved = findings.filter(item => item.resolution === "resolved").length
+  const open = findings.filter(item => item.resolution === "open").length
+  return { recheck: { resolved, open, unverified: total - resolved - open } }
+}
 
 function trackActivity(status: Status, started: number, notify: () => void) {
   function onAttempt(attempt: Attempt) {
@@ -103,7 +111,8 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
     const sent = result.attempts?.filter(wasSent) ?? []
     history?.append(sessionID, {
       finishedAt: Date.now(), durationMs: Math.round(result.durationMs), state: result.state,
-      model: result.model, modelCalls: sent.length, tier: sent.at(-1)?.tier, findingCount: result.findings.length,
+      model: result.model, modelCalls: sent.length, tier: sent.at(-1)?.tier,
+      findingCount: result.recheck ? 0 : result.findings.length, recheck: result.recheck,
       ...reviewCounts(result), cancelReason: result.cancelReason,
     })
     if (owner && active.get(sessionID) !== owner) {
@@ -112,6 +121,10 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
     }
     active.delete(sessionID)
     results.delete(sessionID)
+    if (result.cancelReason === "evidence") {
+      result.files = []
+      delete result.additions
+    }
     results.set(sessionID, result)
     if (results.size > MAX_RESULTS) {
       const oldest = results.keys().next().value!
@@ -124,25 +137,28 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
   function show(sessionID: string, status: Status, started?: number) {
     const review = { sessionID, status, started }
     active.set(sessionID, review)
-    results.delete(sessionID)
+    if (!status.recheck || started !== undefined) results.delete(sessionID)
     notify(sessionID)
     return review
   }
 
   function clear(sessionID: string) {
-    if (active.delete(sessionID) || results.delete(sessionID)) notify(sessionID)
+    const wasActive = active.delete(sessionID)
+    if (results.delete(sessionID) || wasActive) notify(sessionID)
   }
 
-  function pending(sessionID: string, model: Model | undefined, signal: AbortSignal) {
-    const review = show(sessionID, { ...idle, state: "pending", model: modelName(model) })
+  function pending(sessionID: string, { model, originalCount }: Check, signal: AbortSignal) {
+    const review = show(sessionID, { ...idle, state: "pending", model: modelName(model), ...recheckCounts(originalCount) })
     signal.addEventListener("abort", () => {
       if (active.get(sessionID) === review) remember(sessionID, { ...review.status, state: "cancelled" })
     }, { once: true })
   }
 
-  function start(sessionID: string, model: Model | undefined, paths: ReadonlyMap<string, { display: string, addedLines: number }>) {
+  function start(sessionID: string, { model, originalCount }: Check, paths: ReadonlyMap<string, { display: string, addedLines: number }>) {
     const additions = Object.fromEntries(Array.from(paths.values(), path => [path.display, path.addedLines]))
-    const status: Status = { ...idle, state: "running", model: modelName(model), files: Object.keys(additions), additions, lookups: 0 }
+    const status: Status = {
+      ...idle, state: "running", model: modelName(model), files: Object.keys(additions), additions, lookups: 0, ...recheckCounts(originalCount),
+    }
     const started = performance.now()
     const review = show(sessionID, status, started)
     unfinished.add(review)
@@ -152,8 +168,9 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
       activity.stop()
       remember(sessionID, {
         ...review.status, state, durationMs: performance.now() - started, ...(cancelReason && { cancelReason }),
-        findings: findings.map(({ path, line, rule, reason, fix }) => ({
-          path: paths.get(path)?.display ?? path, line, rule, reason, fix,
+        ...recheckCounts(originalCount, findings),
+        findings: findings.map(({ path, line, rule, reason, fix, resolution }) => ({
+          path: paths.get(path)?.display ?? path, line, rule, reason, fix, ...(originalCount && resolution && { resolution }),
         })),
       }, review)
     }
@@ -170,6 +187,14 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
     pending,
     start,
     clear,
+    changeAgent(sessionID: string) {
+      // Pending edits contain no source. A no-op correction must not restore the previous agent's details.
+      if (active.get(sessionID)?.status.state === "pending") results.delete(sessionID)
+      else clear(sessionID)
+    },
+    unchanged(sessionID: string) {
+      if (active.get(sessionID)?.status.recheck && active.delete(sessionID)) notify(sessionID)
+    },
     background(sessionID: string, count: number) {
       const review = active.get(sessionID)
       if (review?.status.state !== "pending" || (review.status.backgroundCount ?? 0) === count) return
@@ -191,8 +216,11 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
       review.status = { ...review.status, model: name }
       notify(sessionID)
     },
-    skip(sessionID: string, state: "baseline" | "failed" | "no-changes" | "partial", started: number, model?: Model) {
-      remember(sessionID, { ...idle, state, model: modelName(model ?? options.model), durationMs: performance.now() - started })
+    skip(sessionID: string, state: "baseline" | "failed" | "no-changes" | "partial", started: number, check: Check) {
+      remember(sessionID, {
+        ...idle, state, model: modelName(check.model ?? options.model), durationMs: performance.now() - started,
+        ...recheckCounts(check.originalCount),
+      })
     },
   }
 }
