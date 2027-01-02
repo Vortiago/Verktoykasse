@@ -1,6 +1,6 @@
 // Summarise the current review without treating an answer, a local check or a queued note as a clean verdict.
 import { MAX_FINDINGS, MAX_LOOKUPS, MIN_ADDED_LINES } from "./limits.ts"
-import { cancellation, reviewCounts, wasSent, type HistoryEntry, type Status } from "./rpc.ts"
+import { cancellation, isResolution, reviewCounts, wasSent, type HistoryEntry, type RecheckCounts, type Status } from "./rpc.ts"
 import { countLabel } from "./status-line.ts"
 
 const titles: Record<Status["state"], string> = {
@@ -63,9 +63,7 @@ const recheckDescriptions: Partial<Record<Status["state"], string>> = {
   partial: "The original review or the file comparison was incomplete. The counts cover only the original findings.",
 }
 
-type Counts = NonNullable<Status["recheck"]>
-
-function originalCount({ resolved, open, unverified }: Counts) {
+function originalCount({ resolved, open, unverified }: RecheckCounts) {
   return resolved + open + unverified
 }
 
@@ -89,7 +87,7 @@ export function explanation(status: Status) {
   return "Only the comment check ran. No reviewer model was available."
 }
 
-function resolutionSummary({ resolved, open, unverified }: Counts) {
+function resolutionSummary({ resolved, open, unverified }: RecheckCounts) {
   return [open && `${open} open`, unverified && `${unverified} unverified`, resolved && `${resolved} resolved`]
     .filter(Boolean).join(" · ")
 }
@@ -101,7 +99,7 @@ export function headline({ state, phase, backgroundCount, findings, recheck }: S
   if (recheck && state === "pending") return "Recheck pending"
   if (recheck) {
     const counts = resolutionSummary(recheck)
-    if (["resolved", "open", "unverified"].includes(state)) return counts
+    if (isResolution(state)) return counts
     if (state === "failed") return `Recheck failed · ${counts}`
     if (state === "partial") return `Incomplete recheck · ${counts}`
     return `Recheck · ${titles[state]} · ${counts}`
@@ -136,14 +134,16 @@ export function lastResult({ state, history }: Status) {
   if (state !== "idle" && state !== "pending") return
   const latest = history?.[0]
   if (!latest) return
-  if (latest.recheck) return `Recheck: ${recheckResult(latest)} · ${timestamp(latest)} UTC`
+  if (latest.recheck) return `Recheck: ${recheckResult(latest.state, latest.recheck)} · ${timestamp(latest)} UTC`
   const outcome = latest.state === "findings" ? `${countLabel(latest.findingCount, "finding")} queued` : titles[latest.state]
   return `Last result: ${outcome} · ${timestamp(latest)} UTC`
 }
 
-function recheckResult({ state, recheck }: HistoryEntry) {
-  const counts = resolutionSummary(recheck!)
-  return ["open", "resolved", "unverified"].includes(state) ? counts : `${titles[state]} · ${counts}`
+function recheckResult(state: HistoryEntry["state"], recheck: RecheckCounts) {
+  const counts = resolutionSummary(recheck)
+  if (isResolution(state)) return counts
+  const result = state === "failed" ? "Failed" : state === "partial" ? "Incomplete" : titles[state]
+  return `${result} · ${counts}`
 }
 
 function timestamp({ finishedAt }: HistoryEntry) {
@@ -152,7 +152,8 @@ function timestamp({ finishedAt }: HistoryEntry) {
 
 export function historyLine(entry: HistoryEntry) {
   const { fileCount, addedLines, state, durationMs, findingCount } = entry
-  const parts = [timestamp(entry), entry.recheck ? `recheck · ${recheckResult(entry)}` : state, elapsed(durationMs)]
+  const result = entry.recheck ? `recheck · ${recheckResult(state, entry.recheck)}` : state
+  const parts = [timestamp(entry), result, elapsed(durationMs)]
   if (fileCount !== undefined && addedLines !== undefined) {
     parts.push(countLabel(fileCount, "file"), countLabel(addedLines, "added line"))
   }

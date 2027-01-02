@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import type { Lookup } from "../reviewer.ts"
+import type { Resolution } from "../rpc.ts"
 import { isolated, openCode, type Reply, type Request, WORKTREE } from "./server.ts"
 import { hasTerminal, terminal } from "./terminal.ts"
 
@@ -126,7 +127,7 @@ test("OpenCode loads each rule once, reviews after idle and queues one follow-up
   assert.ok(readFileSync(join(home, WORKTREE, "src/fix.js"), "utf8").includes(QUOTE))
 })
 
-function correction(t: TestContext) {
+function correction(t: TestContext, status: Resolution = "resolved") {
   let steps = 0
   const reviews: Request[] = []
   const fixed = holdTurn(t)
@@ -135,7 +136,7 @@ function correction(t: TestContext) {
     if (input.model === "review") {
       reviews.push(input)
       if (reviews.length > 1) await verify.promise
-      const answer = reviews.length === 1 ? { findings: [FINDING] } : { results: [{ id: 1, status: "resolved" }] }
+      const answer = reviews.length === 1 ? { findings: [FINDING] } : { results: [{ id: 1, status }] }
       return { content: JSON.stringify(answer) }
     }
     if (!input.tools?.length) return { content: "Title" }
@@ -170,11 +171,10 @@ test("the agent removes the flagged line and a silent recheck replaces the findi
   assert.equal(messages.filter((message: { type: string }) => message.type === "synthetic").length, 1)
 })
 
-test("a silent recheck updates the open activity view and leaves the original delivery in history", { skip: !hasTerminal }, async t => {
+test("the open dialog distinguishes the current recheck from the original delivery", { skip: !hasTerminal }, async t => {
   const mock = correction(t)
   const { host, until } = await reviewTerminal(t, mock.reply, withHistory)
   const running = await until(host.screen(/review: recheck \d+s/))
-  assert.deepEqual(host.foreground("review: recheck"), DARK_THEME.white)
   host.click(running, "review: recheck")
   const activity = await until(host.screen(/Rechecking findings/))
   assert.match(activity, /This call: .* · 4m limit · No further backup/)
@@ -186,11 +186,24 @@ test("a silent recheck updates the open activity view and leaves the original de
   host.press("Right")
   const history = await until(host.screen(/recheck · 1 resolved[\s\S]*1 finding queued/))
   assert.match(history, /1 model review · 1 recheck/)
-  host.press("Escape")
-  await until(host.screen(/^(?![\s\S]*Close · esc)[\s\S]*review: resolved/))
-  assert.deepEqual(host.foreground("review: resolved"), DARK_THEME.green)
   assert.equal(mock.reviews.length, 2)
 })
+
+for (const [status, label, colour] of [
+  ["resolved", "review: resolved", DARK_THEME.green],
+  ["open", "review: 1 open", DARK_THEME.amber],
+  ["unverified", "review: ⚠ unverified", DARK_THEME.red],
+] as const) {
+  test(`the footer follows the ${status} verdict, not the removal of the quoted line`, { skip: !hasTerminal }, async t => {
+    const mock = correction(t, status)
+    const { host, until } = await reviewTerminal(t, mock.reply)
+    await until(host.screen(/review: recheck \d+s/))
+    assert.deepEqual(host.foreground("review: recheck"), DARK_THEME.white)
+    mock.verify()
+    await until(host.screen(new RegExp(label)))
+    assert.deepEqual(host.foreground(label), colour)
+  })
+}
 
 test("Plan can read the review status without starting a review for a discussion", async t => {
   let reviews = 0

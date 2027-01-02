@@ -46,9 +46,11 @@ Use `TabbedDialog` when live activity competes with history or settings for spac
 For a single view, keep `DialogHeader` and `fitContent`.
 
 Each plugin supplies its own labels and views. The first tab opens by default.
-Click a tab or press `Left` or `Right` to switch. Only the selected tab
-mounts its content. Switching tabs starts the new view at the top.
-`pinned` keeps a short status above the scrolling body.
+Click a tab or press `Left` or `Right` to switch. The arrow keys wrap at either end.
+Scroll with `Up`, `Down`, `Home`, `End` or the mouse. Press `Esc` to close.
+
+Only the selected tab mounts its content. Switching tabs starts the new view
+at the top. `pinned` keeps a short status above the scrolling body.
 
 ```tsx
 import { usePlugin } from "@opencode/plugin/tui"
@@ -62,7 +64,7 @@ function Details(props: { status: string, history: string }) {
       text={context.theme.surface("dialog").text}
       close={() => context.ui.dialog.clear()}
       tabs={[
-        { label: "Activity", render: () => <text>{props.status}</text> },
+        { label: "Activity", pinned: () => <text>{props.status}</text>, render: () => <text>Current tasks</text> },
         { label: "History", render: () => <text>{props.history}</text> },
       ]}
     />

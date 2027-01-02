@@ -15,7 +15,24 @@ export function wasSent({ outcome }: Attempt) {
 }
 
 export type Resolution = "resolved" | "open" | "unverified"
+export type RecheckCounts = Record<Resolution, number>
 export type Outcome = ReviewResult["state"] | "baseline" | "no-changes" | "delivery-failed" | Resolution
+
+export function isResolution(state: unknown): state is Resolution {
+  return state === "resolved" || state === "open" || state === "unverified"
+}
+
+export function resolutionOf({ open, unverified }: RecheckCounts): Resolution {
+  if (unverified) return "unverified"
+  return open ? "open" : "resolved"
+}
+
+export function countResolutions(total: number, findings: Status["findings"] = []): RecheckCounts {
+  const resolved = findings.filter(item => item.resolution === "resolved").length
+  const open = findings.filter(item => item.resolution === "open").length
+  // A finding without a readable change has no live details, but still counts.
+  return { resolved, open, unverified: total - resolved - open }
+}
 
 // Only these reasons can enter history. A provider error or a prompt must never become a reason.
 export const cancellation = {
@@ -34,7 +51,7 @@ export type HistoryEntry = {
   model: string
   modelCalls: number
   findingCount: number
-  recheck?: Record<Resolution, number>
+  recheck?: RecheckCounts
   tier?: number
   fileCount?: number
   addedLines?: number
@@ -58,7 +75,7 @@ export interface Status {
   files: string[]
   additions?: Record<string, number>
   findings: (Omit<Finding, "quote"> & { resolution?: Resolution })[]
-  recheck?: Record<Resolution, number>
+  recheck?: RecheckCounts
   historyEnabled?: boolean
   history?: HistoryEntry[]
   historyUnavailable?: boolean

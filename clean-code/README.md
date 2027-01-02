@@ -98,9 +98,12 @@ backup. These calls can incur charges.
 
 The model receives the original findings for changed files and the permitted
 current excerpts, not the conversation. It cannot request lookups or add findings.
-The recheck shows the original locations and which findings remain open.
-If the evidence is missing or the reply is unusable, the plugin does not
-claim a fix. A new request can cancel the recheck.
+Removing the quoted line does not prove a fix. A new request can cancel the recheck.
+
+Activity shows each result beside its original location. If the agent changes
+only some flagged files, findings in the others count as **unverified**.
+The plugin omits their details, as it does for files it can no longer read.
+An incomplete original review stays incomplete even if the agent fixes every reported issue.
 
 ## Review history
 
@@ -109,8 +112,8 @@ see **Review history (UTC)** in the review dialog. The newest result appears
 first. OpenCode stores the last 20 results per top-level session at that location.
 They survive new requests and plugin reloads.
 
-The summary counts completed model reviews, local checks, skips, cancellations
-and incomplete reviews separately. A timeout counts as a model call, not a
+The summary counts completed model reviews, rechecks, local checks, skips,
+cancellations and incomplete checks separately. A timeout counts as a model call, not a
 completed review. The reviewer does not count requests blocked before dispatch.
 
 Each row shows the finish time, duration, outcome, last model used and call

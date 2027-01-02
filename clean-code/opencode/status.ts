@@ -5,7 +5,7 @@ import { reviewHistory } from "./history.ts"
 import { describeRoute, modelName, type Model, type Profile } from "../sidecar-core/model-profile.ts"
 import type { Attempt } from "../sidecar-core/model-run.ts"
 import { eligible } from "./permissions.ts"
-import { ReviewRPC, reviewCounts, wasSent, type CancelReason, type Outcome, type Status } from "./rpc.ts"
+import { ReviewRPC, countResolutions, reviewCounts, wasSent, type CancelReason, type Outcome, type Status } from "./rpc.ts"
 
 // Sessions can remain unarchived for the lifetime of the server.
 const MAX_RESULTS = 64
@@ -17,13 +17,6 @@ type Active = { sessionID: string, status: Status, started?: number }
 
 type Options = { model?: Model, timeoutMs: number, history: boolean, profile: Profile }
 type Check = { model?: Model, originalCount?: number }
-
-function recheckCounts(total?: number, findings: Status["findings"] = []) {
-  if (!total) return {}
-  const resolved = findings.filter(item => item.resolution === "resolved").length
-  const open = findings.filter(item => item.resolution === "open").length
-  return { recheck: { resolved, open, unverified: total - resolved - open } }
-}
 
 function trackActivity(status: Status, started: number, notify: () => void) {
   function onAttempt(attempt: Attempt) {
@@ -121,7 +114,8 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
     }
     active.delete(sessionID)
     results.delete(sessionID)
-    if (result.cancelReason === "evidence") {
+    // A failed recheck without verified details can mean that the permission policy was unavailable.
+    if (result.cancelReason === "evidence" || (result.recheck && result.state === "failed" && !result.findings.length)) {
       result.files = []
       delete result.additions
     }
@@ -147,17 +141,25 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
     if (results.delete(sessionID) || wasActive) notify(sessionID)
   }
 
-  function pending(sessionID: string, { model, originalCount }: Check, signal: AbortSignal) {
-    const review = show(sessionID, { ...idle, state: "pending", model: modelName(model), ...recheckCounts(originalCount) })
+  function initial({ model, originalCount }: Check) {
+    return {
+      ...idle, model: modelName(model ?? options.model),
+      ...(originalCount && { recheck: countResolutions(originalCount) }),
+    }
+  }
+
+  function pending(sessionID: string, check: Check, signal: AbortSignal) {
+    const review = show(sessionID, { ...initial(check), state: "pending" })
     signal.addEventListener("abort", () => {
       if (active.get(sessionID) === review) remember(sessionID, { ...review.status, state: "cancelled" })
     }, { once: true })
   }
 
-  function start(sessionID: string, { model, originalCount }: Check, paths: ReadonlyMap<string, { display: string, addedLines: number }>) {
+  function start(sessionID: string, check: Check, paths: ReadonlyMap<string, { display: string, addedLines: number }>) {
+    const { originalCount } = check
     const additions = Object.fromEntries(Array.from(paths.values(), path => [path.display, path.addedLines]))
     const status: Status = {
-      ...idle, state: "running", model: modelName(model), files: Object.keys(additions), additions, lookups: 0, ...recheckCounts(originalCount),
+      ...initial(check), state: "running", files: Object.keys(additions), additions, lookups: 0,
     }
     const started = performance.now()
     const review = show(sessionID, status, started)
@@ -168,7 +170,7 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
       activity.stop()
       remember(sessionID, {
         ...review.status, state, durationMs: performance.now() - started, ...(cancelReason && { cancelReason }),
-        ...recheckCounts(originalCount, findings),
+        ...(originalCount && { recheck: countResolutions(originalCount, findings) }),
         findings: findings.map(({ path, line, rule, reason, fix, resolution }) => ({
           path: paths.get(path)?.display ?? path, line, rule, reason, fix, ...(originalCount && resolution && { resolution }),
         })),
@@ -217,10 +219,7 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
       notify(sessionID)
     },
     skip(sessionID: string, state: "baseline" | "failed" | "no-changes" | "partial", started: number, check: Check) {
-      remember(sessionID, {
-        ...idle, state, model: modelName(check.model ?? options.model), durationMs: performance.now() - started,
-        ...recheckCounts(check.originalCount),
-      })
+      remember(sessionID, { ...initial(check), state, durationMs: performance.now() - started })
     },
   }
 }

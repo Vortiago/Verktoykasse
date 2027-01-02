@@ -159,6 +159,16 @@ test("history distinguishes a silent recheck from another review or note", () =>
   assert.match(lastResult({ ...idle, history: [row] })!, /Recheck: 1 resolved/)
 })
 
+test("a failed recheck stays distinct from the original review in history and when idle", () => {
+  const row = {
+    state: "failed", model: "provider/model", finishedAt: 1, durationMs: 50, findingCount: 0, modelCalls: 1,
+    recheck: { resolved: 0, open: 0, unverified: 1 },
+  } as const
+  assert.match(historyLine(row), /recheck · Failed · 1 unverified/)
+  assert.match(lastResult({ ...idle, history: [row] })!, /Recheck: Failed · 1 unverified/)
+  assert.match(historySummary([row]), /1 incomplete/)
+})
+
 test("a scheduled backup is distinct from the session primary, even when the schedule later changes", () => {
   const route = [
     { model: "session", timeoutMs: 3_600_000 },

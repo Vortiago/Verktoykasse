@@ -1,7 +1,7 @@
 // Only the current session can read its review summaries. Source and findings stay in memory.
 import { createHash } from "node:crypto"
 import { MAX_FINDINGS } from "./limits.ts"
-import { cancellation, plain, type HistoryEntry, type Outcome } from "./rpc.ts"
+import { cancellation, isResolution, plain, resolutionOf, type HistoryEntry, type Outcome, type RecheckCounts } from "./rpc.ts"
 
 // Cap each session's storage and the number of rows in one dialog.
 const MAX_ENTRIES = 20
@@ -24,6 +24,15 @@ function count(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
 }
 
+function parseCounts(state: Outcome, { resolved, open, unverified }: RecheckCounts) {
+  if (!count(resolved) || !count(open) || !count(unverified)) return
+  const total = resolved + open + unverified
+  if (!total || total > MAX_FINDINGS) return
+  const counts = { resolved, open, unverified }
+  if (isResolution(state)) return resolutionOf(counts) === state ? counts : undefined
+  if (["baseline", "failed", "route-error", "invalid", "timeout", "partial", "cancelled"].includes(state)) return counts
+}
+
 function parse(value: unknown): HistoryEntry | undefined {
   if (!value || typeof value !== "object") return
   const { finishedAt, durationMs, state, model, modelCalls, findingCount, tier, cancelReason,
@@ -32,14 +41,11 @@ function parse(value: unknown): HistoryEntry | undefined {
   if (!state || !outcomes.has(state) || !count(modelCalls) || !count(findingCount)) return
   if (typeof model !== "string" || !model || plain(model) !== model) return
   const entry: HistoryEntry = { finishedAt, durationMs, state, model, modelCalls, findingCount }
-  if (recheck) {
-    const { resolved, open, unverified } = recheck
-    if (!count(resolved) || !count(open) || !count(unverified)) return
-    const total = resolved + open + unverified
-    if (!total || total > MAX_FINDINGS || findingCount) return
-    entry.recheck = { resolved, open, unverified }
-  }
-  if (["resolved", "open", "unverified"].includes(state) && !entry.recheck) return
+  if (recheck !== undefined) {
+    if (!recheck || findingCount) return
+    entry.recheck = parseCounts(state, recheck)
+    if (!entry.recheck) return
+  } else if (isResolution(state)) return
   if (count(tier) && tier <= 2) entry.tier = tier
   if (state === "cancelled" && typeof cancelReason === "string" && Object.hasOwn(cancellation, cancelReason)) {
     entry.cancelReason = cancelReason

@@ -13,7 +13,7 @@ type Changes = Record<string, Change>
 type Baseline = { before: Inventory, dirty: Sources, started: number }
 type Move = { source: string, paths: string[], isNew: boolean }
 type Tree = { root: string, files: Inventory, changes: Changes, moves: Map<string, Move>, permitted: ReturnType<typeof permissionsFor> }
-type ReviewedFile = { root: string, stamp: string, movedThrough?: string[] }
+type ReviewedFile = { root: string, stamp: string, display: string, movedThrough?: string[] }
 export type RecheckFile = ReviewedFile & { lines: number[] }
 export type Evidence = Awaited<ReturnType<ReturnType<typeof trackChanges>["finish"]>>
 
@@ -233,8 +233,8 @@ export function trackChanges(directory: string, access: Access, signal: AbortSig
       const results = await Promise.all([...trees].map(([root, tree]) => compare(root, tree)))
       partial ||= Array.from(trees.values()).some(tree => tree.overlaps)
       const changed = results.filter((tree): tree is Tree => !!tree && !trees.get(tree.root)?.overlaps)
-      const sessionRoot = changed.length > 1 ? await realpath(directory) : undefined
-      return { ...evidenceFor(changed, signal, sessionRoot), partial }
+      const sessionRoot = !watched && changed.length > 1 ? await realpath(directory) : undefined
+      return { ...evidenceFor(changed, signal, { sessionRoot, watched }), partial }
     } finally {
       release()
     }
@@ -247,16 +247,18 @@ function excerpt(source: string, start: number, end: number) {
   return source.split("\n").slice(start - 1, end).map((line, index) => `${start + index} ${line}`).join("\n")
 }
 
-function evidenceFor(trees: Tree[], signal: AbortSignal, sessionRoot?: string) {
+type Locations = { sessionRoot?: string, watched?: ReadonlyMap<string, RecheckFile> }
+
+function evidenceFor(trees: Tree[], signal: AbortSignal, { sessionRoot, watched }: Locations) {
   const changes: Changes = {}
-  const paths = new Map<string, ReviewedFile & { absolute: string, display: string, addedLines: number }>()
+  const paths = new Map<string, ReviewedFile & { absolute: string, addedLines: number }>()
   const prefix = (index: number) => trees.length > 1 ? `tree${index + 1}/` : ""
   trees.forEach(({ root, changes: local, files, moves }, index) => {
     for (const [path, change] of Object.entries(local)) {
       const alias = prefix(index) + path
       const absolute = join(root, path)
       changes[alias] = change
-      const display = sessionRoot ? relative(sessionRoot, absolute) : path
+      const display = watched?.get(absolute)?.display ?? (sessionRoot ? relative(sessionRoot, absolute) : path)
       paths.set(alias, {
         absolute, display, addedLines: Object.keys(change.added).length,
         root, stamp: files[path].stamp!, movedThrough: moves.get(path)?.paths,
