@@ -61,6 +61,10 @@ test("review history needs an explicit boolean opt-in", () => {
   for (const history of ["true", "false", 1, null, {}]) assert.throws(() => optionsFor({ history }), /history/)
 })
 
+test("a misspelt restriction in direct reviewer options stops setup before dispatch", () => {
+  assert.throws(() => optionsFor({ model: "provider/model", allowedProvider: ["local"] }), /allowedProviders/)
+})
+
 test("the reviewer gets the rules and added lines, and can search before it asks for a range", async () => {
   const search = { symbol: "show" }
   const file = { path: "caller.ts", start: 1, end: 300 }
