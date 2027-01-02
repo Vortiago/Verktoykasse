@@ -31,8 +31,6 @@ type Turn = {
   startedAt: number
   controller: AbortController
   pending: Set<string>
-  // An owner with work outstanding cannot release the review until its next idle hook.
-  idleByDescendant?: Map<string, number>
   // Only the first successful edit needs to announce the pending review.
   edits?: Set<string>
   model?: SessionInfo["model"]
@@ -156,25 +154,12 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     else if (turn) {
       turn.idle = undefined
       turn.succeededAt = undefined
-      turn.idleByDescendant = undefined
     }
   })
   await ctx.session.hook("experimental.idle", ({ sessionID, background }) => {
-    const now = Date.now()
-    // A descendant's shell wakes its owner, not the parent waiting for the review.
-    for (const { idleByDescendant } of turns.values()) {
-      if (!idleByDescendant?.has(sessionID)) continue
-      idleByDescendant.set(sessionID, now)
-      for (const task of background) idleByDescendant.set(task.sessionID, Infinity)
-    }
     const turn = turns.get(sessionID)
-    if (!turn || turn.reviewing) return
-    if (background.some(task => task.sessionID === sessionID)) {
-      turn.idle = undefined
-      return
-    }
-    turn.idle = now
-    if (turn.tracker && background.length) turn.idleByDescendant = new Map(background.map(task => [task.sessionID, Infinity]))
+    // A child can wake its parent again after a background shell. Only the parent's final idle counts.
+    if (turn && !turn.reviewing) turn.idle = background.length ? undefined : Date.now()
   })
 
   async function deliver(sessionID: string, turn: Turn, evidence: Evidence, { findings, state }: ReviewResult) {
@@ -228,7 +213,7 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
   async function onSuccess(sessionID: string, turn: Turn, created: number) {
     if (turn.reviewing || turn.idle === undefined || created < turn.idle) return
     turn.succeededAt = created
-    if (turn.pending.size || turn.idleByDescendant?.size) return
+    if (turn.pending.size) return
     const started = performance.now()
     try {
       const session = await ctx.session.get({ sessionID })
@@ -246,21 +231,8 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     if (turns.get(sessionID) === turn) forget(sessionID)
   }
 
-  function finishDescendant(event: TurnEvent) {
-    const { sessionID } = event.data
-    for (const [parentID, parent] of turns) {
-      const waiting = parent.idleByDescendant
-      if (!waiting?.has(sessionID) || parent.idle === undefined || event.created < parent.idle) continue
-      if (event.type === "session.execution.succeeded" && event.created >= waiting.get(sessionID)!) {
-        waiting.delete(sessionID)
-        if (!waiting.size && parent.succeededAt !== undefined) return onSuccess(parentID, parent, parent.succeededAt)
-      } else if (["session.execution.failed", "session.execution.interrupted", "session.deleted"].includes(event.type)) {
-        forget(parentID)
-      }
-    }
-  }
-
-  function handleTurn(event: TurnEvent) {
+  return async (event: TurnEvent) => {
+    if (event.location?.workspaceID !== ctx.location.workspaceID) return
     const { sessionID } = event.data
     const turn = turns.get(sessionID)
     if (turn && event.created < turn.startedAt) return
@@ -297,10 +269,5 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
       default:
         forget(sessionID)
     }
-  }
-
-  return async (event: TurnEvent) => {
-    if (event.location?.workspaceID !== ctx.location.workspaceID) return
-    await Promise.all([handleTurn(event), finishDescendant(event)])
   }
 }

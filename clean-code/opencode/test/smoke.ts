@@ -162,6 +162,44 @@ test("a background shell commits the final addition before the single model revi
   assert.equal(steps, 4)
 })
 
+test("a shell left by a child cannot strand the parent review", async t => {
+  let childSteps = 0
+  let parentSteps = 0
+  const reviews: Request[] = []
+  const childIdle = Promise.withResolvers<void>()
+  const { home, status, settledReview, idle, until } = await openCode(t, withHistory, async input => {
+    if (input.model === "review") {
+      reviews.push(input)
+      return { content: '{"findings":[]}' }
+    }
+    if (!input.tools?.length) return { content: "Title" }
+    const messages = JSON.stringify(input.messages)
+    if (messages.includes("You are a subagent spawned by another session.")) {
+      if (++childSteps === 1) {
+        return shell("until test -e release; do sleep 0.05; done", { background: true, timeout: 15_000 })
+      }
+      return { content: "Child ready." }
+    }
+    parentSteps++
+    if (parentSteps === 1) return write(input, FILE)
+    if (parentSteps === 2) {
+      const args = { agent: "general", description: "Start a shell", prompt: "Run the fixture." }
+      const tool = { name: "subagent", arguments: JSON.stringify(args) }
+      return { tool_calls: [{ type: "function", id: "child", function: tool }] }
+    }
+    if (messages.includes("Child ready.")) childIdle.resolve()
+    return { content: "Done." }
+  })
+  await until(childIdle.promise)
+  await idle()
+  assert.equal((await status()).state, "pending")
+  assert.equal(reviews.length, 0)
+  writeFileSync(join(home, WORKTREE, "release"), "")
+  assert.equal((await settledReview()).state, "clean")
+  assert.equal(reviews.length, 1)
+  assert.ok(childSteps >= 3)
+})
+
 test("a permission plugin loaded later can withhold a search without waiting for the user", async t => {
   const mock = model([], [{ symbol: "activeDelay" }])
   const ask = fileURLToPath(new URL("ask", import.meta.url))

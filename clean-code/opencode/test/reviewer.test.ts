@@ -106,6 +106,13 @@ test("a partial verdict keeps verified findings and cannot claim a complete chec
   assert.deepEqual(await review(input), { state: "partial", findings: [] })
 })
 
+test("a visible string resembling a line marker cannot verify a truncated addition", async () => {
+  const { input } = trial({ findings: [{ ...finding, line: 12 }] })
+  input.changes[path].added[12] = quote
+  input.changes[path].excerpt = `+1 show("+12 ${quote}")\n+2 ${"x".repeat(100_000)}\n+12 ${quote}`
+  assert.deepEqual(await review(input), { state: "invalid", findings: [] })
+})
+
 test("the plugin never follows a malformed reply or a fourth lookup", async () => {
   const search = { symbol: "delay" }
   for (const reply of [

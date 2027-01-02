@@ -75,8 +75,7 @@ async function host(t: TestContext, options = {}) {
     } } },
   }
   const dispatch = await followTurns(ctx as unknown as Context, controller.signal)
-  const run = async (name: string, event: object = {}) =>
-    hooks.get(name)!("sessionID" in event ? event : Object.assign(event, { sessionID }))
+  const run = async (name: string, event: object = {}) => hooks.get(name)!(Object.assign(event, { sessionID }))
   return {
     ctx, session, calls, notes, directory, controller, run, updates, saved, storageCalls,
     status: (id = sessionID) => status({ sessionID: id, includeHistory: true }),
@@ -95,7 +94,7 @@ async function host(t: TestContext, options = {}) {
     },
     idle: (background: object[] = []) => run("experimental.idle", { background }),
     emit(type = "session.execution.succeeded", data = {}, created = Date.now()) {
-      if (type === "session.execution.succeeded" && !("sessionID" in data)) session.time.idle = created
+      if (type === "session.execution.succeeded") session.time.idle = created
       return dispatch({ type, created, data: { sessionID, ...data } } as Parameters<typeof dispatch>[0])
     },
   }
@@ -484,7 +483,8 @@ test("an earlier delivery cannot overwrite the next request's result", async t =
   const app = await host(t, { history: true })
   const queued = Promise.withResolvers<void>()
   const done = Promise.withResolvers<void>()
-  app.ctx.session.synthetic = async () => {
+  app.ctx.session.synthetic = async note => {
+    app.notes.push(note)
     queued.resolve()
     await done.promise
   }
@@ -501,6 +501,7 @@ test("an earlier delivery cannot overwrite the next request's result", async t =
   await pending
   const status = await app.status()
   assert.equal(status.state, "local")
+  assert.deepEqual(app.notes.map(note => note.id), ["msg_review_msg_request"])
   assert.deepEqual(status.history?.map(row => [row.state, row.findingCount]), [["findings", 1], ["local", 0]])
 })
 
@@ -610,38 +611,6 @@ test("a clean result with an override makes one model call after the background 
   await app.emit()
   assert.deepEqual(app.calls.map(call => call.model), [{ providerID: "provider", id: "model", variant: "low" }])
   assert.deepEqual(app.notes, [])
-})
-
-test("a child finishing its background shell releases the parent's review without another parent turn", async t => {
-  const app = await host(t)
-  await app.prompt()
-  await app.write()
-  const child = { sessionID: "ses_child" }
-  const background = [{ ...child, kind: "shell" }]
-  await app.idle(background)
-  await app.emit()
-  await app.run("experimental.idle", { ...child, background })
-  await app.emit("session.execution.succeeded", child)
-  assert.equal((await app.status()).state, "pending")
-  assert.equal(app.calls.length, 0)
-  await app.run("experimental.idle", { ...child, background: [] })
-  await app.emit("session.execution.succeeded", child)
-  await app.emit("session.execution.succeeded", child)
-  assert.equal(app.calls.length, 1)
-  assert.equal(app.notes.length, 1)
-})
-
-test("a child with its own prompt cannot leave the parent pending after interruption", async t => {
-  const app = await host(t)
-  await app.prompt()
-  await app.write()
-  const child = { sessionID: "ses_child" }
-  await app.run("prompt", { ...child, messageID: "msg_child" })
-  await app.idle([{ ...child, kind: "shell" }])
-  await app.emit()
-  await app.emit("session.execution.interrupted", child)
-  assert.equal((await app.status()).state, "cancelled")
-  assert.equal(app.calls.length, 0)
 })
 
 test("the selected Build model survives a title request when the session uses the default", async t => {

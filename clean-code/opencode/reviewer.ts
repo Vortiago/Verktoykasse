@@ -100,7 +100,7 @@ function verified(item: Finding, changes: Review["changes"], shown: Map<string, 
   if (!item || ![item.path, item.rule, item.reason, item.fix].every(text)) return false
   const { path, line, quote } = item
   return Number.isSafeInteger(line) && typeof quote === "string" && !!quote.trim() &&
-    shown.has(path) && changes[path].added[line] === quote && shown.get(path)!.includes(`+${line} ${quote}`)
+    shown.has(path) && changes[path].added[line] === quote && shown.get(path)!.split("\n").includes(`+${line} ${quote}`)
 }
 
 function parseReply(text: string) {
