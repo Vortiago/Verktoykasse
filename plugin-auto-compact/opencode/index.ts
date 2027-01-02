@@ -1,9 +1,9 @@
-// An OpenCode 2 plugin that compacts a session when its turn ends too large, or before its prompt
-// cache expires, and that brings its own compaction prompt. See README.md.
+// OpenCode 2 compaction at model step boundaries, turn end and idle cache expiry.
 import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { Plugin } from "@opencode/plugin"
+import type { SessionMessageInfo } from "@opencode/client"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { createCompactor, type Host } from "../core/compactor.js"
 import { createLog } from "../core/log.js"
@@ -33,6 +33,22 @@ const EVENT_TYPES = [
 type Log = Host["log"]
 type Compactor = ReturnType<typeof createCompactor>
 type SessionEvent = ReturnType<typeof subscribe> extends AsyncIterable<infer Event> ? Event : never
+
+// OpenCode 2.6.7 estimates four characters per token. Local tool results arrive after the provider measures the reply.
+function localToolTokens(reply: Extract<SessionMessageInfo, { type: "assistant" }>) {
+  const estimate = (text: string) => Math.round(text.length / 4)
+  let tokens = 0
+  for (const part of reply.content) {
+    if (part.type !== "tool" || part.executed) continue
+    const { state } = part
+    if (state.status !== "completed" && state.status !== "error") continue
+    if (state.status === "error") tokens += estimate(state.error.message)
+    for (const item of state.content ?? []) {
+      if (item.type === "text") tokens += estimate(item.text)
+    }
+  }
+  return tokens
+}
 
 function limits(providerID: string, settings: Settings, input: Window, ttl?: string) {
   const window = effectiveWindow(input)
@@ -97,6 +113,24 @@ export default Plugin.define({
     }
     await usePrompt(ctx, log, readFileSync(new URL("../prompt.md", import.meta.url), "utf8").trim())
     const history = await keepHistory(ctx, host)
+    // OpenCode checks for a pending compaction again after this hook, before sending the next request.
+    await ctx.session.hook("experimental.step", async ({ sessionID, first }) => {
+      if (first || signal.aborted) return
+      try {
+        const session = await ctx.session.get({ sessionID }, { signal })
+        // OpenCode commits a staged revert when it accepts a compaction request.
+        if (session.revert || !isOwnRootSession(session, ctx.location.directory)) return
+        const messages = await ctx.session.context({ sessionID }, { signal })
+        const last = messages.findLast(message => message.type === "assistant" || message.type === "compaction")
+        if (signal.aborted || last?.type !== "assistant" || last.error || !last.tokens || !last.time.completed) return
+        if (!windows.matchesAccount(last.model.providerID, last.credentialID)) return
+        await compactor.beforeStep(sessionID, {
+          model: last.model, sentAt: last.time.created, tokens: last.tokens, toolTokens: localToolTokens(last),
+        })
+      } catch {
+        log({ event: "error", sessionID, during: "step check", error: "Could not check the compaction limit" })
+      }
+    })
 
     const touched = new Set<string>()
     let recovering = true

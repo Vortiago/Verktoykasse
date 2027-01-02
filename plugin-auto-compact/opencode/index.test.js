@@ -48,6 +48,122 @@ function fakeContext({ subscribe, readModels = async () => models, compact }) {
 /** Lets the pending promises settle. */
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
+function isolatedLog(t) {
+  const directory = mkdtempSync(join(tmpdir(), "auto-compact-log-"));
+  process.env.HOME = process.env.USERPROFILE = directory;
+  t.after(() => {
+    process.env.HOME = process.env.USERPROFILE = home;
+    rmSync(directory, { recursive: true });
+  });
+  return join(directory, ".opencode", "auto-compact", "log.jsonl");
+}
+
+test("a long turn compacts before the next request even when the step event arrives late", async t => {
+  const compact = t.mock.fn();
+  const hooks = {};
+  const steps = [113_123, 201_718, 244_148, 343_033, 358_364, 360_687];
+  let reply;
+  const ctx = fakeContext({
+    compact,
+    readModels: async () => ({ data: [{ ...model, limit: { context: 400_000 } }] }),
+    async *subscribe() {
+      yield largeTurn[0];
+      for (const size of steps) {
+        yield largeTurn[1];
+        reply = {
+          type: "assistant", model, id: `reply-${size}`, content: [], time: { created: size, completed: size + 1 },
+          finish: "tool-calls", tokens: { input: size - 101_000, output: 1_000, reasoning: 0, cache: { read: 100_000, write: 0 } },
+        };
+        await hooks["experimental.step"]({ sessionID: "s", first: false });
+        yield { type: "session.step.ended", data: { sessionID: "s", assistantMessageID: reply.id, tokens: reply.tokens } };
+        if (compact.mock.callCount()) break;
+      }
+    },
+  });
+  ctx.session.hook = async (name, hook) => { hooks[name] = hook; };
+  ctx.session.context = async () => [reply];
+  ctx.session.get = async () => ({ time: { busy: 1 }, location: ctx.location, model });
+  ctx.options = { sidebar: true };
+  const register = t.mock.method(ctx.rpc, "register");
+  const stop = await plugin.setup(ctx);
+  t.after(() => stop?.());
+  await settle();
+  const status = () => register.mock.calls[0].arguments[1].status({ sessionID: "s" });
+  assert.deepEqual(compact.mock.calls.map(call => call.arguments), [["s"]]);
+  assert.equal((await status()).size, 343_033);
+  assert.equal((await status()).compacting, true);
+  await hooks["experimental.step"]({ sessionID: "s", first: false });
+  assert.equal(compact.mock.callCount(), 1);
+});
+
+test("the step hook skips a fresh turn and never reuses a reply from before a checkpoint", async t => {
+  const hooks = {};
+  const compact = t.mock.fn();
+  const ctx = fakeContext({ compact, async *subscribe() { yield* largeTurn.slice(0, 3); } });
+  ctx.session.hook = async (name, hook) => { hooks[name] = hook; };
+  const reply = { type: "assistant", model, tokens: largeTurn[2].data.tokens, time: { created: 1, completed: 2 } };
+  ctx.session.context = t.mock.fn(async () => [reply, { type: "compaction", status: "completed" }]);
+  const stop = await plugin.setup(ctx);
+  t.after(() => stop?.());
+  await settle();
+  const step = first => hooks["experimental.step"]({ sessionID: "s", first });
+  await step(true);
+  assert.equal(ctx.session.context.mock.callCount(), 0);
+  await step(false);
+  assert.equal(compact.mock.callCount(), 0);
+});
+
+test("only new local tool text counts towards the next step, even across a plugin reload", async t => {
+  const hooks = {};
+  const compact = t.mock.fn();
+  const ctx = fakeContext({ compact, async *subscribe() {} });
+  ctx.session.hook = async (name, hook) => { hooks[name] = hook; };
+  const tool = length => ({
+    type: "tool", state: { status: "completed", content: [{ type: "text", text: "x".repeat(length) }] },
+  });
+  const reply = {
+    type: "assistant", model, time: { created: 1, completed: 2 },
+    tokens: { input: 298_000, output: 1_000, reasoning: 0, cache: { read: 0, write: 0 } },
+    content: [{ ...tool(4_000), executed: true }, tool(3_996)],
+  };
+  ctx.session.context = async () => [{ ...reply, content: [tool(4_000)] }, reply];
+  const stop = await plugin.setup(ctx);
+  t.after(() => stop?.());
+  const step = () => hooks["experimental.step"]({ sessionID: "s", first: false });
+  await step();
+  assert.equal(compact.mock.callCount(), 0);
+  reply.content.push(tool(4));
+  await step();
+  assert.equal(compact.mock.callCount(), 1);
+});
+
+test("a step check leaves a staged revert alone and a failed read lets the turn continue", async t => {
+  const log = isolatedLog(t);
+  const hooks = {};
+  const compact = t.mock.fn();
+  const ctx = fakeContext({ compact, async *subscribe() {} });
+  ctx.session.hook = async (name, hook) => { hooks[name] = hook; };
+  const session = { location: ctx.location, model, time: { busy: 1 }, revert: { messageID: "earlier" } };
+  ctx.session.get = async () => session;
+  const reply = { type: "assistant", model, time: { created: 1, completed: 2 }, tokens: largeTurn[2].data.tokens, content: [] };
+  ctx.session.context = async () => [reply];
+  const stop = await plugin.setup(ctx);
+  t.after(() => stop?.());
+  const step = () => hooks["experimental.step"]({ sessionID: "s", first: false });
+  await step();
+  assert.equal(compact.mock.callCount(), 0);
+  delete session.revert;
+  ctx.session.context = async () => { throw new Error("private transcript"); };
+  await step();
+  assert.equal(compact.mock.callCount(), 0);
+  const logged = readFileSync(log, "utf8");
+  assert.match(logged, /step check/);
+  assert.doesNotMatch(logged, /private transcript/);
+  ctx.session.context = async () => [reply];
+  await step();
+  assert.equal(compact.mock.callCount(), 1);
+});
+
 test("a subscription matches the provider name and uses its integration for account changes", async (t) => {
   const ctx = fakeContext({ async *subscribe() {}, compact: t.mock.fn() });
   ctx.options = { sidebar: true, subscriptions: { "*/claude-*": { threshold: 100_000 } } };
@@ -73,12 +189,7 @@ test("a subscription matches the provider name and uses its integration for acco
 });
 
 test("a switch during startup is seen and a failed model reload can retry", async (t) => {
-  const directory = mkdtempSync(join(tmpdir(), "auto-compact-switch-"));
-  process.env.HOME = process.env.USERPROFILE = directory;
-  t.after(() => {
-    process.env.HOME = process.env.USERPROFILE = home;
-    rmSync(directory, { recursive: true });
-  });
+  isolatedLog(t);
   const ctx = fakeContext({ async *subscribe() {}, compact: t.mock.fn() });
   ctx.options = { sidebar: true, subscriptions: { "anthropic/*": { threshold: 100_000, input: 400_000 } } };
   let method = "oauth";

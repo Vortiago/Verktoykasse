@@ -16,8 +16,8 @@ export const IDLE_SHARE = 0.9;
 const DEFAULT_LIFETIME_MS = { anthropic: 5 * UNIT_MS.m, openai: 30 * UNIT_MS.m };
 
 /** How much of the window the last request and its answer fill.
- * @param {Omit<import("./compactor.js").Tokens, "reasoning">} tokens */
-export const contextSize = ({ input, output, cache }) => input + output + cache.read + cache.write;
+ * @param {import("./compactor.js").Tokens} tokens */
+export const contextSize = ({ input, output, reasoning = 0, cache }) => input + output + reasoning + cache.read + cache.write;
 
 /** OpenCode reports zero for an unknown limit. @param {Window} window */
 export function effectiveWindow(window) {
@@ -46,7 +46,7 @@ export function idleMinimum(window, { min, share }) {
 }
 
 /**
- * The size that starts a compaction at the end of a turn.
+ * The automatic limit applies between steps and at the end of a turn.
  * @param {Window} window
  * @param {Settings} settings
  */

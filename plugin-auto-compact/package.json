@@ -1,7 +1,7 @@
 {
   "name": "auto-compact",
   "version": "0.1.0",
-  "description": "Compact an OpenCode session when a turn ends or before its prompt cache expires, with a better compaction prompt.",
+  "description": "Compact an OpenCode session between model steps, at turn end or before its prompt cache expires.",
   "type": "module",
   "exports": {
     ".": "./opencode/index.ts",
