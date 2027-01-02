@@ -83,6 +83,12 @@ function reviewTerminal(t: TestContext, reply: Reply, configure = withReviewer) 
   })
 }
 
+function holdTurn(t: TestContext) {
+  const turn = Promise.withResolvers<void>()
+  t.after(() => turn.resolve())
+  return turn
+}
+
 test("OpenCode loads each rule once, reviews after idle and queues one follow-up for Build", async t => {
   const mock = model([FINDING])
   const { api, path, request, home, idle, until, status } = await openCode(t, withReviewer, mock.reply)
@@ -355,33 +361,44 @@ test("a short terminal keeps the result visible while scrolling to history and b
   assert.equal(mock.reviews.length, 2)
 })
 
-test("the terminal updates the open dialog and replaces a green result when a new edit is pending", { skip: !hasTerminal }, async t => {
+test("the open dialog follows pending edits through review to a clean result", { skip: !hasTerminal }, async t => {
   const mock = model([])
-  const finishFirstTurn = Promise.withResolvers<void>()
-  const finishSecondTurn = Promise.withResolvers<void>()
-  t.after(() => finishFirstTurn.resolve())
-  t.after(() => finishSecondTurn.resolve())
+  const turn = holdTurn(t)
   t.after(() => mock.release())
-  const reply = async (input: Request) => {
-    if (input.tools?.length && mock.main.length === 1) await finishFirstTurn.promise
-    if (input.tools?.length && mock.main.length === 3) await finishSecondTurn.promise
+  const { host, until } = await reviewTerminal(t, async input => {
+    if (input.tools?.length && mock.main.length === 1) await turn.promise
     return mock.reply(input)
-  }
-  const { host, until } = await reviewTerminal(t, reply)
+  })
   const pending = await until(host.screen(/review: pending/))
-  assert.deepEqual(host.foreground("review: pending"), DARK_THEME.amber)
   host.click(pending, "review: pending")
   const waiting = await until(host.screen(/Waiting for the agent/))
   assert.match(waiting, /fixture\/review#low/)
   assert.doesNotMatch(waiting, /Review history|No reviews recorded/)
   assert.doesNotMatch(waiting, /Files in review|Sent to the agent for verification/)
   assert.equal(mock.reviews.length, 0)
-  finishFirstTurn.resolve()
+  turn.resolve()
   await until(host.screen(/Reviewing the added lines/))
   mock.release()
   await until(host.screen(/No findings in the reviewed lines/))
   host.press("Escape")
   await until(host.screen(/^(?![\s\S]*Clean-code review)[\s\S]*review: ✓/))
+  assert.equal(mock.reviews.length, 2)
+})
+
+test("the footer turns from amber to green and back to amber on the next edit", { skip: !hasTerminal }, async t => {
+  const mock = model([])
+  mock.release()
+  const firstTurn = holdTurn(t)
+  const secondTurn = holdTurn(t)
+  const { host, until } = await reviewTerminal(t, async input => {
+    if (input.tools?.length && mock.main.length === 1) await firstTurn.promise
+    if (input.tools?.length && mock.main.length === 3) await secondTurn.promise
+    return mock.reply(input)
+  })
+  await until(host.screen(/review: pending/))
+  assert.deepEqual(host.foreground("review: pending"), DARK_THEME.amber)
+  firstTurn.resolve()
+  await until(host.screen(/review: ✓/))
   assert.deepEqual(host.foreground("review: ✓"), DARK_THEME.green)
   host.press("Add another helper.")
   host.press("Enter")
