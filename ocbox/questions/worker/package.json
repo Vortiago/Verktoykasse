@@ -1,0 +1,6 @@
+{
+  "name": "ocfleet-worker-questions",
+  "private": true,
+  "type": "module",
+  "exports": "./index.ts"
+}

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Reject the worker's push unless the attached repository accepts the same update.
+set -euo pipefail
+read -r old new ref
+if read -r _ || [[ $ref != "$OCFLEET_REF" || $new =~ ^0+$ ]]; then
+  echo "Only updates to $OCFLEET_REF are allowed." >&2
+  exit 1
+fi
+if [[ ! $old =~ ^0+$ ]] && ! git merge-base --is-ancestor "$old" "$new"; then
+  echo 'The thread branch must advance by fast-forward.' >&2
+  exit 1
+fi
+git -c core.hooksPath=/dev/null push --quiet --no-follow-tags "$(git remote get-url origin)" "$new:$ref" 2>/dev/null || {
+  echo 'Upstream rejected the push. Fetch the branch and check access.' >&2
+  exit 1
+}

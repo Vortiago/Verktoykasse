@@ -1,0 +1,5 @@
+FROM localhost/ocbox-base:1
+
+USER root
+RUN apk add --no-cache nodejs npm shellcheck
+USER worker

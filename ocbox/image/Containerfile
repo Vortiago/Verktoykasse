@@ -1,0 +1,25 @@
+FROM ghcr.io/anomalyco/opencode:2.6.7 AS sidecars
+WORKDIR /opt/ocbox
+COPY summary-sidecar/package.json /tmp/summary.json
+# OpenCode supplies its own plugin SDK. Only the summary parser needs an external package.
+RUN apk add --no-cache npm \
+    && npm install --ignore-scripts --no-fund --no-audit "marked@$(node -p 'require("/tmp/summary.json").dependencies.marked')"
+COPY tasklist-sidecar/ tasklist-sidecar/
+COPY summary-sidecar/ summary-sidecar/
+COPY worker-questions/ worker-questions/
+RUN chmod -R a+rX /opt/ocbox
+
+FROM ghcr.io/anomalyco/opencode:2.6.7
+
+# OpenCode 2.6.7 leaves /tmp/opencode owned by root. The worker creates temporary scripts there.
+RUN apk add --no-cache bash ca-certificates coreutils curl git jq ripgrep tar \
+    && adduser -D -u 1000 worker \
+    && install -d -o worker -g worker /workspace \
+    && install -d -m 700 -o worker -g worker /tmp/opencode
+COPY --chmod=755 ocbox-start ocfleet-web /usr/local/bin/
+COPY --from=sidecars /opt/ocbox /opt/ocbox
+
+ENV HOME=/home/worker
+WORKDIR /workspace
+USER worker
+ENTRYPOINT ["/usr/local/bin/ocbox-start"]
