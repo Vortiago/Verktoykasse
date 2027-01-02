@@ -136,24 +136,26 @@ the PR. For example:
 }
 ```
 
-After the owner approves the action for an existing unresolved thread, run
-this on the host with the owner and original worker session IDs:
+With explicit owner approval, a host agent with launcher access can enable
+review for an unresolved thread. Use the original owner and worker session IDs:
 
 ```bash
 OPENCODE_SESSION_ID=ses_owner OCBOX_SESSION=ses_thread \
   bash "$launcher" allow-pr-review "$worker" Demo
 ```
 
-In the profiled worker, run `ocfleet-web request-review` after pushing the
-current commit. It takes no repository, PR, or label arguments. The host looks
-up the open same-repository draft for the assigned branch, verifies the
-original thread, pushed commit and author (repository owner or authenticated
-host GitHub account), then skips an existing label, pending
-review request, matching check that was not skipped, or submitted review on
-that commit. Empty `COMMENTED` review records do not count. The label
-is attempted at most once per PR, even if the write response is lost. Use the
-PR to check an uncertain outcome. The worker image must include the updated
-`ocfleet-web` command.
+Run `ocfleet-web request-review` in the worker after pushing the current
+commit. It takes no arguments. The host verifies the approval, model and
+effort, original thread, open draft, pushed commit and PR author. It skips
+existing labels, requests and reviews, and matching checks that were not
+skipped. Empty `COMMENTED` reviews do not count.
+
+The host attempts the label at most once per PR. Check the PR if the response
+is lost. The worker image must include the updated `ocfleet-web` command.
+
+Both review requests and wakes require the original profile and review
+settings to match. Removing the policy disables both. Older grants that
+lack the recorded profile, project or model require explicit reapproval.
 
 ### Wake a thread for review findings
 
@@ -165,8 +167,9 @@ To opt in, add a `watch` object to the same `prReview` profile:
 
 Use the reviewer's exact GitHub login and the prefix it puts on the first
 line of **required** findings. For a bot, use the `name[bot]` spelling.
-`"requiredPrefix": "Important:"` also accepts `Important (please check):`
-and `🔴 **Important**:`. Then run `allow-pr-review` for the assignment,
+`"requiredPrefix": "Important:"` also accepts `Important (please check):`,
+`Important (please verify against the runtime):` and `🔴 **Important**:`.
+Then run `allow-pr-review` for the assignment,
 even if review requests were already approved. For a new assignment, a
 host launcher call from the owner can opt in at launch instead:
 
@@ -175,7 +178,7 @@ OPENCODE_SESSION_ID=ses_owner bash "$launcher" spawn --project Demo \
   --model "$model" --allow-pr-review --title 'Fix export bounds' -- 'Fix export bounds.'
 ```
 
-For launches with `--request-id`, use `allow-pr-review` afterward. Draft
+For launches with `--request-id`, use `allow-pr-review` afterwards. Draft
 creation still needs its separate approval.
 
 While the ocfleet **host plugin** is loaded, it checks approved assignments
@@ -190,9 +193,9 @@ Each prompt contains a batch of up to eight file and line references with
 short finding titles as untrusted evidence. Review conversations remain
 on GitHub for the owner to inspect and reply to.
 
-Removing `watch` from the project profile stops polling for those
-assignments. Changing the reviewer or marker requires reapproval. Resolved
-assignments and closed or merged PRs stop delivery. The watcher reads up to
+Removing `watch` stops polling. Reapprove the changed profile before
+requesting reviews again. Resolved assignments and closed or merged PRs
+stop delivery. The watcher reads up to
 96 inline discussions per PR and remembers up to 512 comment IDs per
 assignment; larger histories are left for the owner. Checks pause when
 OpenCode has unloaded all host locations running ocfleet and resume when

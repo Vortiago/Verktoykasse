@@ -102,8 +102,9 @@ activate_proxy() {
 }
 
 start_proxy() {
-  jq -ce --arg model "$requested" --argjson draft "$allow_draft" '
-    {$model,repository,reviewModel,searxng,draftPR:($draft and .draftPR == true)}
+  local profile_file=${profile##*/}
+  jq -ce --arg model "$requested" --arg profile "${profile_file%.json}" --argjson draft "$allow_draft" '
+    {$model,$profile,repository,reviewModel,searxng,draftPR:($draft and .draftPR == true)}
   ' "$profile" >"$record/route.json" || fail 'could not read the project profile'
   mkdir "$record/relay"
   jq -n --arg plugin "$here/proxy" '{plugins:[$plugin]}' >"$record/relay/opencode.json"
@@ -708,9 +709,17 @@ pr_review_policy() {
 }
 
 write_pr_review_authority() {
+  local name=${3%.json} project_directory
+  [[ $model =~ $model_pattern ]] || fail 'expected the original restricted worker model and effort'
+  jq -e --argjson policy "$1" --arg model "$model" --arg profile "$name" '
+    .repository == $policy.repository and .model == $model and (.profile == null or .profile == $profile)
+  ' "$record/route.json" >/dev/null || fail 'the original worker route does not match the project and model'
+  project_directory=$(jq -er --arg branch "ocfleet/${record##*/ocbox-}" --arg model "$model" '
+    select(.branch == $branch and .model == $model) | .project | strings | select(startswith("/"))
+  ' "$record/metadata.json") || fail 'expected the original assignment branch, project and model'
   jq -ce --arg owner "$2" --arg worker "${record##*/}" --arg session "$session" --arg container "$container" \
-    --arg profile "${3%.json}" '
-    . + {binding:{$owner,$worker,$session,$container}} + if .watch then {$profile} else {} end
+    --arg profile "$name" --arg model "$model" --arg project "$project_directory" '
+    . + {binding:{$owner,$worker,$session,$container},$profile,$model,$project}
   ' <<<"$1" >"$record/pr-review-authority.tmp"
   mv "$record/pr-review-authority.tmp" "$record/pr-review-authority.json"
 }
@@ -722,8 +731,6 @@ allow_pr_review() {
   directory=$(realpath -e -- "$(jq -er '.directory | strings | select(startswith("/"))' "$config")")
   [[ $directory == "$(jq -er .project "$record/metadata.json")" ]] || fail 'the profile is for a different project'
   policy=$(pr_review_policy "$config")
-  jq -e --argjson policy "$policy" '.repository == $policy.repository' "$record/route.json" >/dev/null ||
-    fail 'the profile is for a different repository'
   jq -e '.resolvedAt == null' "$record/metadata.json" >/dev/null || fail 'expected an unresolved assignment'
   same_thread
   write_pr_review_authority "$policy" "$owner" "$1.json"

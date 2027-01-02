@@ -7,21 +7,32 @@ import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import { requestReview, reviewGitHub, reviewRequestEndpoint } from "../proxy/review-request.ts"
+import { sameReviewModel } from "../review/authority.ts"
 
 const repository = "example/project"
 const head = "a".repeat(40)
+const model = "fixture/provider-model#high"
 
 async function fixture(t: TestContext, suffix = "00000001", number = 17) {
-  const root = await mkdtemp(join(tmpdir(), "ocfleet-pr-review-"))
+  const root = await realpath(await mkdtemp(join(tmpdir(), "ocfleet-pr-review-")))
   t.after(() => rm(root, { recursive: true, force: true }))
   const worker = `ocbox-${suffix}`
   const branch = `ocfleet/${suffix}`
   const record = join(root, worker)
-  await mkdir(record)
+  const profiles = join(root, "profiles")
+  await Promise.all([mkdir(record), mkdir(profiles)])
   const binding = { worker, owner: "ses_owner", session: "ses_worker", container: "b".repeat(64) }
-  const authority = { binding, repository, label: "example-review", check: "Example review" }
-  const approve = () => writeFile(join(record, "pr-review-authority.json"), JSON.stringify(authority))
-  const current = { thread: { ...binding }, assignment: { resolvedAt: undefined as number | undefined } }
+  const policy = { label: "example-review", check: "Example review" }
+  const authority = { binding, repository, profile: "Demo", project: root, model, ...policy }
+  const approve = (snapshot: object = authority) => writeFile(join(record, "pr-review-authority.json"), JSON.stringify(snapshot))
+  const profile = (overrides: object = {}) => writeFile(join(profiles, "Demo.json"), JSON.stringify({
+    directory: root, repository, prReview: policy, ...overrides,
+  }))
+  const route = (overrides: object = {}) => writeFile(join(record, "route.json"), JSON.stringify({ repository, model, profile: "Demo", ...overrides }))
+  await Promise.all([profile(), route()])
+  const current = { thread: { ...binding }, assignment: { project: root, model, branch, resolvedAt: undefined as number | undefined } }
+  const live = { id: binding.session, time: { created: 1 }, location: { directory: "/workspace" },
+    model: { providerID: "fixture", id: "provider-model", variant: "high" } }
   const pr = {
     number, url: `https://github.com/${repository}/pull/${number}`,
     state: "OPEN", isDraft: true, headRefName: branch, headRefOid: head, isCrossRepository: false,
@@ -33,7 +44,7 @@ async function fixture(t: TestContext, suffix = "00000001", number = 17) {
   const calls: string[][] = []
   let lost = false
   let unavailable = false
-  let afterView = () => {}
+  let afterView: () => void | Promise<void> = () => {}
   let checked = head
   let pushed = head
   const account = { login: "host-account", id: 21, type: "User" }
@@ -50,7 +61,7 @@ async function fixture(t: TestContext, suffix = "00000001", number = 17) {
     }
     if (args[1] === "view") {
       const snapshot = JSON.stringify(pr)
-      afterView()
+      await afterView()
       return snapshot
     }
     if (args.at(-1) === `repos/${repository}/pulls/${number}`) return JSON.stringify(rest)
@@ -60,15 +71,16 @@ async function fixture(t: TestContext, suffix = "00000001", number = 17) {
     return "[]"
   })
   const request = requestReview(record, repository, gh,
-    async (thread, expectedBranch, expectedHead) => {
+    async (thread, expectedBranch, expectedHead, _signal, approvedModel) => {
       assert.deepEqual(thread, binding)
       assert.equal(expectedBranch, branch)
-      return expectedHead === checked
-    }, async () => current)
-  return { request, approve, record, calls, pr, current, rest, history,
+      assert.equal(approvedModel, model)
+      return expectedHead === checked && !!sameReviewModel(live, approvedModel)
+    }, async () => current, profiles)
+  return { request, approve, record, calls, pr, current, rest, history, authority, profile, policy, route, live,
     loseResponse: () => { lost = true },
     setUnavailable: (value: boolean) => { unavailable = value },
-    changeDuringView: (action: () => void) => { afterView = action },
+    changeDuringView: (action: () => void | Promise<void>) => { afterView = action },
     setHead: (value: string) => { checked = value },
     setPushedHead: (value: string) => { pushed = value },
   }
@@ -91,6 +103,36 @@ test("only authorised workers can request one review each, including simultaneou
   for (const [calls, number] of [[first.calls, 17], [second.calls, 28]] as const) {
     assert.deepEqual(mutations(calls), [["api", "--hostname", "github.com", "--method", "POST",
       `repos/example/project/issues/${number}/labels`, "--raw-field", "labels[]=example-review"]])
+  }
+})
+
+test("the exact original approval and model must still match before spending a review", async t => {
+  for (const change of ["legacy", "legacy watch", "profile removed", "policy removed", "policy changed", "profile changed",
+    "repository changed", "route model changed", "recorded branch changed", "recorded model changed", "live effort changed"]) {
+    await t.test(change, async t => {
+      const worker = await fixture(t)
+      await worker.approve()
+      if (change === "legacy" || change === "legacy watch") {
+        const { binding, repository, label, check } = worker.authority
+        await worker.approve({ binding, repository, label, check,
+          ...(change === "legacy watch" ? { profile: "Demo", watch: { reviewer: "example[bot]", requiredPrefix: "Important:" } } : {}) })
+      }
+      if (change === "profile removed") worker.changeDuringView(() => rm(join(worker.authority.project, "profiles", "Demo.json")))
+      if (change === "policy removed") worker.changeDuringView(() => worker.profile({ prReview: undefined }))
+      if (change === "policy changed") worker.changeDuringView(() => worker.profile({ prReview: { ...worker.policy, label: "other-review" } }))
+      if (change === "profile changed") worker.changeDuringView(() => worker.route({ profile: "Other" }))
+      if (change === "repository changed") worker.changeDuringView(() => worker.profile({ repository: "example/other" }))
+      if (change === "route model changed") worker.changeDuringView(() => worker.route({ model: "fixture/provider-model#medium" }))
+      if (change === "recorded branch changed") worker.changeDuringView(() => { worker.current.assignment.branch = "ocfleet/other" })
+      if (change === "recorded model changed") worker.changeDuringView(async () => {
+        worker.current.assignment.model = "fixture/provider-model#medium"
+        await worker.route({ model: worker.current.assignment.model })
+      })
+      if (change === "live effort changed") worker.changeDuringView(() => { worker.live.model.variant = "medium" })
+      assert.equal(await worker.request(head, signal()), "ineligible")
+      assert.deepEqual(mutations(worker.calls), [])
+      if (change.startsWith("legacy")) assert.deepEqual(worker.calls, [])
+    })
   }
 })
 
@@ -223,7 +265,7 @@ test("the host launcher grants only the configured owner and original session", 
   const bin = join(root, "bin")
   await Promise.all([record, profiles, bin].map(path => mkdir(path, { recursive: true })))
   const directory = await realpath(root)
-  const metadata = { worker, session: binding.session, project: directory }
+  const metadata = { worker, session: binding.session, project: directory, branch: "ocfleet/00000001", model }
   const prReview = { label: "example-review", check: "Example review" }
   const profile = (overrides: object = {}) =>
     writeFile(join(profiles, "Demo.json"), JSON.stringify({ directory, repository, prReview, ...overrides }))
@@ -235,7 +277,7 @@ test("the host launcher grants only the configured owner and original session", 
     writeFile(join(record, "coordinator"), `${binding.owner}\n`),
     writeFile(join(record, "container"), `${binding.container}\n`),
     writeFile(join(record, "metadata.json"), JSON.stringify(metadata)),
-    writeFile(join(record, "route.json"), JSON.stringify({ repository })),
+    writeFile(join(record, "route.json"), JSON.stringify({ repository, model, profile: "Demo" })),
     profile(),
   ])
   const launcher = fileURLToPath(new URL("../ocbox.sh", import.meta.url))
@@ -251,15 +293,19 @@ test("the host launcher grants only the configured owner and original session", 
   await profile({ repository: "other/project" })
   assert.equal(approve().status, 1)
   await profile()
+  await writeFile(join(profiles, "Other.json"), await readFile(join(profiles, "Demo.json")))
+  assert.equal(launch(["allow-pr-review", worker, "Other"]).status, 1)
   await assert.rejects(readFile(authority), { code: "ENOENT" })
   const result = approve()
   assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(JSON.parse(await readFile(authority, "utf8")), { binding, repository, ...prReview })
+  assert.deepEqual(JSON.parse(await readFile(authority, "utf8")), { binding, repository, ...prReview, profile: "Demo", project: directory, model })
   const watch = { reviewer: "example-review[bot]", requiredPrefix: "[Required] " }
   await profile({ prReview: { ...prReview, watch } })
   const optIn = approve()
   assert.equal(optIn.status, 0, optIn.stderr)
-  assert.deepEqual(JSON.parse(await readFile(authority, "utf8")), { binding, repository, ...prReview, profile: "Demo", watch })
+  assert.deepEqual(JSON.parse(await readFile(authority, "utf8")), {
+    binding, repository, ...prReview, profile: "Demo", project: directory, model, watch,
+  })
   await writeFile(join(record, "metadata.json"), JSON.stringify({ ...metadata, resolvedAt: 100 }))
   assert.equal(approve().status, 1)
   await profile({ directory: fileURLToPath(new URL("../../", import.meta.url)), prReview: { ...prReview, watch } })

@@ -88,7 +88,8 @@ test("review wakes two real idle worker sessions once across lost responses, ret
   const create = () => api("session", { location: { directory: home }, model })
   const owner = await create()
   const watch = { reviewer: "example-review[bot]", requiredPrefix: "Important:" }
-  await writeFile(join(profiles, "Demo.json"), JSON.stringify({ repository, directory: home, prReview: { watch } }))
+  const prReview = { label: "example-review", check: "Example review", watch }
+  await writeFile(join(profiles, "Demo.json"), JSON.stringify({ repository, directory: home, prReview }))
   const workers = await Promise.all([1, 2].map(async number => {
     const session = await create()
     const suffix = `0000000${number}`
@@ -100,12 +101,15 @@ test("review wakes two real idle worker sessions once across lost responses, ret
       headRefName: `ocfleet/${suffix}`, headRefOid: String(number).repeat(40) }
     await mkdir(record)
     await Promise.all([
-      writeFile(join(record, "route.json"), JSON.stringify({ repository, model: ref })),
-      writeFile(join(record, "pr-review-authority.json"), JSON.stringify({ binding, repository, profile: "Demo", watch })),
+      writeFile(join(record, "route.json"), JSON.stringify({ repository, model: ref, profile: "Demo" })),
+      writeFile(join(record, "pr-review-authority.json"), JSON.stringify({
+        binding, repository, profile: "Demo", project: home, model: ref, ...prReview,
+      })),
       api(`session/${session.id}/prompt`, { text: `Initial assignment ${number}` }),
     ])
     await until("initial worker idle", async () => (await api(`session/${session.id}`)).outcome === "succeeded")
-    return { worker, binding, pr, record, assignment: { project: home, model: ref }, submissions: 0, comments: [1, 2], resolved: [] }
+    return { worker, binding, pr, record, assignment: { project: home, model: ref, branch: pr.headRefName },
+      submissions: 0, comments: [1, 2], resolved: [] }
   }))
   const byWorker = new Map(workers.map(worker => [worker.worker, worker]))
   let now = Date.now()
@@ -212,6 +216,11 @@ test("review wakes two real idle worker sessions once across lost responses, ret
   now += 60_001
   workers[0].comments.push(3)
   workers[1].comments.push(3)
+  const profile = join(profiles, "Demo.json")
+  await writeFile(profile, JSON.stringify({ repository, directory: home, prReview: { ...prReview, check: "Different check" } }))
+  await Promise.all(workers.map(({ worker }) => restarted(worker, signal())))
+  assert.deepEqual(workers.map(worker => worker.submissions), [1, 2], "policy changes must not reuse old approvals")
+  await writeFile(profile, JSON.stringify({ repository, directory: home, prReview }))
   const originalOwner = workers[0].binding.owner
   workers[0].binding = { ...workers[0].binding, owner: "ses_replaced" }
   workers[1].assignment.model = ref.replace("#high", "#medium")

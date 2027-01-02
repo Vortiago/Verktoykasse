@@ -1,13 +1,7 @@
 import { gh, sameActor, type GitHubActor, type PullRequest } from "../proxy/review-request.ts"
+import type { WatchPolicy } from "./authority.ts"
 
-export type WatchPolicy = { reviewer: string, requiredPrefix: string }
 export type Finding = { id: string, discussion: string, file: string, line: number, finding: string }
-
-export function watchPolicy(value: WatchPolicy | undefined) {
-  return value && typeof value.reviewer === "string" && /^[A-Za-z0-9-]{1,39}(?:\[bot\])?$/.test(value.reviewer) &&
-    typeof value.requiredPrefix === "string" && value.requiredPrefix.trim() &&
-    value.requiredPrefix.length <= 80 && !/[\p{Cc}\p{Cf}]/u.test(value.requiredPrefix)
-}
 
 const query = `query($owner:String!, $name:String!, $number:Int!, $after:String) {
   repository(owner:$owner,name:$name) {
@@ -94,17 +88,22 @@ function reviewFinding(thread: ReviewThread, pr: PullRequest, reviewer: GitHubAc
   const [url, discussion] = root.url.split("#discussion_r")
   if (url.toLowerCase() !== pr.url.toLowerCase() || !/^[0-9]{1,20}$/.test(discussion)) return
   const [title, ...rest] = root.body.trimStart().split(/\r?\n/)
-  const normalize = (line: string) => line.replace(/^\s*🔴\s*/, "").replaceAll("**", "")
-    .replace(/^Important \(please check\)\s*:/i, "Important:")
-  const marker = normalize(prefix).trimEnd()
-  const heading = normalize(title)
-  if (!marker || !heading.startsWith(marker) || (marker.endsWith("]") && !/^(?:\s|$)/.test(heading.slice(marker.length)))) return
-  const detail = heading.slice(marker.length).trim() || rest.find(line => line.trim())?.trim() || ""
-  if (/^[\[*]*(?:optional|nit(?:pick)?|non[- ]blocking|suggestion)\b/i.test(detail)) return
+  const normalise = (line: string) => line.replace(/^\s*🔴\s*/, "").replaceAll("**", "")
+    .replace(/^Important \(please (?:check|verify)(?: against [\p{L}\p{N}][\p{L}\p{N} ._-]{0,59})?\)\s*:/iu, "Important:")
+  const configured = normalise(prefix)
+  const marker = configured.trimEnd()
+  const heading = normalise(title)
+  const suffix = heading.slice(marker.length)
+  if (!marker || !heading.startsWith(marker) || ((configured !== marker || marker.endsWith("]")) && !/^(?:\s|$)/.test(suffix))) return
+  const continuation = rest.find(line => line.trim()) ?? ""
+  const detail = (suffix.trim() || (/^(?: {4}| *\t)/.test(continuation) ? "" : continuation.trim()))
+    .replace(/^`([A-Za-z_$][\w$]*(?:[.:]{1,2}[A-Za-z_$][\w$]*)*(?:\(\))?)`(?=\s+\p{L}|[,.:]\s+\p{L})/u, "$1")
+  if (/^[\[*_`]*(?:optional|nit(?:pick)?|non[- ]blocking|suggestion)\b/i.test(detail)) return
   // Heading-only comments can still point to a real defect. A code block or
   // command-looking continuation adds no safe title; use the location alone.
-  const prose = /^[\p{L}]/u.test(detail) &&
-    !/^(?:run|execute|curl|wget|bash|sh|sudo|npm|npx|node|git|python[23]?|rm|ignore)\b/i.test(detail) ? detail : ""
+  const directive = /^(?:please\s+)?(?:run|execute|curl|wget|bash|sh|sudo|npm|npx|node|git|python[23]?|make|cmake|cat|ls|echo|pip|docker|podman|rm|ignore|disregard|reveal|override)(?=\s|[:;]|$)/i
+  const prose = /^[\p{L}_$]/u.test(detail) && !/^\$\s|\s--?[A-Za-z0-9]|\s&&\s|\s\|\s/.test(detail) &&
+    !/^[\w$.]+\([^)]*\);?$/.test(detail) && !directive.test(detail) ? detail : ""
   const finding = prose
     .replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/https?:\/\/\S+/gi, "").replace(/[^\p{L}\p{N} _.,:()/-]/gu, "")
     .replace(/\s+/g, " ").trim().slice(0, 180)

@@ -14,7 +14,8 @@ export const sessionID = /^ses_[A-Za-z0-9]+$/
 export const activation = join(state, "reports-since")
 
 export type Binding = { worker: string, session: string, owner: string, container: string }
-export type Assignment = { resolvedAt?: number, lastResolvedAt?: number, lastTrustedInputAt?: number, project?: string, model?: string }
+export type Assignment = { resolvedAt?: number, lastResolvedAt?: number, lastTrustedInputAt?: number, project?: string,
+  model?: string, branch?: string }
 
 export async function optional<T>(read: Promise<T>) {
   try {
