@@ -1,0 +1,6 @@
+{
+  "name": "ask-for-search",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./index.ts" }
+}

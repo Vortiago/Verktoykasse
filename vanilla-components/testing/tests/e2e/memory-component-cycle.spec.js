@@ -19,7 +19,9 @@ test("cycling every preview component through mount/unmount leaks no DOM, listen
   /** Navigate to a component and wait for its variants to render. */
   const show = async (href) => {
     await page.evaluate((h) => { location.hash = h; }, href);
-    await page.waitForFunction(() => (document.querySelector("#canvas")?.childElementCount ?? 0) > 0, null, { timeout: 5000 });
+    // The rail marks a component in the same task that mounts it. A child in the
+    // canvas proves nothing: the previous component stays there while this loads.
+    await page.waitForSelector(`#rail a[href="${href}"][aria-current="page"]`, { timeout: 5000 });
   };
 
   // Warmup: two full passes so all lazy template/CSS loads settle (a component's

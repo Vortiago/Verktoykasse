@@ -106,8 +106,8 @@ A directory is a skill when it holds a `SKILL.md`.
   source of the rules, symlinked to `~/.claude/rules/`, where it loads in every
   session, in any project. It governs four surfaces: a markdown file, a plan
   file, a commit or PR body, and Claude's own replies. It carries no `paths:`
-  frontmatter, because only a Read arms a path-scoped rule and writing prose
-  does not read prose first, so the scoped form never reached a working session
+  frontmatter, because a shell edit does not load a path-scoped rule and a reply
+  or a commit body matches no path
   ([ADR 0003](docs/adr/0003-ste-rules-adopt-a-subset.md)).
   [`ste-review.md`](simplified-technical-english/ste-review.md) is a subagent that
   reviews on demand (`@ste-review`), covering markdown, **code comments and
@@ -117,16 +117,22 @@ A directory is a skill when it holds a `SKILL.md`.
   adopt from the standard, and why, live in
   [ADR 0003](docs/adr/0003-ste-rules-adopt-a-subset.md).
 
-- **[clean-code](clean-code/clean-code-rules.md)**: writing rules for code, based
-  on Clean Code. Guidance, not enforcement, and not a skill: one file, symlinked
-  to `~/.claude/rules/`, where it loads in every session. It leads with the five
-  questions a comment answers, each with an example. A comment is short prose of
-  at most four lines. The agent fixes a problem it finds on the way, in the same
-  change, and leaves the code cleaner than it found it. The file also covers
-  names, how work splits across files and folders, the shape of a function, dead
-  code, errors and tests. Every rule names an action to take. The rules it does
-  not adopt from the book, and why, live in
-  [ADR 0004](docs/adr/0004-clean-code-rules-adopt-a-subset.md).
+- **[clean-code](clean-code/clean-code-rules.md)**: rules for comments, names,
+  functions, files, errors and tests. Claude Code, OpenCode and Codex can load
+  the same rules in every session. The rules end with four questions the agent
+  checks against its diff. [ADR 0004](docs/adr/0004-clean-code-rules-adopt-a-subset.md)
+  explains which rules the file takes from Clean Code.
+
+  The [Claude Code hook](clean-code/review/hook.py) reviews a turn in the
+  background when it adds at least ten lines of code. It makes one Sonnet call.
+  Set `CLEAN_CODE_REVIEW_MODEL` under `env` in `~/.claude/settings.json` to
+  choose another model.
+
+  The optional [OpenCode plugin](clean-code/README.md) reviews code after
+  a successful turn by any primary agent. It can read permitted source and search for
+  callers. It uses the session model and variant unless you choose another.
+  Click `review:` in the terminal status bar to see the result. Neither
+  reviewer adds a message on a clean turn.
 
 - **[plan-accept](plugin-plan-accept/README.md)**: an OpenCode 2
   plugin for plan-first work. One command, `/accept`, compacts the session,
@@ -182,12 +188,23 @@ no arguments it also installs the two rules directories,
 `simplified-technical-english` and `clean-code`, whose files go to
 `~/.claude/rules/` and `~/.claude/agents/` instead.
 
-`--target opencode` installs into `~/.config/opencode/skills` instead, as plain
-symlinks with no hook wiring. A *rules directory* (an `install.sh` and no
-`SKILL.md`) is skipped there: it wires Claude-only files, so it has no skill
-directory to link.
+`--target opencode` and `--target codex` install the skills as plain symlinks
+with no hook wiring. The two rules directories go where each CLI loads its
+instructions from ([ADR 0010](docs/adr/0010-rules-reach-opencode-and-codex.md)):
 
-A rules file reaches a session as a symlink under `~/.claude/rules/`. Cowork
+| Target | Skills | Rules |
+| --- | --- | --- |
+| `claude` | `~/.claude/skills` | symlinks in `~/.claude/rules` |
+| `opencode` | `~/.config/opencode/skills` | symlinks in `~/.config/opencode/rules`, named by `instructions` in `opencode.json` |
+| `codex` | `~/.agents/skills` | a marked copy in `~/.codex/AGENTS.md` |
+
+Codex holds a copy, so run `./install.sh --target codex` again after a change to
+a rules file. `./install.test.sh` tests both targets.
+
+For background review in OpenCode, [install the plugin](clean-code/README.md#install)
+separately. The rules installer leaves your plugin list alone.
+
+Claude Code loads rules through symlinks under `~/.claude/rules/`. Cowork
 desktop sessions skip a symlinked rules file that points outside the working
 directory, so the pattern is inert there.
 
@@ -207,6 +224,9 @@ same arguments. Put this in the environment's setup script:
 curl -fsSL https://raw.githubusercontent.com/Vortiago/Verktoykasse/main/bootstrap.sh \
   | bash -s -- clean-code simplified-technical-english
 ```
+
+A web session has only what its setup script installed. Without this line, no rule
+and no hook reaches Claude there.
 
 Name what to install. Any skill name works too. Set `VERKTOYKASSE_REF` to a
 branch, tag or full commit SHA to pin a version, and `VERKTOYKASSE_DIR` to move
