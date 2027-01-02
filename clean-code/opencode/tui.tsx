@@ -1,4 +1,4 @@
-// The prompt footer opens a read-only view of the current Build session's review.
+// The prompt footer opens a read-only view of the current session's review.
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import type { MouseEvent } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
@@ -7,18 +7,20 @@ import { plain, type HistoryEntry, type Status } from "./rpc.ts"
 import { countLabel, label, warning, watchReview } from "./status-line.ts"
 
 const description: Record<Status["state"], string> = {
-  idle: "Ready. Reviews start after Build finishes a request with eligible code changes.",
-  pending: "Waiting for Build and its background tasks to finish. The reviewer then checks which edits qualify.",
+  idle: "Ready. Reviews start after a request with eligible code changes.",
+  "no-changes": "No eligible code additions remained. Neither the local check nor the model ran.",
+  pending: "Waiting for the agent and its background tasks to finish. The reviewer then checks which edits qualify.",
   running: "Reviewing the added lines…",
   clean: "No findings in the reviewed lines.",
   findings: "Review complete.",
   local: "Only the local comment check ran. Model review starts at ten added lines.",
   baseline: "The plugin could not record the original files. It skipped this review.",
-  failed: "The review or delivery failed.",
+  failed: "The review failed before it could finish.",
+  "delivery-failed": "The reviewer found issues but could not queue the note for the agent.",
   timeout: "The model review timed out.",
   overdue: "The review exceeded its time budget. No result is available yet.",
   invalid: "The reviewer did not return a usable verdict.",
-  partial: "The model saw only part of the changes or returned findings that could not be verified.",
+  partial: "The review is incomplete. Some changes or findings could not be checked.",
   cancelled: "The session or files changed. The plugin cancelled this review.",
 }
 
@@ -62,7 +64,7 @@ function Details(props: { status: Status }) {
           </box>
           <Show when={props.status.findings.length}>
             <box gap={1}>
-              <text fg={text().base}><strong>Sent to Build for verification</strong></text>
+              <text fg={text().base}><strong>Sent to the agent for verification</strong></text>
               <For each={props.status.findings}>
                 {item => (
                   <box>
@@ -115,7 +117,7 @@ function Indicator(props: { sessionID?: string }) {
   const directory = createMemo(() => {
     if (!props.sessionID) return (context.location ?? context.data.location.default()).directory
     const session = context.data.session.get(props.sessionID)
-    if (session?.agent === "build" && !session.parentID && !session.revert) return session.location.directory
+    if (session && !session.parentID && !session.revert) return session.location.directory
   })
   let watch: ReturnType<typeof watchReview> | undefined
 

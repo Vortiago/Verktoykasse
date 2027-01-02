@@ -1,16 +1,16 @@
 # Clean-code review for OpenCode
 
-The plugin reviews code after Build finishes your request. A clean review
-adds no message. If it finds a problem, it sends Build one note with the file, line,
-rule and suggested fix. **The note can start another Build turn.** Build checks
-the finding against your request before making a correction.
+The plugin reviews code after any primary agent finishes your request. A clean
+review adds no message. If it finds a problem, it sends the agent one note
+with the file, line, rule and suggested fix. **The note can start another turn.**
+The agent checks the finding against your request before making a correction.
 
 ## Install
 
 The server needs Git and `python3` on its `PATH`. The plugin uses the
 experimental idle and generation APIs in OpenCode 2.6.7.
 
-If Build does not already load the [rules](clean-code-rules.md), run this
+If the agent does not already load the [rules](clean-code-rules.md), run this
 from the repository root:
 
 ```sh
@@ -31,23 +31,25 @@ Remove the plugin entry to stop background review. The rules stay installed.
 
 Click the review status in the terminal or choose **Show clean-code review**
 from the command palette. The dialog shows the model, elapsed time, changed
-files in the review and findings sent to Build. Opening it makes no model call.
+files in the review and findings sent to the agent. Opening it makes no model call.
 
 | Status | Meaning |
 | --- | --- |
 | `review: on` | The plugin is ready. No review result is available for this request. |
-| `review: pending` | Build made an edit. The reviewer waits for Build and its background tasks to finish. |
+| `review: pending` | The reviewer waits for the agent and its background tasks to finish. |
+| `review: skipped` | The comparison found no eligible additions. Neither check ran. |
 | `review: 34s` | The review has run for 34 seconds, including time in the model queue. |
 | `review: ✓` | The model and local check finished with no findings in the reviewed lines. |
 | `review: local` | Only the local comment check ran. |
-| `review: 2 findings` | The plugin sent two findings to Build for verification. |
-| `review: cancelled` | The session or files changed during the review. |
+| `review: 2 findings` | The plugin queued two findings for the agent to verify. |
+| `review: cancelled` | The request stopped or the session or files changed during the review. |
 | `review: ⚠` | A check failed, timed out or was incomplete. The dialog explains what happened. |
 
 The first successful `edit`, `write` or `patch` in a tracked Git worktree
 sets `pending`. The plugin checks eligibility and detects shell changes
-when Build finishes. If no eligible additions remain, the status returns to
-`review: on`. The timer and file list appear only when a review starts.
+when the agent finishes. The timer and file list appear only when a review starts.
+Open a warning to distinguish an incomplete review, an invalid reply, a timeout
+and a note that the plugin could not deliver.
 
 To leave room for Auto Mode, the status bar shows `review…` at 86 to 93
 columns and `R…` below 86 columns. Both open the same pending review.
@@ -60,11 +62,11 @@ details. A plugin reload clears them for all sessions.
 
 History is off by default. Set `"history": true` in the plugin options to
 see **Review history (UTC)** in the review dialog. The newest result appears
-first. OpenCode stores the last 20 results per Build session at that location.
+first. OpenCode stores the last 20 results per top-level session at that location.
 They survive new requests and plugin reloads.
 
 Each row shows the finish time, duration, outcome, selected model, model calls
-and number of findings sent to Build. A model call counts when the reviewer
+and number of findings queued for the agent. A model call counts when the reviewer
 requests it, even if the request times out. A local check makes zero model
 calls. A failed baseline also shows zero calls. Pending edits alone add no row.
 
@@ -75,14 +77,14 @@ deletion event. Recording starts when you enable it.
 
 ## Choose a reviewer
 
-By default, the reviewer uses the model and variant that Build used. To
+By default, the reviewer uses the model and variant that the primary agent used. To
 choose a separate reviewer, edit the entry in `plugins` in `opencode.jsonc`:
 
 ```jsonc
 {
   "package": "github:Vortiago/Verktoykasse#main::path:clean-code",
   "options": {
-    "model": "openai/gpt-6.2-sol#low",
+    "model": "provider/model#low",
     "timeoutMs": 240000,
     "history": false
   }
@@ -96,15 +98,17 @@ choose a separate reviewer, edit the entry in `plugins` in `opencode.jsonc`:
 | `history` | `false` | Set to `true` to keep review summaries in OpenCode plugin storage. |
 
 **Choose a provider you trust with the project's source.** A fixed model
-receives code even when Build uses a different provider. The reviewer receives
+receives code even when the primary agent uses a different provider. The reviewer receives
 the bundled rules, numbered additions, nearby lines and any permitted lookup
 results. It receives no conversation history.
 
 ## What triggers a review
 
-- A user request in a top-level Build session must finish successfully and
-  become idle. The plugin waits for background work. Plan, subagents, task
-  reminders and the review's own follow-up cannot start a review.
+- A top-level session must finish a user request successfully and become idle.
+  The plugin waits for background work. Build, Plan and custom primary agents
+  use the same checks with their own permissions. Discussion and plan documents
+  alone need no model review. Subagents, task reminders and the review's own
+  follow-up cannot start a review.
 - The plugin records a baseline before the first edit, write, patch or shell
   command in each of the first four Git worktrees. The session can start
   above those worktrees.
@@ -132,20 +136,21 @@ in the move must permit the read. Other permission plugins still apply.
 For example, Auto Mode can ask its own model to check a caller search.
 
 - At most three reviewer calls, three lookups and five findings per review.
-  Model calls can incur charges. Build can also use tokens to check a note.
-  If the reviewer shares a queue with Build, each can delay the other.
+  Model calls can incur charges. The agent can also use tokens to check a note.
+  If the reviewer shares a queue with the agent, each can delay the other.
 - Up to 100,000 characters of numbered source. Each lookup returns at most
   8,000 characters. A range covers up to 80 lines. A search checks up to
   300 files per worktree and returns at most 12 matches.
 - Only recognised code files in the session directory are eligible. The plugin
   skips ignored untracked files, generated files, hidden paths, links and
   files over 512,000 bytes. Each batch covers at most 300 files or
-  4,000,000 bytes. Larger changes can receive a partial review.
+  4,000,000 bytes. Comparison covers up to 20,000 lines per file and 60,000
+  lines per batch. A size limit or overlapping work can leave the review incomplete.
 - The plugin filters common secret names and values. It can miss secrets.
   Set a `read` permission of `deny` for sensitive paths.
 - If a model fails, times out or returns an invalid answer, measured comments
-  can still reach Build. If a baseline fails or takes over five seconds,
-  Build continues without review.
+  can still reach the agent. If a baseline fails or takes over five seconds,
+  the agent continues without review.
 
 ## Test
 

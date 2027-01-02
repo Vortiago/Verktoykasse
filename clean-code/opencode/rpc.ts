@@ -8,7 +8,7 @@ export function plain(text: string) {
   return text.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, "�")
 }
 
-export type Outcome = ReviewResult["state"] | "baseline"
+export type Outcome = ReviewResult["state"] | "baseline" | "no-changes" | "delivery-failed"
 
 export type HistoryEntry = {
   finishedAt: number

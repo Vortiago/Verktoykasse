@@ -1,4 +1,4 @@
-// A review follows the Build model unless the plugin names a separate one.
+// A review follows the primary model unless the plugin names a separate one.
 export interface Model {
   providerID: string
   id: string

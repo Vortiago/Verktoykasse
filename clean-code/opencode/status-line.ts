@@ -3,12 +3,12 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { JSX } from "@opentui/solid"
 import { COMPARISON_TIMEOUT_MS, ReviewRPC, type Status } from "./rpc.ts"
 
-// The interrupt hint and Auto Mode share the footer while Build runs.
+// The interrupt hint and Auto Mode share the footer while the agent runs.
 const FULL_PENDING_COLUMNS = 94
 const SHORT_PENDING_COLUMNS = 86
 
 export function warning(state: Status["state"]) {
-  return ["failed", "timeout", "invalid", "baseline", "partial", "overdue"].includes(state)
+  return ["failed", "delivery-failed", "timeout", "invalid", "baseline", "partial", "overdue"].includes(state)
 }
 
 export function countLabel(count: number, noun: "finding" | "model call") {
@@ -22,6 +22,7 @@ export function label({ state, durationMs, findings }: Status, columns = Infinit
   if (found) return `review: ${found}`
   if (state === "running") return `review: ${Math.floor(durationMs / 1000)}s`
   if (state === "clean") return "review: ✓"
+  if (state === "no-changes") return "review: skipped"
   if (state === "pending") {
     if (columns < SHORT_PENDING_COLUMNS) return "R…"
     return columns < FULL_PENDING_COLUMNS ? "review…" : "review: pending"

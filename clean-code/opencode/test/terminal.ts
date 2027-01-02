@@ -11,13 +11,14 @@ export const hasTerminal = spawnSync("tmux", ["-V"]).status === 0
 const FRAME_TIMEOUT_MS = 10_000
 const FRAME_INTERVAL_MS = 100
 
-export function terminal(t: TestContext, home: string, env: NodeJS.ProcessEnv) {
+export function terminal(t: TestContext, home: string, env: NodeJS.ProcessEnv, prompt?: string) {
   const options = {
     cwd: home, env: { ...env, SHELL: "/bin/sh", LANG: "C.UTF-8", TERM: "xterm-256color" }, encoding: "utf8" as const,
   }
   const socket = ["-S", join(home, "test.sock"), "-f", "/dev/null"]
   const tmux = (...args: string[]) => execFileSync("tmux", [...socket, ...args], options)
-  tmux("new-session", "-d", "-x", "156", "-y", "42", "opencode", "--standalone", "--prompt", "Add the time helper.")
+  const args = prompt ? ["--prompt", prompt] : []
+  tmux("new-session", "-d", "-x", "156", "-y", "42", "opencode", "--standalone", ...args)
   t.after(() => { spawnSync("tmux", [...socket, "kill-server"], options) })
 
   async function screen(pattern: RegExp) {

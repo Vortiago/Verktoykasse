@@ -47,13 +47,12 @@ function batch(files: Inventory, names: string[], include?: (name: string) => bo
   const selected: string[] = []
   let remaining = MAX_BATCH_BYTES
   for (const name of names) {
-    if (selected.length === MAX_BATCH_FILES) break
     if (!Object.hasOwn(files, name) || !files[name].stamp || (include && !include(name))) continue
     remaining -= files[name].bytes
-    if (remaining < 0) break
+    if (remaining < 0 || selected.length === MAX_BATCH_FILES) return { selected, partial: true }
     selected.push(name)
   }
-  return selected
+  return { selected, partial: false }
 }
 
 function subset<T>(files: Record<string, T>, names: string[], source = (name: string) => name) {
@@ -67,8 +66,8 @@ function inventory(root: string, signal: AbortSignal) {
 async function baseline(root: string, access: Access, signal: AbortSignal): Promise<Baseline> {
   const started = Date.now()
   const before = await inventory(root, signal)
-  const names = batch(before, Object.keys(before), path => !before[path].blob)
-  const permitted = await access(root, names, signal)
+  const { selected } = batch(before, Object.keys(before), path => !before[path].blob)
+  const permitted = await access(root, selected, signal)
   const files = subset(before, permitted)
   const dirty = permitted.length ? await run<Sources>(root, "read", { files }, signal) : {}
   return { before, dirty, started }
@@ -149,6 +148,7 @@ function changedPaths(files: Inventory, tree: Tracked, { before, started }: Base
 
 export function trackChanges(directory: string, access: Access, signal: AbortSignal) {
   const trees = new Map<string, Tracked>()
+  let partial = false
 
   function release() {
     for (const [root, tree] of trees) {
@@ -166,7 +166,10 @@ export function trackChanges(directory: string, access: Access, signal: AbortSig
     const { root } = target
     let tree = trees.get(root)
     if (!tree) {
-      if (trees.size >= MAX_WORKTREES) return
+      if (trees.size >= MAX_WORKTREES) {
+        partial = true
+        return
+      }
       tree = { baseline: baseline(root, access, signal), targets: new Set(), moves: new Map(), completedTargets: [] }
       trees.set(root, tree)
     }
@@ -187,22 +190,26 @@ export function trackChanges(directory: string, access: Access, signal: AbortSig
     const start = await tree.baseline
     const files = await inventory(root, signal)
     const changed = changedPaths(files, tree, start)
+    partial ||= changed.partial
     const permitted = permissionsFor(root, tree.moves, access)
-    const names = await permitted(changed, signal)
+    const names = await permitted(changed.selected, signal)
     if (!names.length || tree.overlaps) return
     const source = (name: string) => tree.moves.get(name)?.source ?? name
-    const changes = await run<Changes>(root, "analyse", {
+    const result = await run<{ changes: Changes, partial: boolean }>(root, "analyse", {
       files: subset(files, names), before: subset(start.before, names, source), dirty: subset(start.dirty, names, source),
     }, signal)
+    partial ||= result.partial
+    const { changes } = result
     if (!tree.overlaps && Object.keys(changes).length) return { root, changes, files, permitted }
   }
 
   async function finish() {
     try {
       const results = await Promise.all([...trees].map(([root, tree]) => compare(root, tree)))
-      const changed = results.filter(tree => tree !== undefined)
+      partial ||= Array.from(trees.values()).some(tree => tree.overlaps)
+      const changed = results.filter((tree): tree is Tree => !!tree && !trees.get(tree.root)?.overlaps)
       const sessionRoot = changed.length > 1 ? await realpath(directory) : undefined
-      return evidenceFor(changed, signal, sessionRoot)
+      return { ...evidenceFor(changed, signal, sessionRoot), partial }
     } finally {
       release()
     }
@@ -235,7 +242,7 @@ function evidenceFor(trees: Tree[], signal: AbortSignal, sessionRoot?: string) {
       if ("path" in request && !request.path.startsWith(label)) continue
       const symbol = "symbol" in request ? request.symbol : undefined
       const names = "path" in request ? [request.path.slice(label.length)] : Object.keys(files)
-      const allowed = await permitted(batch(files, names), deadline, symbol)
+      const allowed = await permitted(batch(files, names).selected, deadline, symbol)
       if (!allowed.length) continue
       const sources = await run<Sources>(root, "read", { files: subset(files, allowed) }, deadline)
       for (const [name, source] of Object.entries(sources)) {

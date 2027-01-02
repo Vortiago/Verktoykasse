@@ -110,6 +110,21 @@ test("two edited worktrees keep identically named files apart", async t => {
   assert.equal(await evidence.lookup({ path: "src/banner.js", start: 1, end: 2 }), "unavailable")
 })
 
+test("a fifth worktree makes the review incomplete without widening its scope", async t => {
+  const { directory, turn } = setup(t)
+  for (let index = 1; index <= 5; index++) {
+    const cwd = join(directory, `repo${index}`)
+    mkdirSync(cwd)
+    execFileSync("git", ["init", "-q"], { cwd })
+    const path = join(cwd, "time.js")
+    await turn.before("write", { path })
+    writeFileSync(path, code)
+  }
+  const evidence = await turn.finish()
+  assert.equal(evidence.paths.size, 4)
+  assert.equal(evidence.partial, true)
+})
+
 test("ask, deny and hard policy apply to the diff as well as the lookups", async t => {
   const { repo, rules, checks, turn, access } = setup(t)
   rules.push(
@@ -194,7 +209,9 @@ test("a shell cannot claim a second session's edits in the same worktree", async
   const path = join(repo, "src/time.js")
   await other.before("write", { path })
   writeFileSync(path, code)
-  assert.deepEqual((await turn.finish()).changes, {})
+  const evidence = await turn.finish()
+  assert.deepEqual(evidence.changes, {})
+  assert.equal(evidence.partial, true)
 })
 
 test("overlapping writes both count as edits but neither contributes to a review", async t => {
@@ -348,4 +365,13 @@ test("the source byte limit also bounds baseline permission checks", async t => 
   for (let i = 0; i < 20; i++) writeFileSync(join(repo, `file${i}.js`), "x".repeat(500_000))
   await turn.before("shell", { workdir: repo })
   assert.ok(checks.filter(check => check.action === "read").length <= 8)
+})
+
+test("a batch that cannot fit all the changed files reports incomplete evidence", async t => {
+  const { repo, turn } = setup(t)
+  await turn.before("shell", { workdir: repo })
+  for (let i = 0; i < 301; i++) writeFileSync(join(repo, `file${i}.js`), "one()\n")
+  const evidence = await turn.finish()
+  assert.equal(evidence.paths.size, 300)
+  assert.equal(evidence.partial, true)
 })

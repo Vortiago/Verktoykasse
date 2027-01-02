@@ -4,7 +4,9 @@ import { plain, type HistoryEntry, type Outcome } from "./rpc.ts"
 
 // Cap each session's storage and the number of rows in one dialog.
 const MAX_ENTRIES = 20
-const outcomes = new Set<Outcome>(["clean", "findings", "local", "partial", "invalid", "timeout", "failed", "cancelled", "baseline"])
+const outcomes = new Set<Outcome>([
+  "clean", "findings", "local", "partial", "invalid", "timeout", "failed", "cancelled", "baseline", "no-changes", "delivery-failed",
+])
 
 interface Storage {
   get(key: string): Promise<unknown>

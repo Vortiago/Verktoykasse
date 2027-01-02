@@ -64,7 +64,7 @@ async function host(t: TestContext, options = {}) {
       },
     },
     agent: { get: async () => ({ data: { permissions: [{ action: "*", resource: "*", effect: "allow" }] } }) },
-    permission: { hook, assert: async () => {} },
+    permission: { hook, assert: async (_request: { agent: string }) => {} },
     session: {
       hook, context: async () => messages, get: async () => session, list: async () => ({ data: [] }),
       synthetic: async (note: typeof notes[number]) => void notes.push(note),
@@ -75,7 +75,8 @@ async function host(t: TestContext, options = {}) {
     } } },
   }
   const dispatch = await followTurns(ctx as unknown as Context, controller.signal)
-  const run = async (name: string, event: object = {}) => hooks.get(name)!(Object.assign(event, { sessionID }))
+  const run = async (name: string, event: object = {}) =>
+    hooks.get(name)!("sessionID" in event ? event : Object.assign(event, { sessionID }))
   return {
     ctx, session, calls, notes, directory, controller, run, updates, saved, storageCalls,
     status: (id = sessionID) => status({ sessionID: id, includeHistory: true }),
@@ -86,15 +87,15 @@ async function host(t: TestContext, options = {}) {
       await run("prompt", { messageID, metadata, prompt: { text: "Original request" } })
       messages.push({ id: messageID, type: "user", text: "Original request", metadata })
     },
-    async write(content = code) {
-      const event = { agent: session.agent, tool: "write", input: { path }, messageID: "msg_build", id: "write" }
+    async write(content = code, name = path) {
+      const event = { agent: session.agent, tool: "write", input: { path: name }, messageID: "msg_build", id: "write" }
       await run("execute.before", event)
-      writeFileSync(join(directory, path), content)
+      writeFileSync(join(directory, name), content)
       await run("execute.after", { ...event, status: "completed" })
     },
     idle: (background: object[] = []) => run("experimental.idle", { background }),
     emit(type = "session.execution.succeeded", data = {}, created = Date.now()) {
-      if (type === "session.execution.succeeded") session.time.idle = created
+      if (type === "session.execution.succeeded" && !("sessionID" in data)) session.time.idle = created
       return dispatch({ type, created, data: { sessionID, ...data } } as Parameters<typeof dispatch>[0])
     },
   }
@@ -193,15 +194,15 @@ test("the footer leaves history in storage until the eligible session opens its 
   assert.equal(status.historyEnabled, true)
   assert.equal(status.history, undefined)
   assert.deepEqual(await app.status("ses_other"), {})
-  app.session.agent = "plan"
+  app.session.parentID = "ses_parent"
   assert.deepEqual(await app.status(), {})
   assert.deepEqual(app.storageCalls, [])
 })
 
-test("a session that leaves Build during a history read cannot see the result", async t => {
+test("a session that moves during a history read cannot see the result", async t => {
   const app = await host(t, { history: true })
   app.ctx.storage.get = async () => {
-    app.session.agent = "plan"
+    app.session.location.directory = "/other"
     return []
   }
   assert.deepEqual(await app.status(), {})
@@ -313,8 +314,8 @@ test("an older edit finishing during a new request cannot mark it pending", asyn
   assert.equal((await app.status()).state, "idle")
 })
 
-test("pending edits with no remaining additions return to ready without a review", async t => {
-  const app = await host(t)
+test("a reverted edit leaves a distinct no-changes result without a model call", async t => {
+  const app = await host(t, { history: true })
   writeFileSync(join(app.directory, path), code)
   await app.prompt()
   await app.write("temporary()")
@@ -322,7 +323,9 @@ test("pending edits with no remaining additions return to ready without a review
   await app.write(code)
   await app.idle()
   await app.emit()
-  assert.equal((await app.status()).state, "idle")
+  const result = await app.status()
+  assert.equal(result.state, "no-changes")
+  assert.deepEqual(result.history?.map(row => [row.state, row.modelCalls]), [["no-changes", 0]])
   assert.equal(app.calls.length, 0)
   assert.equal(app.updates.length, 2)
 })
@@ -335,9 +338,6 @@ test("status reads cannot expose another session's files and permission changes 
   await app.emit()
   assert.equal((await app.status()).model, "local/session#high")
   assert.deepEqual(await app.status("ses_other"), {})
-  app.session.agent = "plan"
-  assert.deepEqual(await app.status(), {})
-  app.session.agent = "build"
   app.session.parentID = "ses_parent"
   assert.deepEqual(await app.status(), {})
   app.session.parentID = undefined
@@ -419,6 +419,20 @@ for (const state of ["clean", "local", "timeout", "invalid", "failed", "cancelle
     assert.deepEqual(app.notes, [])
   })
 }
+
+test("a clean model reply cannot hide a file omitted by the line limit", async t => {
+  const app = await host(t)
+  app.reply(async () => ({ findings: [] }))
+  await app.prompt()
+  await app.write()
+  await app.write("large()\n".repeat(20_001), "large.js")
+  await app.idle()
+  await app.emit()
+  assert.equal(app.calls.length, 1)
+  const result = await app.status()
+  assert.deepEqual(result.files, [path])
+  assert.equal(result.state, "partial")
+})
 
 test("a model failure still shows a measured finding and the failure", async t => {
   const app = await host(t, { history: true })
@@ -538,9 +552,26 @@ test("a failed delivery cannot claim that Build received findings", async t => {
   await app.idle()
   await app.emit()
   const status = await app.status()
-  assert.equal(status.state, "failed")
+  assert.equal(status.state, "delivery-failed")
   assert.deepEqual(status.findings, [])
+  assert.equal(status.history?.[0].state, "delivery-failed")
   assert.equal(status.history?.[0].findingCount, 0)
+})
+
+test("switching primary agents keeps pending edits and checks the new agent's permissions before review", async t => {
+  const app = await host(t)
+  await app.prompt()
+  await app.write()
+  app.session.agent = "plan"
+  await app.emit("session.agent.selected", { agent: "plan" })
+  assert.equal((await app.status()).state, "pending")
+  app.ctx.permission.assert = async ({ agent }) => {
+    if (agent === "plan") throw new Error("not permitted")
+  }
+  await app.idle()
+  await app.emit()
+  assert.equal((await app.status()).state, "no-changes")
+  assert.deepEqual(app.calls, [])
 })
 
 test("a real Build request gets one queued synthetic note and the follow-up edit gets none", async t => {
@@ -570,7 +601,7 @@ test("a clean result with an override makes one model call after the background 
   app.reply(async () => ({ findings: [] }))
   await app.prompt()
   await app.write()
-  await app.idle([{ kind: "shell" }])
+  await app.idle([{ kind: "shell", sessionID: "ses_root" }])
   await app.emit()
   assert.equal(app.calls.length, 0)
   assert.equal((await app.status()).state, "pending")
@@ -579,6 +610,38 @@ test("a clean result with an override makes one model call after the background 
   await app.emit()
   assert.deepEqual(app.calls.map(call => call.model), [{ providerID: "provider", id: "model", variant: "low" }])
   assert.deepEqual(app.notes, [])
+})
+
+test("a child finishing its background shell releases the parent's review without another parent turn", async t => {
+  const app = await host(t)
+  await app.prompt()
+  await app.write()
+  const child = { sessionID: "ses_child" }
+  const background = [{ ...child, kind: "shell" }]
+  await app.idle(background)
+  await app.emit()
+  await app.run("experimental.idle", { ...child, background })
+  await app.emit("session.execution.succeeded", child)
+  assert.equal((await app.status()).state, "pending")
+  assert.equal(app.calls.length, 0)
+  await app.run("experimental.idle", { ...child, background: [] })
+  await app.emit("session.execution.succeeded", child)
+  await app.emit("session.execution.succeeded", child)
+  assert.equal(app.calls.length, 1)
+  assert.equal(app.notes.length, 1)
+})
+
+test("a child with its own prompt cannot leave the parent pending after interruption", async t => {
+  const app = await host(t)
+  await app.prompt()
+  await app.write()
+  const child = { sessionID: "ses_child" }
+  await app.run("prompt", { ...child, messageID: "msg_child" })
+  await app.idle([{ ...child, kind: "shell" }])
+  await app.emit()
+  await app.emit("session.execution.interrupted", child)
+  assert.equal((await app.status()).state, "cancelled")
+  assert.equal(app.calls.length, 0)
 })
 
 test("the selected Build model survives a title request when the session uses the default", async t => {
@@ -604,18 +667,52 @@ for (const type of [
     await app.idle()
     await app.emit(type)
     await app.emit()
-    assert.equal((await app.status()).state, "idle")
+    const interrupted = type === "session.execution.failed" || type === "session.execution.interrupted"
+    assert.equal((await app.status()).state, interrupted ? "cancelled" : "idle")
     assert.deepEqual(app.calls, [])
   })
 }
 
-test("Plan, child sessions, other locations and Tasklist Sidecar prompts cannot start a review", async t => {
-  for (const kind of ["plan", "child", "other", "tasklist-sidecar"]) {
+for (const agent of ["plan", "custom"]) {
+  test(`${agent} gets one review with its own primary model and permissions`, async t => {
     const app = await host(t)
-    if (kind === "plan") app.session.agent = kind
+    app.session.agent = agent
+    const checked = new Set<string>()
+    app.ctx.permission.assert = async request => { checked.add(request.agent) }
+    const primary = { ...model, id: "selected" }
+    await app.prompt()
+    await app.run("model.request", { agent, kind: "primary", model: primary })
+    await app.write()
+    assert.equal((await app.status()).state, "pending")
+    await app.idle()
+    await app.emit()
+    assert.deepEqual([...checked], [agent])
+    assert.deepEqual(app.calls.map(call => call.model), [primary])
+    assert.equal(app.notes.length, 1)
+    assert.equal((await app.status()).state, "findings")
+  })
+}
+
+test("a session without an explicit agent uses the tool's agent for permission checks", async t => {
+  const app = await host(t)
+  Object.assign(app.session, { agent: undefined })
+  const checked = new Set<string>()
+  app.ctx.permission.assert = async request => { checked.add(request.agent) }
+  await app.prompt()
+  await app.run("execute.before", { agent: "writer", tool: "write", input: { path } })
+  writeFileSync(join(app.directory, path), code)
+  await app.idle()
+  await app.emit()
+  assert.deepEqual([...checked], ["writer"])
+  assert.equal(app.notes.length, 1)
+})
+
+test("child sessions, other locations and sidecar prompts cannot start a review", async t => {
+  for (const kind of ["child", "other", "tasklist-sidecar", "clean-code-review"]) {
+    const app = await host(t)
     if (kind === "child") app.session.parentID = "ses_parent"
     if (kind === "other") app.session.location.directory = "/other"
-    await app.prompt("msg_test", kind === "tasklist-sidecar" ? kind : undefined)
+    await app.prompt("msg_test", kind)
     await app.write()
     assert.deepEqual(app.updates, [], kind)
     await app.idle()

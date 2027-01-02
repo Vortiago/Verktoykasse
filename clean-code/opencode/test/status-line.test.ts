@@ -11,13 +11,14 @@ const settle = () => new Promise<void>(resolve => setImmediate(resolve))
 
 test("only a completed model review can show a tick", () => {
   assert.equal(label(idle), "review: on")
+  assert.equal(label({ ...idle, state: "no-changes" }), "review: skipped")
   assert.equal(label({ ...idle, state: "running", durationMs: 34_999 }), "review: 34s")
   assert.equal(label({ ...idle, state: "clean" }), "review: ✓")
   assert.equal(label({ ...idle, state: "findings", findings: [finding] }), "review: 1 finding")
   assert.equal(label({ ...idle, state: "findings", findings: [finding, finding] }), "review: 2 findings")
   assert.equal(label({ ...idle, state: "local" }), "review: local")
   assert.equal(label({ ...idle, state: "cancelled" }), "review: cancelled")
-  for (const state of ["timeout", "failed", "invalid", "partial", "baseline"] as const) {
+  for (const state of ["timeout", "failed", "delivery-failed", "invalid", "partial", "baseline"] as const) {
     assert.equal(label({ ...idle, state }), "review: ⚠")
   }
   assert.equal(label({ ...idle, state: "failed", findings: [finding] }), "review: ⚠ 1 finding")

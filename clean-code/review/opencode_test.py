@@ -33,7 +33,7 @@ class Turn(unittest.TestCase):
         self.code.write_text("first = 1\nsecond = 2\n")
         self.commit()
         after = inventory(self.repo)
-        changes = analyse(self.repo, after, before, {})
+        changes = analyse(self.repo, after, before, {})["changes"]
         self.assertEqual(changes[self.code.name]["added"], {2: "second = 2"})
         self.assertIn("+2 second = 2", changes[self.code.name]["excerpt"])
         self.assertEqual(self.git("status", "--porcelain"), b"")
@@ -49,9 +49,9 @@ class Turn(unittest.TestCase):
         dirty = read_sources(self.repo, before)
         self.code.write_text("staged = 1\nunstaged = 2\nnew = 3\n")
         after = inventory(self.repo)
-        changes = analyse(self.repo, after, before, dirty)
+        changes = analyse(self.repo, after, before, dirty)["changes"]
         self.assertEqual(changes[self.code.name]["added"], {3: "new = 3"})
-        self.assertEqual(analyse(self.repo, after, before, {}), {})
+        self.assertEqual(analyse(self.repo, after, before, {}), {"changes": {}, "partial": True})
         self.assertEqual(self.git("show", ":elapsed time.py"), b"staged = 1\n")
 
     def test_new_files_and_a_comment_extended_past_the_limit(self):
@@ -60,7 +60,7 @@ class Turn(unittest.TestCase):
         dirty = read_sources(self.repo, before)
         self.code.write_text("# old\n" * 4 + "# new\n")
         (self.repo / "blå.js").write_text("const blå = 1;\n")
-        changes = analyse(self.repo, inventory(self.repo), before, dirty)
+        changes = analyse(self.repo, inventory(self.repo), before, dirty)["changes"]
         self.assertEqual(changes["blå.js"]["added"], {1: "const blå = 1;"})
         self.assertEqual(changes[self.code.name]["comments"], [{"line": 5, "length": 5}])
 
@@ -68,7 +68,7 @@ class Turn(unittest.TestCase):
         end = inventory(self.repo)
         self.code.write_text("next_request = 42\n")
         self.assertEqual(read_sources(self.repo, end), {})
-        self.assertEqual(analyse(self.repo, end, {}, {}), {})
+        self.assertEqual(analyse(self.repo, end, {}, {})["changes"], {})
 
     def test_ignores_generated_private_binary_and_linked_files(self):
         before = inventory(self.repo)
@@ -93,7 +93,7 @@ class Turn(unittest.TestCase):
         (self.repo / "folder").symlink_to(self.root)
         end = inventory(self.repo)
         self.assertEqual(read_sources(self.repo, end), {self.code.name: "first = 1\n"})
-        self.assertEqual(analyse(self.repo, end, before, {}), {})
+        self.assertEqual(analyse(self.repo, end, before, {})["changes"], {})
         self.assertEqual(read_sources(self.repo, {"folder/outside.py": before[self.code.name]}), {})
 
     def test_a_shrunk_file_cannot_pull_an_oversized_original_into_a_review(self):
@@ -101,7 +101,7 @@ class Turn(unittest.TestCase):
         self.commit()
         before = inventory(self.repo)
         self.code.write_text("now_small = 1")
-        self.assertEqual(analyse(self.repo, inventory(self.repo), before, {}), {})
+        self.assertEqual(analyse(self.repo, inventory(self.repo), before, {})["changes"], {})
 
     def test_inventory_never_feeds_source_to_a_git_filter(self):
         (self.repo / ".gitattributes").write_text("*.py filter=example\n")
@@ -121,19 +121,21 @@ class Turn(unittest.TestCase):
         after = inventory(self.repo)
         for blob in [large, "f" * len(large)]:
             before[self.code.name]["blob"] = blob
-            self.assertEqual(list(analyse(self.repo, after, before, {})), ["another.py"])
+            result = analyse(self.repo, after, before, {})
+            self.assertEqual(list(result["changes"]), ["another.py"])
+            self.assertTrue(result["partial"])
 
     def test_a_file_of_empty_lines_cannot_expand_into_a_large_numbered_diff(self):
         before = inventory(self.repo)
         self.code.write_text("\n" * 300_000)
-        self.assertFalse(analyse(self.repo, inventory(self.repo), before, {}))
+        self.assertEqual(analyse(self.repo, inventory(self.repo), before, {}), {"changes": {}, "partial": True})
 
     def test_repeated_lines_after_a_small_edit_do_not_trigger_a_review(self):
         self.code.write_text("count = 1\n" + "count += 1\n" * 250)
         self.commit()
         before = inventory(self.repo)
         self.code.write_text("count = 2\n" + "count += 1\n" * 250)
-        changes = analyse(self.repo, inventory(self.repo), before, {})
+        changes = analyse(self.repo, inventory(self.repo), before, {})["changes"]
         self.assertEqual(changes[self.code.name]["added"], {1: "count = 2"})
 
     def test_a_git_lfs_pointer_cannot_stand_in_for_source(self):
@@ -141,7 +143,7 @@ class Turn(unittest.TestCase):
         self.commit()
         before = inventory(self.repo)
         self.code.write_text("real_source()\n" * 20)
-        self.assertFalse(analyse(self.repo, inventory(self.repo), before, {}))
+        self.assertFalse(analyse(self.repo, inventory(self.repo), before, {})["changes"])
 
     def test_only_tracked_and_non_ignored_code_in_this_worktree_is_available(self):
         (self.repo / ".gitignore").write_text("ignored.py\n")

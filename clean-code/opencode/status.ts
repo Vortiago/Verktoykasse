@@ -21,7 +21,7 @@ type Active = { sessionID: string, status: Status, started?: number }
 
 export async function registerStatus(ctx: Context, stopped: AbortSignal, options: { model?: Model, timeoutMs: number, history: boolean }) {
   const active = new Map<string, Active>()
-  // A note can reach Build after a new request replaces the live status.
+  // A note can reach the agent after a new request replaces the live status.
   const unfinished = new Set<Active>()
   const results = new Map<string, Status>()
   const history = options.history ? reviewHistory(ctx.storage, ctx.location) : undefined
@@ -98,7 +98,7 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
   function pending(sessionID: string, model: Model | undefined, signal: AbortSignal) {
     const review = show(sessionID, { ...idle, state: "pending", model: modelName(model) })
     signal.addEventListener("abort", () => {
-      if (active.get(sessionID) === review) clear(sessionID)
+      if (active.get(sessionID) === review) remember(sessionID, { ...review.status, state: "cancelled" }, 0)
     }, { once: true })
   }
 
@@ -139,7 +139,7 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
       review.status = { ...review.status, model: name }
       notify(sessionID)
     },
-    fail(sessionID: string, state: "baseline" | "failed", started: number, model?: Model) {
+    skip(sessionID: string, state: "baseline" | "failed" | "no-changes" | "partial", started: number, model?: Model) {
       remember(sessionID, { ...idle, state, model: modelName(model ?? options.model), durationMs: performance.now() - started }, 0)
     },
   }

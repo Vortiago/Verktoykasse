@@ -169,21 +169,27 @@ def analyse(repo, files, before, dirty):
     sources = read_sources(repo, changed)
     blobs = readable_blobs(repo, sources, before)
     result = {}
+    partial = False
     remaining = MAX_BATCH_LINES
     for name, source in sources.items():
         old = original(repo, before.get(name), dirty.get(name), blobs)
-        if old is None or old == source or is_generated(old):
+        if old is None:
+            partial = True
+            continue
+        if old == source or is_generated(old):
             continue
         previous, lines = old.splitlines(), source.splitlines()
         if max(len(previous), len(lines)) > MAX_FILE_LINES:
+            partial = True
             continue
         remaining -= len(lines)
         if remaining < 0:
+            partial = True
             break
         change = additions(name, previous, lines, source)
         if change["added"]:
             result[name] = change
-    return result
+    return {"changes": result, "partial": partial}
 
 
 if __name__ == "__main__":
