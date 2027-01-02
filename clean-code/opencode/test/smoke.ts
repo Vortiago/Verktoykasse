@@ -247,6 +247,39 @@ test("the open review dialog shows a silent result in the session history", { sk
   assert.equal(mock.main.length, 2)
 })
 
+test("the terminal separates the configured route from the model that answered", { skip: !hasTerminal }, async t => {
+  const late = Promise.withResolvers<void>()
+  const answer = Promise.withResolvers<void>()
+  t.after(() => { late.resolve(); answer.resolve() })
+  const requests: string[] = []
+  const { host, until } = await reviewTerminal(t, async input => {
+    if (!input.tools?.length && JSON.stringify(input.messages).includes("Numbered source:")) {
+      requests.push(input.model)
+      await (input.model === "review" ? late.promise : answer.promise)
+      return { content: '{"findings":[]}' }
+    }
+    if (input.tools?.length && !JSON.stringify(input.messages).includes("Created file successfully")) {
+      return write(input, FILE)
+    }
+    return { content: "Done." }
+  }, plugin => ({
+    plugins: [{ package: plugin, options: {
+      model: "fixture/review#low", timeoutMs: 1_000, history: true,
+      backups: [{ model: "fixture/build", timeoutMs: 300_000 }],
+    } }],
+  }))
+  const running = await until(host.screen(/review: B1/))
+  host.click(running, "review:")
+  const dialog = await until(host.screen(/Running: Backup 1/))
+  assert.match(dialog, /Primary: fixture\/review#low · 1s/)
+  assert.match(dialog, /Backup 1: fixture\/build · 5m/)
+  assert.match(dialog, /Primary · fixture\/review#low · timed out/)
+  answer.resolve()
+  const done = await until(host.screen(/Used: Backup 1 · fixture\/build[\s\S]*Review history \(UTC\)[\s\S]*Backup 1 · fixture\/build · 2 model calls/))
+  assert.match(done, /No findings in the reviewed lines/)
+  assert.deepEqual(requests, ["review", "build"])
+})
+
 test("the terminal shows pending edits until Build finishes and updates the open dialog", { skip: !hasTerminal }, async t => {
   const mock = model([])
   const finish = Promise.withResolvers<void>()

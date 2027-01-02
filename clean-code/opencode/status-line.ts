@@ -8,19 +8,22 @@ const FULL_PENDING_COLUMNS = 94
 const SHORT_PENDING_COLUMNS = 86
 
 export function warning(state: Status["state"]) {
-  return ["failed", "delivery-failed", "timeout", "invalid", "baseline", "partial", "overdue"].includes(state)
+  return ["failed", "delivery-failed", "route-error", "timeout", "invalid", "baseline", "partial", "overdue"].includes(state)
 }
 
 export function countLabel(count: number, noun: "finding" | "model call") {
   return `${count} ${noun}${count === 1 ? "" : "s"}`
 }
 
-export function label({ state, durationMs, findings }: Status, columns = Infinity) {
+export function label({ state, durationMs, findings, attempts }: Status, columns = Infinity) {
   const count = findings.length
   const found = count ? countLabel(count, "finding") : ""
   if (warning(state)) return found ? `review: ⚠ ${found}` : "review: ⚠"
   if (found) return `review: ${found}`
-  if (state === "running") return `review: ${Math.floor(durationMs / 1000)}s`
+  if (state === "running") {
+    const tier = attempts?.at(-1)?.tier
+    return `review: ${tier ? `B${tier} · ` : ""}${Math.floor(durationMs / 1000)}s`
+  }
   if (state === "clean") return "review: ✓"
   if (state === "no-changes") return "review: skipped"
   if (state === "pending") {
@@ -103,7 +106,7 @@ export function watchReview(
       context.ui.dialog.show(render, () => { isOpen = false })
       isOpen = true
       context.ui.dialog.set({ size: "medium", centered: true })
-      if (current.historyEnabled) void read()
+      if (current.historyEnabled || current.route?.some(tier => tier.windows)) void read()
     },
     dispose() {
       disposed = true

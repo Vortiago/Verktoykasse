@@ -4,6 +4,7 @@ import type { MouseEvent } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { plain, type HistoryEntry, type Status } from "./rpc.ts"
+import { historyModel, modelLines } from "./model-lines.ts"
 import { countLabel, label, warning, watchReview } from "./status-line.ts"
 
 const description: Record<Status["state"], string> = {
@@ -16,8 +17,9 @@ const description: Record<Status["state"], string> = {
   local: "Only the local comment check ran. Model review starts at ten added lines.",
   baseline: "The plugin could not record the original files. It skipped this review.",
   failed: "The review failed before it could finish.",
+  "route-error": "The selected model is unavailable, incompatible or not allowed. Check the route below.",
   "delivery-failed": "The reviewer found issues but could not queue the note for the agent.",
-  timeout: "The model review timed out.",
+  timeout: "The review ran out of time. No further model attempt is available.",
   overdue: "The review exceeded its time budget. No result is available yet.",
   invalid: "The reviewer did not return a usable verdict.",
   partial: "The review is incomplete. Some changes or findings could not be checked.",
@@ -57,10 +59,10 @@ function Details(props: { status: Status }) {
             <text fg={warning(props.status.state) ? text().feedback.warning.base : text().base}>
               {description[props.status.state]}
             </text>
-            <text fg={text().muted}>
-              Model: {plain(props.status.model)}
-              {props.status.durationMs > 0 ? ` · ${(props.status.durationMs / 1000).toFixed(1)} s` : ""}
-            </text>
+            <For each={modelLines(props.status)}>{line => <text fg={text().muted}>{line}</text>}</For>
+            <Show when={props.status.durationMs > 0}>
+              <text fg={text().muted}>Elapsed: {(props.status.durationMs / 1000).toFixed(1)}s</text>
+            </Show>
           </box>
           <Show when={props.status.findings.length}>
             <box gap={1}>
@@ -96,7 +98,7 @@ function Details(props: { status: Status }) {
                   <box>
                     <text fg={warning(entry.state) ? text().feedback.warning.base : text().base}>{historyLine(entry)}</text>
                     <text fg={text().muted}>
-                      {plain(entry.model)} · {countLabel(entry.modelCalls, "model call")}
+                      {historyModel(entry)} · {countLabel(entry.modelCalls, "model call")}
                     </text>
                   </box>
                 )}

@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { Status } from "../rpc.ts"
+import { historyModel, modelLines } from "../model-lines.ts"
 import { label, watchReview } from "../status-line.ts"
 
 const idle: Status = { model: "provider/model#low", state: "idle", files: [], findings: [], durationMs: 0 }
@@ -18,7 +19,7 @@ test("only a completed model review can show a tick", () => {
   assert.equal(label({ ...idle, state: "findings", findings: [finding, finding] }), "review: 2 findings")
   assert.equal(label({ ...idle, state: "local" }), "review: local")
   assert.equal(label({ ...idle, state: "cancelled" }), "review: cancelled")
-  for (const state of ["timeout", "failed", "delivery-failed", "invalid", "partial", "baseline"] as const) {
+  for (const state of ["timeout", "failed", "delivery-failed", "route-error", "invalid", "partial", "baseline"] as const) {
     assert.equal(label({ ...idle, state }), "review: ⚠")
   }
   assert.equal(label({ ...idle, state: "failed", findings: [finding] }), "review: ⚠ 1 finding")
@@ -31,6 +32,47 @@ test("pending leaves room for Auto Mode and the interrupt hint", () => {
   assert.equal(label(pending, 93), "review…")
   assert.equal(label(pending, 86), "review…")
   assert.equal(label(pending, 80), "R…")
+})
+
+test("local checks and old history with zero calls do not claim a model ran", () => {
+  const route = [{ model: "provider/model#low", timeoutMs: 240_000 }]
+  const lines = modelLines({ ...idle, state: "local", route })
+  assert.deepEqual(lines, ["Primary: provider/model#low · 4m", "Backup: not configured", "No model used"])
+  const entry = { state: "local", finishedAt: 1, model: "provider/model#low", modelCalls: 0, durationMs: 50, findingCount: 0 } as const
+  assert.equal(historyModel(entry), "No model used")
+  assert.equal(historyModel({ ...entry, state: "clean", modelCalls: 1 }), "provider/model#low")
+})
+
+test("a scheduled backup is distinct from the session primary, even when the schedule later changes", () => {
+  const route = [
+    { model: "session", timeoutMs: 3_600_000 },
+    { model: "cloud/fast", timeoutMs: 300_000, windows: ["Mon 12:00–18:00 UTC: other/light"] },
+  ]
+  const lines = modelLines({
+    ...idle, state: "clean", model: "other/light", route,
+    attempts: [
+      { tier: 0, model: "local/slow", outcome: "timeout", durationMs: 3_600_000, reason: "primary" },
+      { tier: 1, model: "other/light", outcome: "answered", durationMs: 30_000, reason: "timeout", window: 1 },
+    ],
+  })
+  assert.ok(lines.includes("Primary: local/slow · 60m"))
+  assert.ok(lines.includes("Used: Backup 1 · other/light"))
+  assert.match(lines.at(-1)!, /window 1.*tokens not reported/)
+})
+
+test("the selected backup window refreshes on opening even with history off", async () => {
+  const app = connect()
+  const backup = { model: "cloud/fast", timeoutMs: 300_000, windows: ["Mon 12:00–18:00 UTC: other/light"] }
+  const primary = { model: "provider/model#low", timeoutMs: 3_600_000 }
+  app.reply(async () => ({ ...idle, route: [primary, backup] }))
+  app.update()
+  await settle()
+  app.reply(async () => ({ ...idle, route: [primary, { ...backup, window: 1 }] }))
+  app.watch.open(() => "Review")
+  await settle()
+  const lines = modelLines(app.shown.at(-1)!)
+  assert.ok(lines.includes("  Window 1: Mon 12:00–18:00 UTC: other/light · now"))
+  app.watch.dispose()
 })
 
 function connect() {

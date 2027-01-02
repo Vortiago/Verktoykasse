@@ -5,7 +5,8 @@ import { plain, type HistoryEntry, type Outcome } from "./rpc.ts"
 // Cap each session's storage and the number of rows in one dialog.
 const MAX_ENTRIES = 20
 const outcomes = new Set<Outcome>([
-  "clean", "findings", "local", "partial", "invalid", "timeout", "failed", "cancelled", "baseline", "no-changes", "delivery-failed",
+  "clean", "findings", "local", "partial", "invalid", "timeout", "failed", "cancelled",
+  "baseline", "no-changes", "delivery-failed", "route-error",
 ])
 
 interface Storage {
@@ -24,11 +25,12 @@ function count(value: unknown): value is number {
 
 function parse(value: unknown): HistoryEntry | undefined {
   if (!value || typeof value !== "object") return
-  const { finishedAt, durationMs, state, model, modelCalls, findingCount } = value as Partial<HistoryEntry>
+  const { finishedAt, durationMs, state, model, modelCalls, findingCount, tier } = value as Partial<HistoryEntry>
   if (!count(finishedAt) || !Number.isFinite(new Date(finishedAt).getTime()) || !count(durationMs)) return
   if (!state || !outcomes.has(state) || !count(modelCalls) || !count(findingCount)) return
   if (typeof model !== "string" || !model || plain(model) !== model) return
-  return { finishedAt, durationMs, state, model, modelCalls, findingCount }
+  const entry = { finishedAt, durationMs, state, model, modelCalls, findingCount }
+  return count(tier) && tier <= 2 ? { ...entry, tier } : entry
 }
 
 export function reviewHistory(storage: Storage, location: { directory: string, workspaceID?: string }) {

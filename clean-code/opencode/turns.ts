@@ -2,7 +2,7 @@
 import type { OpenCodeEvent, SessionInfo } from "@opencode/client"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { ToolHooks } from "@opencode/plugin/promise/tool"
-import { within } from "./deadline.ts"
+import { within } from "../sidecar-core/deadline.ts"
 import { optionsFor } from "./options.ts"
 import { accessFor, eligible, refusePrompts, SOURCE } from "./permissions.ts"
 import { review, type Finding, type ReviewResult } from "./reviewer.ts"
@@ -83,7 +83,9 @@ function callKey(messageID: string, id: string) {
 
 export async function followTurns(ctx: Context, stopped: AbortSignal) {
   const options = optionsFor(ctx.options)
-  const status = await registerStatus(ctx, stopped, { ...options, timeoutMs: options.timeoutMs + COMPARISON_TIMEOUT_MS })
+  const tiers = [options.profile.primary, ...options.profile.backups]
+  const timeoutMs = tiers.reduce((total, tier) => total + tier.timeoutMs, COMPARISON_TIMEOUT_MS)
+  const status = await registerStatus(ctx, stopped, { ...options, timeoutMs })
   const turns = new Map<string, Turn>()
   const { directory } = ctx.location
   let permissionGuard: Promise<void> | undefined
@@ -196,10 +198,9 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     turn.finish = run.finish
     const result = await review({
       ...options, model, signal,
-      generate(input, request) {
-        run.modelCalls++
-        return ctx.experimental.generate.text(input, request)
-      },
+      models: async signal => (await ctx.model.list(undefined, { signal })).data,
+      generate: (input, request) => ctx.experimental.generate.text(input, request),
+      onAttempt: run.onAttempt,
       changes: evidence.changes, lookup: evidence.lookup,
     })
     if (signal.aborted || !await within(signal, COMPARISON_TIMEOUT_MS, evidence.current)) return

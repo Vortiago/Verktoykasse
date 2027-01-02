@@ -30,8 +30,13 @@ Remove the plugin entry to stop background review. The rules stay installed.
 ## Review status
 
 Click the review status in the terminal or choose **Show clean-code review**
-from the command palette. The dialog shows the model, elapsed time, changed
-files in the review and findings sent to the agent. Opening it makes no model call.
+from the command palette. Opening the dialog makes no model call.
+
+**Primary** and **Backup** show the configured models, timeouts and schedule.
+**Running** identifies the current request. **Used** identifies the model
+that answered. The attempt list shows timeouts, rejected routes, elapsed time
+and token counts when available. OpenCode 2.6.7 returns text without token counts.
+The dialog also lists reviewed files and findings queued for the agent.
 
 | Status | Meaning |
 | --- | --- |
@@ -39,6 +44,7 @@ files in the review and findings sent to the agent. Opening it makes no model ca
 | `review: pending` | The reviewer waits for the agent and its background tasks to finish. |
 | `review: skipped` | The comparison found no eligible additions. Neither check ran. |
 | `review: 34s` | The review has run for 34 seconds, including time in the model queue. |
+| `review: B1 · 34s` | The first backup is active. The clock includes time on the primary. `B2` indicates the second backup. |
 | `review: ✓` | The model and local check finished with no findings in the reviewed lines. |
 | `review: local` | Only the local comment check ran. |
 | `review: 2 findings` | The plugin queued two findings for the agent to verify. |
@@ -65,7 +71,7 @@ see **Review history (UTC)** in the review dialog. The newest result appears
 first. OpenCode stores the last 20 results per top-level session at that location.
 They survive new requests and plugin reloads.
 
-Each row shows the finish time, duration, outcome, selected model, model calls
+Each row shows the finish time, duration, outcome, last model used, model calls
 and number of findings queued for the agent. A model call counts when the reviewer
 requests it, even if the request times out. A local check makes zero model
 calls. A failed baseline also shows zero calls. Pending edits alone add no row.
@@ -94,13 +100,38 @@ choose a separate reviewer, edit the entry in `plugins` in `opencode.jsonc`:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `model` | `"session"` | `provider/model` uses that model's default variant. `provider/model#variant` selects a variant, for example `provider/model#low`. |
-| `timeoutMs` | `240000` | Time for all reviewer calls and lookups together, including time in a provider queue. |
+| `timeoutMs` | `240000` | Primary budget for calls and lookups together, including time in a provider queue. |
+| `profile` | none | Name of a [shared model profile](../sidecar-core/README.md#model-profiles). |
+| `backups` | `[]` | Up to two ordered backups, each with its own model, timeout and optional schedule. |
+| `schedule` | none | Time windows that replace the primary model. |
+| `allowedProviders` | no extra restriction | Exact provider IDs. Use only your local providers for local-only review. |
 | `history` | `false` | Set to `true` to keep review summaries in OpenCode plugin storage. |
 
 **Choose a provider you trust with the project's source.** A fixed model
 receives code even when the primary agent uses a different provider. The reviewer receives
 the bundled rules, numbered additions, nearby lines and any permitted lookup
 results. It receives no conversation history.
+
+### Use a backup on timeout
+
+Use the [shared example](../sidecar-core/README.md#model-profiles) for a
+60-minute primary and a five-minute backup that changes by time of day.
+Reference it in the plugin options:
+
+```json
+{ "profile": "review", "history": true }
+```
+
+Direct options take precedence. Remove `model` and `timeoutMs` to inherit both.
+You can also put the example's `model`, `timeoutMs` and `backups` directly
+in the plugin options without a profile file.
+
+**A backup receives the same numbered additions and any permitted lookup results
+already in the pending request.** Each timeout cancels the previous request.
+The next tier gets its own time budget but no extra lookups or review rounds.
+OpenCode does not report generation progress. A timeout measures elapsed time,
+not inactivity. A slow lookup, provider error, invalid reply or cancellation
+cannot trigger a backup.
 
 ## What triggers a review
 
@@ -135,7 +166,8 @@ and skips reads that need approval. When a patch moves a file, every path
 in the move must permit the read. Other permission plugins still apply.
 For example, Auto Mode can ask its own model to check a caller search.
 
-- At most three reviewer calls, three lookups and five findings per review.
+- At most three review rounds, three lookups and five findings per review.
+  Each configured backup permits one extra call after a model timeout.
   Model calls can incur charges. The agent can also use tokens to check a note.
   If the reviewer shares a queue with the agent, each can delay the other.
 - Up to 100,000 characters of numbered source. Each lookup returns at most

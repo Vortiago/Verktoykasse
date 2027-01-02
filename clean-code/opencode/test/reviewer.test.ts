@@ -1,4 +1,4 @@
-// The model can ask for evidence. Only a finding tied to an added line can reach Build.
+// The model can ask for evidence. Only a finding tied to an added line can reach the primary agent.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { optionsFor } from "../options.ts"
@@ -28,6 +28,9 @@ function trial(...replies: unknown[]) {
   }
   const input = {
     ...optionsFor({}), model, generate, signal: new AbortController().signal,
+    models: async () => [{
+      ...model, enabled: true, variants: [{ id: "high" }], capabilities: { input: ["text"], output: ["text"] },
+    }],
     changes: { [path]: change() },
     lookup: async (request: Lookup) => {
       requests.push(request)
@@ -40,8 +43,8 @@ function trial(...replies: unknown[]) {
 test("session is the default and an override chooses its own variant", () => {
   assert.equal(optionsFor({}).model, undefined)
   assert.equal(optionsFor({ model: "session" }).model, undefined)
-  assert.deepEqual(optionsFor({ model: "openai/gpt-6.2-sol#low" }).model,
-    { providerID: "openai", id: "gpt-6.2-sol", variant: "low" })
+  assert.deepEqual(optionsFor({ model: "provider/model-1.2-fast#low" }).model,
+    { providerID: "provider", id: "model-1.2-fast", variant: "low" })
   assert.deepEqual(optionsFor({ model: "provider/model#low" }).model,
     { providerID: "provider", id: "model", variant: "low" })
   assert.deepEqual(optionsFor({ model: "local/team/model" }).model, { providerID: "local", id: "team/model" })
@@ -137,7 +140,8 @@ test("timeout and invalid model output keep the measured result", async () => {
   assert.equal(state, "invalid")
   assert.equal(findings[0].line, 5)
   const stuck: Generate = () => new Promise(() => {})
-  assert.deepEqual(await review({ ...input, generate: stuck, timeoutMs: 10 }), { state: "timeout", findings })
+  const { profile } = optionsFor({ timeoutMs: 10 })
+  assert.deepEqual(await review({ ...input, generate: stuck, profile }), { state: "timeout", findings })
 })
 
 test("a cancelled review stops before the first provider request", async () => {
@@ -150,7 +154,7 @@ test("the model deadline also cancels a lookup in progress", async () => {
   const { input, calls } = trial({ lookups: [{ symbol: "delay" }] })
   let lookupSignal: AbortSignal | undefined
   await review({
-    ...input, timeoutMs: 15,
+    ...input, profile: optionsFor({ timeoutMs: 15 }).profile,
     lookup: (_, signal) => {
       lookupSignal = signal
       return new Promise(() => {})

@@ -12,6 +12,7 @@
     "clean-code-rules.md",
     "opencode/*.ts",
     "opencode/tui.tsx",
+    "sidecar-core/*.ts",
     "review/generated_files.py",
     "review/long_comments.py",
     "review/opencode.py",

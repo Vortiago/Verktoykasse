@@ -42,6 +42,14 @@ async function host(t: TestContext, options = {}) {
   let answer = async () => ({ findings: [finding] })
   const ctx = {
     options, location: { directory }, tool: { hook },
+    model: {
+      list: async () => ({
+        data: [model, { providerID: "provider", id: "model" }, { providerID: "other", id: "light" },
+          { providerID: "local", id: "selected" }].map(item => ({
+          ...item, enabled: true, variants: [{ id: "low" }, { id: "high" }], capabilities: { input: ["text"], output: ["text"] },
+        })),
+      }),
+    },
     storage: {
       async get(key: string) {
         storageCalls.push("get")
@@ -114,6 +122,7 @@ test("the status follows a review and exposes only the findings queued for Build
   await app.write()
   assert.deepEqual(await app.status(), {
     state: "pending", model: "provider/model#low", durationMs: 0, files: [], findings: [],
+    route: [{ model: "provider/model#low", timeoutMs: 240_000 }],
   })
   assert.deepEqual(await app.status("ses_other"), {})
   assert.equal(app.calls.length, 0)
@@ -135,7 +144,7 @@ test("the status follows a review and exposes only the findings queued for Build
   assert.deepEqual(completed.findings, [{ path, line: 1, rule: finding.rule, reason: finding.reason, fix: finding.fix }])
   assert.equal(app.calls.length, 1)
   assert.equal(app.notes.length, 1)
-  assert.deepEqual(app.updates, Array(3).fill({ name: "updated", data: { sessionID: app.session.id } }))
+  assert.deepEqual(app.updates, Array(5).fill({ name: "updated", data: { sessionID: app.session.id } }))
   await app.prompt("msg_followup", "clean-code-review")
   assert.deepEqual(await app.status(), completed)
   await app.prompt("msg_second")
@@ -179,7 +188,7 @@ test("history survives a new request and stores only the outcome and counts of a
   assert.ok(entry.finishedAt >= start && entry.finishedAt <= Date.now())
   assert.deepEqual(entry, {
     finishedAt: entry.finishedAt, durationMs: Math.round(completed.durationMs), model: "provider/model#low",
-    state: "findings", findingCount: 1, modelCalls: 2,
+    state: "findings", findingCount: 1, modelCalls: 2, tier: 0,
   })
   assert.deepEqual([...app.saved.values()], [[entry]])
   assert.doesNotMatch(JSON.stringify([...app.saved]), /time\.js|Dead code|unused|msg_request|review-host-|ses_root/)
@@ -370,6 +379,73 @@ test("only the status resolves worktree aliases to paths relative to the session
   assert.equal(result.findings[0].path, paths[1])
   assert.match(app.calls[0].prompt, /tree2\/time\.js/)
   assert.doesNotMatch(app.calls[0].prompt, /second\/time\.js/)
+})
+
+test("the idle dialog distinguishes configured models and schedules from actual calls", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-04T13:00Z") })
+  const app = await host(t, {
+    model: "local/session#high", timeoutMs: 3_600_000,
+    backups: [{
+      model: "provider/model#low", timeoutMs: 300_000,
+      schedule: { timeZone: "UTC", windows: [{ days: ["Mon", "Tue"], start: "12:00", end: "18:00", model: "other/light" }] },
+    }],
+  })
+  const status = await app.status()
+  assert.deepEqual(status.route, [
+    { model: "local/session#high", timeoutMs: 3_600_000 },
+    { model: "provider/model#low", timeoutMs: 300_000, windows: ["Mon, Tue 12:00–18:00 UTC: other/light"], window: 1 },
+  ])
+  assert.equal(status.attempts, undefined)
+  t.mock.timers.tick(5 * 60 * 60 * 1_000)
+  assert.equal((await app.status()).route?.[1].window, undefined)
+  assert.equal(app.calls.length, 0)
+})
+
+test("a timeout during a follow-up sends the same evidence to one backup and delivers one verified note", async t => {
+  const app = await host(t, { history: true, timeoutMs: 1_000, backups: [{ model: "other/light#low", timeoutMs: 1_000 }] })
+  const inputs: Parameters<Generate>[0][] = []
+  app.ctx.experimental.generate.text = async input => {
+    inputs.push(input)
+    if (inputs.length === 1) return { text: '{"lookups":[{"path":"time.js","start":1,"end":2}]}' }
+    if (inputs.length === 2) return new Promise<never>(() => {})
+    return { text: JSON.stringify({ findings: [finding] }) }
+  }
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  await app.emit()
+  assert.deepEqual(inputs.map(input => input.model.id), ["session", "session", "light"])
+  assert.match(inputs[1].prompt, /Lookup result:.*const unused/)
+  assert.equal(inputs[2].prompt, inputs[1].prompt)
+  const result = await app.status()
+  assert.equal(result.state, "findings")
+  assert.equal(result.model, "other/light#low")
+  assert.deepEqual(result.attempts?.map(item => [item.tier, item.model, item.outcome]), [
+    [0, "local/session#high", "answered"], [0, "local/session#high", "timeout"], [1, "other/light#low", "answered"],
+  ])
+  assert.equal(result.history?.[0].model, "other/light#low")
+  assert.equal(result.history?.[0].modelCalls, 3)
+  assert.equal(result.history?.[0].tier, 1)
+  assert.equal(app.notes.length, 1)
+})
+
+test("a blocked cloud backup is not counted as a model call or a clean review", async t => {
+  const app = await host(t, {
+    history: true, allowedProviders: ["local"], timeoutMs: 25, backups: [{ model: "other/light" }],
+  })
+  app.reply(() => new Promise(() => {}))
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  await app.emit()
+  const result = await app.status()
+  assert.equal(result.state, "route-error")
+  assert.deepEqual(result.attempts?.map(item => item.outcome), ["timeout", "blocked"])
+  assert.equal(result.history?.[0].state, "route-error")
+  assert.equal(result.history?.[0].modelCalls, 1)
+  assert.equal(result.history?.[0].model, "local/session#high")
+  assert.equal(app.calls.length, 1)
+  assert.equal(app.notes.length, 0)
 })
 
 test("a provider parsing error is a failed call, not an invalid review", async t => {

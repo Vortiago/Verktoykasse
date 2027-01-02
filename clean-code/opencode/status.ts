@@ -1,8 +1,9 @@
 // Keep one review per session in memory. A late completion cannot replace a newer review.
 import type { Context } from "@opencode/plugin/promise/plugin"
-import { within } from "./deadline.ts"
+import { within } from "../sidecar-core/deadline.ts"
 import { reviewHistory } from "./history.ts"
-import type { Model } from "./options.ts"
+import { describeRoute, modelName, type Model, type Profile } from "../sidecar-core/model-profile.ts"
+import type { Attempt } from "../sidecar-core/model-run.ts"
 import { eligible } from "./permissions.ts"
 import { ReviewRPC, type Outcome, type Status } from "./rpc.ts"
 
@@ -11,15 +12,12 @@ const MAX_RESULTS = 64
 // History must not hold up live details for more than one tick of the review clock.
 const HISTORY_TIMEOUT_MS = 1_000
 
-function modelName(model?: Model) {
-  if (!model) return "session"
-  return `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}`
-}
-
 export type Finish = (state: Outcome, findings?: Status["findings"]) => void
 type Active = { sessionID: string, status: Status, started?: number }
 
-export async function registerStatus(ctx: Context, stopped: AbortSignal, options: { model?: Model, timeoutMs: number, history: boolean }) {
+type Options = { model?: Model, timeoutMs: number, history: boolean, profile: Profile }
+
+export async function registerStatus(ctx: Context, stopped: AbortSignal, options: Options) {
   const active = new Map<string, Active>()
   // A note can reach the agent after a new request replaces the live status.
   const unfinished = new Set<Active>()
@@ -44,14 +42,15 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
   const rpc = await ctx.rpc.register(ReviewRPC, {
     async status(input) {
       const { sessionID, includeHistory } = input as { sessionID?: string, includeHistory?: boolean }
-      if (!sessionID) return idle
+      const route = describeRoute(options.profile)
+      if (!sessionID) return { ...idle, route }
       if (!await visible(sessionID)) return {}
-      if (!history) return current(sessionID)
-      if (!includeHistory) return { ...current(sessionID), historyEnabled: true }
+      if (!history) return { ...current(sessionID), route }
+      if (!includeHistory) return { ...current(sessionID), route, historyEnabled: true }
       const saved = await within(stopped, HISTORY_TIMEOUT_MS, () => history.read(sessionID))
         .catch(() => ({ history: [], historyUnavailable: true }))
       if (stopped.aborted || !await visible(sessionID)) return {}
-      return { ...current(sessionID), historyEnabled: true, ...saved }
+      return { ...current(sessionID), route, historyEnabled: true, ...saved }
     },
   })
 
@@ -62,11 +61,12 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
     })
   }
 
-  function remember(sessionID: string, result: Status & { state: Outcome }, modelCalls: number, owner?: Active) {
+  function remember(sessionID: string, result: Status & { state: Outcome }, owner?: Active) {
     if (stopped.aborted) return
+    const sent = result.attempts?.filter(item => item.outcome !== "blocked" && item.outcome !== "incompatible") ?? []
     history?.append(sessionID, {
       finishedAt: Date.now(), durationMs: Math.round(result.durationMs), state: result.state,
-      model: result.model, modelCalls, findingCount: result.findings.length,
+      model: result.model, modelCalls: sent.length, tier: sent.at(-1)?.tier, findingCount: result.findings.length,
     })
     if (owner && active.get(sessionID) !== owner) {
       if (history) notify(sessionID)
@@ -98,7 +98,7 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
   function pending(sessionID: string, model: Model | undefined, signal: AbortSignal) {
     const review = show(sessionID, { ...idle, state: "pending", model: modelName(model) })
     signal.addEventListener("abort", () => {
-      if (active.get(sessionID) === review) remember(sessionID, { ...review.status, state: "cancelled" }, 0)
+      if (active.get(sessionID) === review) remember(sessionID, { ...review.status, state: "cancelled" })
     }, { once: true })
   }
 
@@ -108,17 +108,27 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
     const started = performance.now()
     const review = show(sessionID, status, started)
     unfinished.add(review)
+    function onAttempt(attempt: Attempt) {
+      if (!unfinished.has(review)) return
+      const attempts = [...(review.status.attempts ?? [])]
+      if (attempts.at(-1)?.outcome === "running") attempts.pop()
+      attempts.push(attempt)
+      if (attempt.outcome === "running") review.status.model = attempt.model
+      review.status.attempts = attempts
+      notify(sessionID)
+    }
     const finish: Finish = (state, findings = []) => {
       if (!unfinished.delete(review)) return
+      const last = review.status.attempts?.at(-1)
+      if (last?.outcome === "running") last.outcome = "cancelled"
       remember(sessionID, {
-        ...status, state, durationMs: performance.now() - started,
+        ...review.status, state, durationMs: performance.now() - started,
         findings: findings.map(({ path, line, rule, reason, fix }) => ({
           path: paths.get(path)?.display ?? path, line, rule, reason, fix,
         })),
-      }, run.modelCalls, review)
+      }, review)
     }
-    const run = { finish, modelCalls: 0 }
-    return run
+    return { finish, onAttempt }
   }
 
   return {
@@ -140,7 +150,7 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
       notify(sessionID)
     },
     skip(sessionID: string, state: "baseline" | "failed" | "no-changes" | "partial", started: number, model?: Model) {
-      remember(sessionID, { ...idle, state, model: modelName(model ?? options.model), durationMs: performance.now() - started }, 0)
+      remember(sessionID, { ...idle, state, model: modelName(model ?? options.model), durationMs: performance.now() - started })
     },
   }
 }
