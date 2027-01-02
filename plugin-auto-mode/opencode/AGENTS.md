@@ -57,6 +57,9 @@ behaviour changes or the user asks. Record the answer here for the next change.
   Match `step` to `steps[step - 1]`. A later read can fail after a successful
   script read. A [privacy match](test/plugin.test.ts) identifies a line to
   check locally. It does not prove the file contains a credential.
+- Keep [Python privacy exceptions](file-access.ts) local to file reads. Logs and
+  history can contain the generated value. [Test](test/inspect.test.ts)
+  that another credential on the same line still blocks the whole file.
 - Keep decisions and technical details together. The [report](audit.ts) gives
   the log line to inspect. [Disk logging](options.ts) defaults off in `enforce`
   and on in `log`. The live dialog works without it.

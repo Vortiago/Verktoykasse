@@ -344,6 +344,39 @@ test("temporary scripts fit by byte count and the reviewer gets the whole file",
   })
 })
 
+test("Full can read a Python script with a generated password and an example API key", linux, async (t) => {
+  const path = join(temporaryFolder(t), "check.py")
+  const script = `import secrets
+settings = {"TEST_PASSWORD": secrets.token_urlsafe(24), "apiKey": "example"}
+`
+  writeFileSync(path, script)
+  assert.equal(await forCommand(`python3 ${path}`).inspect({ tool: "read_file", path }), script)
+})
+
+test("a generated password does not hide another credential in a Python file", async () => {
+  const path = "settings.py"
+  const generated = "password = secrets.token_hex(32)"
+  writeFileSync(join(directory, path), generated)
+  assert.equal(await read(path), generated)
+  for (const line of [
+    `password = "fixture"`,
+    `password = secrets.token_hex(32) + "fixture"`,
+    `password = secrets.token_hex(32), "fixture"`,
+    `settings = {"password": secrets.token_urlsafe(24)\n + "fixture"}`,
+    `settings = {"apiKey": "example-suffix"}`,
+    `settings = {"apiKey": "example"\n "suffix"}`,
+    `settings = {"apiKey": "example", "token": "fixture"}`,
+  ]) {
+    writeFileSync(join(directory, path), `${generated}\r\n${line}`)
+    await assert.rejects(read(path), { reason: "private-text", details: { line: 2 } }, line)
+  }
+})
+
+test("the example API key still blocks a JSON file", async () => {
+  writeFileSync(join(directory, "settings.json"), `{"apiKey": "example"}`)
+  await assert.rejects(read("settings.json"), { reason: "private-text" })
+})
+
 test("temporary scripts cannot expose links, private text, binary data or incomplete code", linux, async (t) => {
   const folder = temporaryFolder(t)
   writeFileSync(join(folder, "run.py"), "print(1)")

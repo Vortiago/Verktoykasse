@@ -76,7 +76,18 @@ export function requestedPath(request: string, { directory, command, workdir }: 
   return { root: directory, path: request === "./" ? local : `${local}/${request.slice(2)}` }
 }
 
-export function checkText(text: string) {
+const GENERATED_PASSWORD = /^[ \t]*\w*password[ \t]*=[ \t]*secrets\.token_(?:hex|urlsafe)\(\d*\)[ \t]*(?=#|$)/gim
+const GENERATED_PASSWORD_FIELD = /(["'])\w*password\1[ \t]*:[ \t]*secrets\.token_(?:hex|urlsafe)\(\d*\)(?=\s*[,}])/gi
+const EXAMPLE_API_KEY = /(["'])(?:apiKey|api_key)\1[ \t]*:[ \t]*(["'])example\2(?=\s*[,}])/g
+
+export function checkText(path: string, text: string) {
+  // Preserve line numbers for the log. Full gets the original source only if the entire file passes.
+  if (path.endsWith(".py")) {
+    text = text
+      .replace(GENERATED_PASSWORD, "_")
+      .replace(GENERATED_PASSWORD_FIELD, "_")
+      .replace(EXAMPLE_API_KEY, "_")
+  }
   const match = PRIVATE_TEXT.exec(text)
   if (!match) return
   if (text.includes("\0")) throw new FileUnavailable("binary")

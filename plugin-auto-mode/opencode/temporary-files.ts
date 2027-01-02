@@ -171,7 +171,7 @@ async function readTemporaryFile(path: string, kind: "script" | "program"): Prom
     const { bytesRead } = await file.read(bytes)
     if (bytesRead !== info.size) throw new FileUnavailable("changed")
     const text = decodeScript(bytes.subarray(0, bytesRead))
-    checkText(text)
+    checkText(path, text)
     return text
   } finally {
     await file.close()
