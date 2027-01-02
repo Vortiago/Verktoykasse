@@ -5,7 +5,7 @@ import type { ToolHooks } from "@opencode/plugin/promise/tool"
 import { within } from "./deadline.ts"
 import { optionsFor } from "./options.ts"
 import { accessFor, eligible, refusePrompts, SOURCE } from "./permissions.ts"
-import { review, type Finding } from "./reviewer.ts"
+import { review, type Finding, type ReviewResult } from "./reviewer.ts"
 import { COMPARISON_TIMEOUT_MS } from "./rpc.ts"
 import { registerStatus, type Finish } from "./status.ts"
 import { trackChanges } from "./worktrees.ts"
@@ -23,6 +23,7 @@ export const EVENTS = [
 
 type TurnEvent = Extract<OpenCodeEvent, { type: (typeof EVENTS)[number] }>
 type Tracker = ReturnType<typeof trackChanges>
+type Evidence = Awaited<ReturnType<Tracker["finish"]>>
 // A slow filesystem or permission hook must not keep the agent waiting for a baseline.
 const BASELINE_TIMEOUT_MS = 5_000
 type Turn = {
@@ -30,7 +31,8 @@ type Turn = {
   startedAt: number
   controller: AbortController
   pending: Set<string>
-  descendants?: Map<string, number>
+  // An owner with work outstanding cannot release the review until its next idle hook.
+  idleByDescendant?: Map<string, number>
   // Only the first successful edit needs to announce the pending review.
   edits?: Set<string>
   model?: SessionInfo["model"]
@@ -154,16 +156,16 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     else if (turn) {
       turn.idle = undefined
       turn.succeededAt = undefined
-      turn.descendants = undefined
+      turn.idleByDescendant = undefined
     }
   })
   await ctx.session.hook("experimental.idle", ({ sessionID, background }) => {
     const now = Date.now()
     // A descendant's shell wakes its owner, not the parent waiting for the review.
-    for (const { descendants } of turns.values()) {
-      if (!descendants?.has(sessionID)) continue
-      descendants.set(sessionID, now)
-      for (const task of background) descendants.set(task.sessionID, Infinity)
+    for (const { idleByDescendant } of turns.values()) {
+      if (!idleByDescendant?.has(sessionID)) continue
+      idleByDescendant.set(sessionID, now)
+      for (const task of background) idleByDescendant.set(task.sessionID, Infinity)
     }
     const turn = turns.get(sessionID)
     if (!turn || turn.reviewing) return
@@ -172,8 +174,29 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
       return
     }
     turn.idle = now
-    if (turn.tracker) turn.descendants = new Map(background.map(task => [task.sessionID, Infinity]))
+    if (turn.tracker && background.length) turn.idleByDescendant = new Map(background.map(task => [task.sessionID, Infinity]))
   })
+
+  async function deliver(sessionID: string, turn: Turn, evidence: Evidence, { findings, state }: ReviewResult) {
+    const finish = turn.finish
+    if (!finish) return
+    if (evidence.partial && ["clean", "local", "findings"].includes(state)) state = "partial"
+    if (!findings.length) return finish(state)
+    // The note can wake the agent before synthetic returns. Its own events must not cancel delivery.
+    turn.finish = undefined
+    try {
+      await ctx.session.synthetic({
+        sessionID, id: `msg_review_${turn.requestID}`, delivery: "queue",
+        metadata: { source: SOURCE, requestID: turn.requestID },
+        description: `Clean-code review: ${findings.length} to check`,
+        text: note(turn.requestID, findings, evidence.location),
+      })
+      finish(state, findings)
+    } catch {
+      finish("delivery-failed")
+      console.warn("clean-code-review: could not queue the findings")
+    }
+  }
 
   async function complete(session: SessionInfo, turn: Turn, created: number) {
     const { id: sessionID, time: { idle } } = session
@@ -194,34 +217,18 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
       },
       changes: evidence.changes, lookup: evidence.lookup,
     })
-    const { findings } = result
-    const state = evidence.partial && ["clean", "local", "findings"].includes(result.state) ? "partial" : result.state
     if (signal.aborted || !await within(signal, COMPARISON_TIMEOUT_MS, evidence.current)) return
     const children = await ctx.session.list({ parentID: sessionID })
     if (children.data.some(({ time }) => (time.busy ?? 0) > (time.idle ?? 0))) return
     const current = await ctx.session.get({ sessionID })
     if (!eligible(current, directory) || idleAt(current, turn, created) !== idle) return
-    if (!findings.length) return run.finish(state)
-    // The note can wake the agent before synthetic returns. Its own events must not cancel delivery.
-    turn.finish = undefined
-    try {
-      await ctx.session.synthetic({
-        sessionID, id: `msg_review_${turn.requestID}`, delivery: "queue",
-        metadata: { source: SOURCE, requestID: turn.requestID },
-        description: `Clean-code review: ${findings.length} to check`,
-        text: note(turn.requestID, findings, evidence.location),
-      })
-      run.finish(state, findings)
-    } catch {
-      run.finish("delivery-failed")
-      console.warn("clean-code-review: could not queue the findings")
-    }
+    await deliver(sessionID, turn, evidence, result)
   }
 
   async function onSuccess(sessionID: string, turn: Turn, created: number) {
     if (turn.reviewing || turn.idle === undefined || created < turn.idle) return
     turn.succeededAt = created
-    if (turn.pending.size || turn.descendants?.size) return
+    if (turn.pending.size || turn.idleByDescendant?.size) return
     const started = performance.now()
     try {
       const session = await ctx.session.get({ sessionID })
@@ -242,7 +249,7 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
   function finishDescendant(event: TurnEvent) {
     const { sessionID } = event.data
     for (const [parentID, parent] of turns) {
-      const waiting = parent.descendants
+      const waiting = parent.idleByDescendant
       if (!waiting?.has(sessionID) || parent.idle === undefined || event.created < parent.idle) continue
       if (event.type === "session.execution.succeeded" && event.created >= waiting.get(sessionID)!) {
         waiting.delete(sessionID)
