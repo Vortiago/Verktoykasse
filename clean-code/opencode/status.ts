@@ -5,7 +5,7 @@ import { reviewHistory } from "./history.ts"
 import { describeRoute, modelName, type Model, type Profile } from "../sidecar-core/model-profile.ts"
 import type { Attempt } from "../sidecar-core/model-run.ts"
 import { eligible } from "./permissions.ts"
-import { ReviewRPC, type Outcome, type Status } from "./rpc.ts"
+import { ReviewRPC, wasSent, type Outcome, type Status } from "./rpc.ts"
 
 // Sessions can remain unarchived for the lifetime of the server.
 const MAX_RESULTS = 64
@@ -63,7 +63,7 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
 
   function remember(sessionID: string, result: Status & { state: Outcome }, owner?: Active) {
     if (stopped.aborted) return
-    const sent = result.attempts?.filter(item => item.outcome !== "blocked" && item.outcome !== "incompatible") ?? []
+    const sent = result.attempts?.filter(wasSent) ?? []
     history?.append(sessionID, {
       finishedAt: Date.now(), durationMs: Math.round(result.durationMs), state: result.state,
       model: result.model, modelCalls: sent.length, tier: sent.at(-1)?.tier, findingCount: result.findings.length,
@@ -108,19 +108,27 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
     const started = performance.now()
     const review = show(sessionID, status, started)
     unfinished.add(review)
+    let requestStarted = started
     function onAttempt(attempt: Attempt) {
       if (!unfinished.has(review)) return
       const attempts = [...(review.status.attempts ?? [])]
       if (attempts.at(-1)?.outcome === "running") attempts.pop()
       attempts.push(attempt)
-      if (attempt.outcome === "running") review.status.model = attempt.model
+      if (attempt.outcome === "running") {
+        requestStarted = performance.now()
+        review.status.model = attempt.model
+      }
       review.status.attempts = attempts
       notify(sessionID)
     }
     const finish: Finish = (state, findings = []) => {
       if (!unfinished.delete(review)) return
       const last = review.status.attempts?.at(-1)
-      if (last?.outcome === "running") last.outcome = "cancelled"
+      // A new prompt finishes the review before the provider receives its abort signal.
+      if (last?.outcome === "running") {
+        last.outcome = "cancelled"
+        last.durationMs = Math.round(performance.now() - requestStarted)
+      }
       remember(sessionID, {
         ...review.status, state, durationMs: performance.now() - started,
         findings: findings.map(({ path, line, rule, reason, fix }) => ({

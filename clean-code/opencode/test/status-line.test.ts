@@ -43,6 +43,18 @@ test("local checks and old history with zero calls do not claim a model ran", ()
   assert.equal(historyModel({ ...entry, state: "clean", modelCalls: 1 }), "provider/model#low")
 })
 
+test("a rejected primary explains why the reviewer sent no model request", () => {
+  const route = [{ model: "cloud/fast", timeoutMs: 300_000 }]
+  for (const outcome of ["blocked", "incompatible"] as const) {
+    const lines = modelLines({
+      ...idle, state: "route-error", route,
+      attempts: [{ tier: 0, model: "cloud/fast", durationMs: 0, reason: "primary", outcome }],
+    })
+    assert.ok(lines.includes("No model used"))
+    assert.match(lines.at(-1)!, /provider not allowed|model or effort unavailable/)
+  }
+})
+
 test("a scheduled backup is distinct from the session primary, even when the schedule later changes", () => {
   const route = [
     { model: "session", timeoutMs: 3_600_000 },

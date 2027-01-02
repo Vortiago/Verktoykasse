@@ -261,6 +261,36 @@ test("a cancelled model review is recorded once and a replaced pending edit leav
   assert.deepEqual(app.notes, [])
 })
 
+test("a new prompt preserves the cancelled model wait, not time spent on earlier calls", async t => {
+  const app = await host(t, { backups: [{ model: "other/light" }] })
+  let now = 0
+  t.mock.method(performance, "now", () => now)
+  const waiting = Promise.withResolvers<void>()
+  let calls = 0
+  app.ctx.experimental.generate.text = async () => {
+    if (++calls === 1) {
+      now += 1_000
+      return { text: '{"lookups":[{"symbol":"show"}]}' }
+    }
+    waiting.resolve()
+    return new Promise<never>(() => {})
+  }
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  const review = app.emit()
+  await waiting.promise
+  now += 2_500
+  await app.prompt("msg_next")
+  await review
+  const result = await app.status()
+  assert.equal(result.state, "cancelled")
+  assert.deepEqual(result.attempts?.map(item => [item.outcome, item.durationMs]), [
+    ["answered", 1_000], ["cancelled", 2_500],
+  ])
+  assert.equal(calls, 2)
+})
+
 test("only a successful tracked edit marks the current request pending, once", async t => {
   const app = await host(t)
   await app.prompt()

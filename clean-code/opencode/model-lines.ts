@@ -1,6 +1,6 @@
 // The configured schedule can change after a review. Only its attempts say which model ran.
 import type { Attempt } from "../sidecar-core/model-run.ts"
-import { plain, type HistoryEntry, type Status } from "./rpc.ts"
+import { plain, wasSent, type HistoryEntry, type Status } from "./rpc.ts"
 
 const outcome: Record<Attempt["outcome"], string> = {
   running: "waiting for a reply",
@@ -45,12 +45,10 @@ export function modelLines({ route, attempts = [], state, model }: Status) {
     })
   }
   if (route.length === 1) lines.push("Backup: not configured")
-  const last = attempts.at(-1)
+  const last = attempts.findLast(wasSent)
   if (!last) {
     lines.push(["pending", "running", "overdue"].includes(state) ? "No model call yet" : "No model used")
-    return lines
-  }
-  if (last.outcome === "answered" || last.outcome === "running") {
+  } else if (last.outcome === "answered" || last.outcome === "running") {
     const label = last.outcome === "running" ? "Running" : "Used"
     lines.push(`${label}: ${tierName(last.tier)} · ${plain(last.model)}`)
   }
