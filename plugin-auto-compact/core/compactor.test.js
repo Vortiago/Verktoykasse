@@ -98,6 +98,74 @@ test("a turn that ends at the limit is compacted, and a smaller one is not", asy
   assert.deepEqual(compacted, ["s"]);
 });
 
+/** @param {ReturnType<typeof start>} app @param {number} size */
+async function toolStep({ compactor }, size) {
+  const request = { model: OPUS, sentAt: Date.now() };
+  const tokens = { input: size - 10_000, output: 1_000, reasoning: 0, cache: { read: 8_000, write: 1_000 } };
+  compactor.stepStarted("s", request);
+  await compactor.stepEnded("s", tokens);
+  await compactor.beforeStep("s", { ...request, tokens });
+}
+
+test("a continuation uses the model override, leaves idle timers alone and never duplicates a request", async () => {
+  const app = start({ options: { models: { "anthropic/*": { threshold: 200_000 } } } });
+  const { compactor, compacted, logged } = app;
+  await toolStep(app, 199_999);
+  assert.equal(compactor.status("s").idleAt, undefined);
+  assert.deepEqual(compacted, []);
+  await toolStep(app, 200_000);
+  assert.deepEqual(compacted, ["s"]);
+  await compactor.turnEnded("s");
+  assert.deepEqual(compacted, ["s"]);
+  compactor.compactionStarted("s");
+  await compactor.compactionEnded("s", { reason: "manual" });
+  await toolStep(app, 45_000);
+  assert.deepEqual(compacted, ["s"]);
+  assert.deepEqual(logged.map(({ event, trigger }) => [event, trigger]), [
+    ["compacted", "step"], ["resumed", undefined],
+  ]);
+});
+
+test("a mid-turn check respects session ownership, model switches and running subagents", async () => {
+  for (const session of [{ followed: false }, { model: { ...OPUS, id: "other" } }]) {
+    const app = start({ session });
+    await toolStep(app, 310_000);
+    assert.deepEqual(app.compacted, []);
+  }
+  const app = start({ options: { waitForSubagents: true } });
+  app.state.subagents = true;
+  await toolStep(app, 310_000);
+  assert.deepEqual(app.compacted, []);
+  app.state.subagents = false;
+  await toolStep(app, 311_000);
+  assert.deepEqual(app.compacted, ["s"]);
+});
+
+test("an intervening compaction, account change or new turn cancels a pending step check", async () => {
+  for (const cancel of /** @type {const} */ (["compactionStarted", "turnStarted", "forget", "dispose", "accountChanged"])) {
+    const app = start();
+    app.reads.hold();
+    const checking = toolStep(app, 310_000);
+    await settle();
+    if (cancel === "accountChanged") app.compactor.accountChanged(OPUS.providerID);
+    else app.compactor[cancel]("s");
+    app.reads.release();
+    await checking;
+    assert.deepEqual(app.compacted, []);
+  }
+});
+
+test("a failed compaction releases the next step without a second request at turn end", async () => {
+  const app = start();
+  await toolStep(app, 310_000);
+  app.compactor.compactionStarted("s");
+  await app.compactor.compactionFailed("s", "summary failed", "manual");
+  await app.compactor.turnEnded("s");
+  assert.deepEqual(app.compacted, ["s"]);
+  await toolStep(app, 320_000);
+  assert.deepEqual(app.compacted, ["s", "s"]);
+});
+
 test("the end of a compaction is not a turn end that compacts again", async () => {
   const { compacted, turn, compaction } = start();
   await turn(310_000);

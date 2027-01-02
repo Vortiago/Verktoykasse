@@ -1,5 +1,4 @@
-// Follows the sessions of one server, and compacts one when its turn ends too large, or when it
-// sits idle until just before its prompt cache expires.
+// Check the context between model steps, at turn end and before an idle prompt cache expires.
 import { cacheLifetime, contextSize, IDLE_SHARE, idleMinimum, turnEndLimit } from "./limits.js";
 import { isSameModel } from "./settings.js";
 
@@ -27,7 +26,7 @@ import { isSameModel } from "./settings.js";
  *   compaction of an idle session as a turn too, and that one has none.
  * @property {boolean} [fromPreviousAccount] A reply can arrive after the account that sent the request changed.
  * @property {number} turn counts the turns, so a check of an earlier turn can tell that it is stale
- * @property {"turn-end" | "idle"} [requested] the compaction this plugin asked for and that has not ended
+ * @property {"step" | "turn-end" | "idle"} [requested] the compaction this plugin asked for and that has not ended
  * @property {boolean} [compacted] true until the first response after a compaction is logged
  * @property {NodeJS.Timeout} [idleTimer]
  * @property {number} [idleAt]
@@ -63,7 +62,7 @@ export function createCompactor({ host, settingsFor, changed }) {
   /**
    * @param {string} sessionID
    * @param {Tracked} session
-   * @param {"turn-end" | "idle"} trigger
+   * @param {NonNullable<Tracked["requested"]>} trigger
    */
   async function compact(sessionID, session, trigger) {
     session.requested = trigger;
@@ -75,6 +74,29 @@ export function createCompactor({ host, settingsFor, changed }) {
       changed?.(sessionID);
       host.log({ event: "failed", sessionID, trigger, size: session.size, error: String(error) });
     }
+  }
+
+  /** @param {string} sessionID @param {"step" | "turn-end"} trigger @param {number} [toolTokens] */
+  async function checkSize(sessionID, trigger, toolTokens = 0) {
+    const session = sessions.get(sessionID);
+    if (!session?.hasResponse || session.requested || session.compacting) return;
+    const { size, turn, model } = session;
+    const info = await host.readModel(model);
+    if (!info || session.turn !== turn) return;
+    const settings = settingsFor(model);
+    const isTooLarge = size + toolTokens >= turnEndLimit(info.window, settings);
+    const lifetime = trigger === "turn-end" ? cacheLifetime(model.providerID, info.ttl) : undefined;
+    const canIdle = settings.idle && lifetime !== undefined && size >= idleMinimum(info.window, settings.idle);
+    if (!isTooLarge && !canIdle) return;
+
+    const current = await host.readSession(sessionID);
+    if (!current.followed || (current.model && !isSameModel(current.model, model))) return;
+    if (settings.waitForSubagents && await host.hasRunningSubagent(sessionID)) return;
+    // A new turn, another compaction or a reload can overtake the reads.
+    if (session.turn !== turn || sessions.get(sessionID) !== session || !session.hasResponse ||
+        session.requested || session.compacting) return;
+    if (isTooLarge) return compact(sessionID, session, trigger);
+    if (lifetime) scheduleIdle(sessionID, session, lifetime);
   }
 
   /**
@@ -164,7 +186,7 @@ export function createCompactor({ host, settingsFor, changed }) {
       orphaned.delete(sessionID);
       cancelIdle(sessionID);
       const session = sessions.get(sessionID);
-      if (session) session.compacting = true;
+      if (session) Object.assign(session, { compacting: true, hasResponse: false });
     },
 
     /** @param {string} sessionID */
@@ -185,7 +207,7 @@ export function createCompactor({ host, settingsFor, changed }) {
       orphaned.delete(sessionID);
       cancelIdle(sessionID);
       const session = sessions.get(sessionID);
-      if (session) Object.assign(session, { model, sentAt, fromPreviousAccount: false });
+      if (session) Object.assign(session, { model, sentAt, fromPreviousAccount: false, hasResponse: false });
       else sessions.set(sessionID, { model, sentAt, size: 0, hasResponse: false, turn: 0, compacted: awaitingResponse.delete(sessionID) });
     },
 
@@ -208,6 +230,22 @@ export function createCompactor({ host, settingsFor, changed }) {
       if ((await host.readSession(sessionID)).followed) host.log({ event: "resumed", sessionID, size: session.size });
     },
 
+    /**
+     * The next step can start before the event stream delivers the previous reply.
+     * @param {string} sessionID
+     * @param {{ model: ModelRef, sentAt: number, tokens: Tokens, toolTokens?: number }} reply
+     */
+    beforeStep(sessionID, { model, sentAt, tokens, toolTokens }) {
+      const session = sessions.get(sessionID);
+      if (session?.fromPreviousAccount || session?.requested || session?.compacting) return;
+      orphaned.delete(sessionID);
+      cancelIdle(sessionID);
+      const response = { model, sentAt, size: contextSize(tokens), hasResponse: true };
+      if (session) Object.assign(session, response);
+      else sessions.set(sessionID, { ...response, turn: 0, compacted: awaitingResponse.delete(sessionID) });
+      return checkSize(sessionID, "step", toolTokens);
+    },
+
     /** @param {string} sessionID */
     async turnEnded(sessionID) {
       const reply = orphaned.get(sessionID);
@@ -219,24 +257,7 @@ export function createCompactor({ host, settingsFor, changed }) {
         sessions.set(sessionID, { ...request, size: reply.size, hasResponse: true, turn: 0 });
         if (awaitingResponse.delete(sessionID)) host.log({ event: "resumed", sessionID, size: reply.size });
       }
-      const session = sessions.get(sessionID);
-      if (!session?.hasResponse) return;
-      const { size, turn } = session;
-      const model = await host.readModel(session.model);
-      if (!model || session.turn !== turn) return;
-      const settings = settingsFor(session.model);
-      const isTooLarge = size >= turnEndLimit(model.window, settings);
-      const lifetime = cacheLifetime(session.model.providerID, model.ttl);
-      const canIdle = settings.idle && lifetime !== undefined && size >= idleMinimum(model.window, settings.idle);
-      if (!isTooLarge && !canIdle) return;
-
-      if (!(await host.readSession(sessionID)).followed) return;
-      if (settings.waitForSubagents && (await host.hasRunningSubagent(sessionID))) return;
-      // During the reads, a new turn started, or the session was deleted, or the plugin stopped.
-      if (session.turn !== turn || sessions.get(sessionID) !== session) return;
-      if (isTooLarge) return compact(sessionID, session, "turn-end");
-
-      if (lifetime) scheduleIdle(sessionID, session, lifetime);
+      return checkSize(sessionID, "turn-end");
     },
 
     /**

@@ -1,10 +1,11 @@
 # auto-compact
 
 [OpenCode](https://opencode.ai) compacts your session when the context is almost
-full, often while the agent is in the middle of something. This plugin does it
-at a better time:
+full. This plugin checks earlier:
 
-- **When a turn ends** and the context has grown large.
+- **Between steps of a long turn**, before the next model request. OpenCode
+  finishes the current tools, compacts the conversation and resumes the same turn.
+- **When a turn ends**, if the last reply reaches the automatic limit.
 - **When you take a break**, just before the prompt cache expires. You come back
   to a small context, and do not pay full price for the old one.
 
@@ -41,7 +42,7 @@ Change the limits in your OpenCode config, for every model or for some:
   "package": "github:Vortiago/Verktoykasse#main::path:plugin-auto-compact",
   "options": {
     "threshold": "70%",          // compact at this share of the model's window
-    "max": 300000,               // but never later than this many tokens
+    "max": 300000,               // cap the automatic limit at this many tokens
     "idle": { "min": 150000 },   // smallest context to compact in a break, or false
     "waitForSubagents": false,   // true: do not compact while a subagent runs
     "log": false,                // true: log each compaction and its cost
@@ -52,6 +53,17 @@ Change the limits in your OpenCode config, for every model or for some:
   }
 }
 ```
+
+The automatic limit is the smaller of `threshold` and `max`. A 400k window
+with the defaults gives a 280k limit. A single step can cross that limit.
+The plugin checks the last reply's token counts, including cached input and
+reasoning. Between steps it also estimates new local tool text at four
+characters per token. Large tool results can exceed this estimate.
+
+OpenCode keeps its own [safety net](https://opencode.ai/docs/compaction#buffer).
+For example, `"compaction": { "buffer": "8%" }` leaves 32k tokens on a
+400k window and sets OpenCode's trigger at 368k. The plugin does not change
+this setting. Both checks can run during the same turn.
 
 To scale the idle threshold with the model's input window, set
 `"idle": { "share": "30%", "min": 40000 }`. This starts the timer from
@@ -71,7 +83,7 @@ limits in OpenCode's `providers` settings take precedence.
 
 With `"sidebar": true`, each bar fills towards its own compaction limit:
 
-- **Automatic** shows tokens left before the plugin compacts after a turn.
+- **Automatic** shows tokens left at the last measured reply. New tool results can trigger compaction sooner.
 - **Safety net** estimates how many tokens remain before OpenCode compacts during a turn.
 - **Idle** counts down to the idle check. Reloading the plugin preserves the original deadline.
 - **Current Cache TTL** shows the full cache lifetime.

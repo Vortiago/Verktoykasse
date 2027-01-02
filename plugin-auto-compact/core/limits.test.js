@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cacheLifetime, idleMinimum, turnEndLimit } from "./limits.js";
+import { cacheLifetime, contextSize, idleMinimum, turnEndLimit } from "./limits.js";
 
 /** @type {import("./settings.js").Settings} */
 const settings = { threshold: "70%", max: 300_000, idle: false, waitForSubagents: false };
+
+test("the measured size includes reasoning separately from visible output, as OpenCode reports it", () => {
+  assert.equal(contextSize({ input: 100_000, output: 500, reasoning: 1_500, cache: { read: 177_000, write: 1_000 } }), 280_000);
+});
 
 test("the limit is a share of the window, up to the maximum", () => {
   assert.equal(turnEndLimit({ context: 262_144 }, settings), 183_500.8);
