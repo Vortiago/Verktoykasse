@@ -11,7 +11,7 @@ export function warning(state: Status["state"]) {
   return ["failed", "delivery-failed", "route-error", "timeout", "invalid", "baseline", "partial", "overdue"].includes(state)
 }
 
-export function countLabel(count: number, noun: "finding" | "model call") {
+export function countLabel(count: number, noun: string) {
   return `${count} ${noun}${count === 1 ? "" : "s"}`
 }
 
@@ -105,7 +105,7 @@ export function watchReview(
       if (!current || isOpen) return
       context.ui.dialog.show(render, () => { isOpen = false })
       isOpen = true
-      context.ui.dialog.set({ size: "medium", centered: true })
+      context.ui.dialog.set({ size: "large", centered: true })
       if (current.historyEnabled || current.route?.some(tier => tier.windows)) void read()
     },
     dispose() {

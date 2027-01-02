@@ -6,7 +6,7 @@ import { within } from "../sidecar-core/deadline.ts"
 import { optionsFor } from "./options.ts"
 import { accessFor, eligible, refusePrompts, SOURCE } from "./permissions.ts"
 import { review, type Finding, type ReviewResult } from "./reviewer.ts"
-import { COMPARISON_TIMEOUT_MS } from "./rpc.ts"
+import { COMPARISON_TIMEOUT_MS, type CancelReason } from "./rpc.ts"
 import { registerStatus, type Finish } from "./status.ts"
 import { trackChanges } from "./worktrees.ts"
 
@@ -90,9 +90,9 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
   const { directory } = ctx.location
   let permissionGuard: Promise<void> | undefined
 
-  function forget(sessionID: string) {
+  function forget(sessionID: string, reason?: CancelReason) {
     const turn = turns.get(sessionID)
-    turn?.finish?.("cancelled")
+    turn?.finish?.("cancelled", [], reason)
     turn?.controller.abort()
     turns.delete(sessionID)
   }
@@ -106,7 +106,7 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     if (stopped.aborted || metadata?.source === "tasklist-sidecar" || metadata?.source === SOURCE) return
     if (turns.get(sessionID)?.requestID === messageID) return
     if (!turns.get(sessionID)?.finish) status.clear(sessionID)
-    forget(sessionID)
+    forget(sessionID, "new-request")
     turns.set(sessionID, {
       requestID: messageID, startedAt: Date.now(), controller: new AbortController(),
       pending: new Set(), edits: new Set(), model: options.model, reviewing: false,
@@ -152,8 +152,9 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
 
   await ctx.session.hook("experimental.step", ({ sessionID }) => {
     const turn = turns.get(sessionID)
-    if (turn?.reviewing) forget(sessionID)
+    if (turn?.reviewing) forget(sessionID, "resumed")
     else if (turn) {
+      status.background(sessionID, 0)
       turn.idle = undefined
       turn.succeededAt = undefined
     }
@@ -161,7 +162,9 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
   await ctx.session.hook("experimental.idle", ({ sessionID, background }) => {
     const turn = turns.get(sessionID)
     // A child can wake its parent again after a background shell. Only the parent's final idle counts.
-    if (turn && !turn.reviewing) turn.idle = background.length ? undefined : Date.now()
+    if (!turn || turn.reviewing) return
+    status.background(sessionID, background.length)
+    turn.idle = background.length ? undefined : Date.now()
   })
 
   async function deliver(sessionID: string, turn: Turn, evidence: Evidence, { findings, state }: ReviewResult) {
@@ -185,6 +188,11 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
     }
   }
 
+  async function hasBusyChild(sessionID: string) {
+    const children = await ctx.session.list({ parentID: sessionID })
+    return children.data.some(({ time }) => (time.busy ?? 0) > (time.idle ?? 0))
+  }
+
   async function complete(session: SessionInfo, turn: Turn, created: number) {
     const { id: sessionID, time: { idle } } = session
     if (!turn.tracker) return status.clear(sessionID)
@@ -201,13 +209,19 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
       models: async signal => (await ctx.model.list(undefined, { signal })).data,
       generate: (input, request) => ctx.experimental.generate.text(input, request),
       onAttempt: run.onAttempt,
-      changes: evidence.changes, lookup: evidence.lookup,
+      changes: evidence.changes,
+      lookup(request, deadline) {
+        run.advance("lookup")
+        return evidence.lookup(request, deadline)
+      },
     })
-    if (signal.aborted || !await within(signal, COMPARISON_TIMEOUT_MS, evidence.current)) return
-    const children = await ctx.session.list({ parentID: sessionID })
-    if (children.data.some(({ time }) => (time.busy ?? 0) > (time.idle ?? 0))) return
+    if (signal.aborted) return
+    run.advance("verify")
+    if (!await within(signal, COMPARISON_TIMEOUT_MS, evidence.current)) return run.finish("cancelled", [], "evidence")
+    if (await hasBusyChild(sessionID)) return run.finish("cancelled", [], "child")
     const current = await ctx.session.get({ sessionID })
-    if (!eligible(current, directory) || idleAt(current, turn, created) !== idle) return
+    if (!eligible(current, directory) || idleAt(current, turn, created) !== idle) return run.finish("cancelled", [], "resumed")
+    if (result.findings.length) run.advance("delivery")
     await deliver(sessionID, turn, evidence, result)
   }
 
@@ -254,12 +268,12 @@ export async function followTurns(ctx: Context, stopped: AbortSignal) {
         return
       case "session.inbox.enqueued":
         turn.pending.add(event.data.inboxID)
-        if (turn.reviewing) forget(sessionID)
+        if (turn.reviewing) forget(sessionID, "notice")
         return
       case "session.shell.started":
       case "session.execution.started":
       case "session.compaction.ended":
-        if (turn.idle !== undefined && event.created >= turn.idle) forget(sessionID)
+        if (turn.idle !== undefined && event.created >= turn.idle) forget(sessionID, "resumed")
         return
       case "session.execution.succeeded":
         return onSuccess(sessionID, turn, event.created)

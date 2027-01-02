@@ -144,7 +144,7 @@ test("the status follows a review and exposes only the findings queued for Build
   assert.deepEqual(completed.findings, [{ path, line: 1, rule: finding.rule, reason: finding.reason, fix: finding.fix }])
   assert.equal(app.calls.length, 1)
   assert.equal(app.notes.length, 1)
-  assert.deepEqual(app.updates, Array(5).fill({ name: "updated", data: { sessionID: app.session.id } }))
+  assert.deepEqual(app.updates, Array(7).fill({ name: "updated", data: { sessionID: app.session.id } }))
   await app.prompt("msg_followup", "clean-code-review")
   assert.deepEqual(await app.status(), completed)
   await app.prompt("msg_second")
@@ -188,7 +188,7 @@ test("history survives a new request and stores only the outcome and counts of a
   assert.ok(entry.finishedAt >= start && entry.finishedAt <= Date.now())
   assert.deepEqual(entry, {
     finishedAt: entry.finishedAt, durationMs: Math.round(completed.durationMs), model: "provider/model#low",
-    state: "findings", findingCount: 1, modelCalls: 2, tier: 0,
+    state: "findings", findingCount: 1, modelCalls: 2, tier: 0, fileCount: 1, addedLines: 10, lookups: 1,
   })
   assert.deepEqual([...app.saved.values()], [[entry]])
   assert.doesNotMatch(JSON.stringify([...app.saved]), /time\.js|Dead code|unused|msg_request|review-host-|ses_root/)
@@ -262,7 +262,7 @@ test("a cancelled model review is recorded once and a replaced pending edit leav
 })
 
 test("a new prompt preserves the cancelled model wait, not time spent on earlier calls", async t => {
-  const app = await host(t, { backups: [{ model: "other/light" }] })
+  const app = await host(t, { history: true, backups: [{ model: "other/light" }] })
   let now = 0
   t.mock.method(performance, "now", () => now)
   const waiting = Promise.withResolvers<void>()
@@ -285,6 +285,8 @@ test("a new prompt preserves the cancelled model wait, not time spent on earlier
   await review
   const result = await app.status()
   assert.equal(result.state, "cancelled")
+  assert.equal(result.cancelReason, "new-request")
+  assert.equal(result.history?.[0].cancelReason, "new-request")
   assert.deepEqual(result.attempts?.map(item => [item.outcome, item.durationMs]), [
     ["answered", 1_000], ["cancelled", 2_500],
   ])
@@ -406,6 +408,7 @@ test("only the status resolves worktree aliases to paths relative to the session
   await app.emit()
   const result = await app.status()
   assert.deepEqual(result.files, paths)
+  assert.deepEqual(result.additions, { [paths[0]]: 10, [paths[1]]: 10 })
   assert.equal(result.findings[0].path, paths[1])
   assert.match(app.calls[0].prompt, /tree2\/time\.js/)
   assert.doesNotMatch(app.calls[0].prompt, /second\/time\.js/)
@@ -457,6 +460,44 @@ test("a timeout during a follow-up sends the same evidence to one backup and del
   assert.equal(result.history?.[0].modelCalls, 3)
   assert.equal(result.history?.[0].tier, 1)
   assert.equal(app.notes.length, 1)
+})
+
+test("the dialog distinguishes lookups, the current model wait and delivery without showing the evidence", async t => {
+  const app = await host(t)
+  let now = 0
+  t.mock.method(performance, "now", () => now)
+  let looking: Status | undefined
+  let waiting: Status | undefined
+  let delivering: Status | undefined
+  app.ctx.permission.assert = async () => {
+    if (app.calls.length === 1) looking = await app.status()
+  }
+  app.ctx.experimental.generate.text = async input => {
+    app.calls.push(input)
+    if (app.calls.length === 1) {
+      now += 800
+      return { text: '{"lookups":[{"path":"time.js","start":1,"end":2}]}' }
+    }
+    now += 2_000
+    waiting = await app.status()
+    return { text: JSON.stringify({ findings: [finding] }) }
+  }
+  app.ctx.session.synthetic = async () => { delivering = await app.status() }
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  await app.emit()
+  assert.equal(looking?.phase, "lookup")
+  assert.equal(waiting?.phase, "model")
+  assert.equal(waiting?.callStartedMs, 800)
+  assert.equal(waiting?.durationMs, 2_800)
+  assert.equal(delivering?.phase, "delivery")
+  assert.deepEqual(delivering?.findings, [])
+  assert.doesNotMatch(JSON.stringify([looking, waiting, delivering]), /unused|Lookup result|Dead code/)
+  const result = await app.status()
+  assert.equal(result.lookups, 1)
+  assert.equal(result.phase, undefined)
+  assert.equal(result.callStartedMs, undefined)
 })
 
 test("a blocked cloud backup is not counted as a model call or a clean review", async t => {
@@ -712,7 +753,9 @@ test("a clean result with an override makes one model call after the background 
   await app.emit()
   assert.equal(app.calls.length, 0)
   assert.equal((await app.status()).state, "pending")
+  assert.equal((await app.status()).backgroundCount, 1)
   await app.run("experimental.step", { first: true })
+  assert.equal((await app.status()).backgroundCount, undefined)
   await app.idle()
   await app.emit()
   assert.deepEqual(app.calls.map(call => call.model), [{ providerID: "provider", id: "model", variant: "low" }])
@@ -870,7 +913,10 @@ test("a new request releases Build while an earlier permission check is still wa
   assert.deepEqual(app.calls, [])
 })
 
-for (const reason of ["changed code", "new request", "compaction", "reload", "busy child", "busy session", "queued notice"]) {
+for (const [reason, cause] of Object.entries({
+  "changed code": "evidence", "new request": "new-request", compaction: "resumed", reload: undefined,
+  "busy child": "child", "busy session": "resumed", "queued notice": "notice",
+})) {
   test(`a pending review cannot interrupt ${reason}`, async t => {
     const app = await host(t)
     const started = Promise.withResolvers<void>()
@@ -896,7 +942,11 @@ for (const reason of ["changed code", "new request", "compaction", "reload", "bu
     await pending
     assert.equal(app.calls.length, 1)
     assert.deepEqual(app.notes, [])
-    if (reason !== "reload") assert.equal((await app.status()).state, "cancelled")
+    if (cause) {
+      const result = await app.status()
+      assert.equal(result.state, "cancelled")
+      assert.equal(result.cancelReason, cause)
+    }
     if (reason === "new request") {
       await app.idle()
       await app.emit()
@@ -905,6 +955,21 @@ for (const reason of ["changed code", "new request", "compaction", "reload", "bu
     }
   })
 }
+
+test("a changed idle time cancels a note even if the host updates its session in place", async t => {
+  const app = await host(t)
+  await app.prompt()
+  await app.write()
+  await app.idle()
+  const created = Date.now() + 100
+  app.reply(async () => {
+    app.session.time.idle = created - 1
+    return { findings: [finding] }
+  })
+  await app.emit("session.execution.succeeded", {}, created)
+  assert.equal((await app.status()).cancelReason, "resumed")
+  assert.deepEqual(app.notes, [])
+})
 
 test("only the reviewer's own ask is turned into a silent refusal", async t => {
   const app = await host(t)

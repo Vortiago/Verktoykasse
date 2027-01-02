@@ -16,6 +16,16 @@ export function wasSent({ outcome }: Attempt) {
 
 export type Outcome = ReviewResult["state"] | "baseline" | "no-changes" | "delivery-failed"
 
+// Only these reasons can enter history. A provider error or a prompt must never become a reason.
+export const cancellation = {
+  "new-request": "A newer request started.",
+  evidence: "The files or read permissions changed.",
+  child: "A child session was still busy.",
+  resumed: "The session changed or resumed work.",
+  notice: "A new message entered the queue.",
+}
+export type CancelReason = keyof typeof cancellation
+
 export type HistoryEntry = {
   finishedAt: number
   durationMs: number
@@ -24,6 +34,10 @@ export type HistoryEntry = {
   modelCalls: number
   findingCount: number
   tier?: number
+  fileCount?: number
+  addedLines?: number
+  lookups?: number
+  cancelReason?: CancelReason
 }
 
 export interface Status {
@@ -33,11 +47,24 @@ export interface Status {
   route?: TierSummary[]
   durationMs: number
   remainingMs?: number
+  backgroundCount?: number
+  cancelReason?: CancelReason
+  phase?: "model" | "lookup" | "verify" | "delivery"
+  // Offset from the review start. The terminal and server need not share a clock.
+  callStartedMs?: number
+  lookups?: number
   files: string[]
+  additions?: Record<string, number>
   findings: Omit<Finding, "quote">[]
   historyEnabled?: boolean
   history?: HistoryEntry[]
   historyUnavailable?: boolean
+}
+
+export function reviewCounts({ additions, files, lookups }: Status) {
+  if (!additions) return {}
+  const addedLines = Object.values(additions).reduce((total, lines) => total + lines, 0)
+  return { fileCount: files.length, addedLines, lookups }
 }
 
 const text = { type: "string" } as const
@@ -45,7 +72,10 @@ const count = { type: "integer", minimum: 0 } as const
 const session = { type: "object", properties: { sessionID: text }, additionalProperties: false } as const
 const entry = {
   type: "object",
-  properties: { finishedAt: count, durationMs: count, state: text, model: text, modelCalls: count, findingCount: count, tier: count },
+  properties: {
+    finishedAt: count, durationMs: count, state: text, model: text, modelCalls: count, findingCount: count,
+    tier: count, fileCount: count, addedLines: count, lookups: count, cancelReason: text,
+  },
   required: ["finishedAt", "durationMs", "state", "model", "modelCalls", "findingCount"],
   additionalProperties: false,
 } as const
@@ -80,8 +110,10 @@ export const ReviewRPC = {
         type: "object",
         properties: {
           state: text, model: text, durationMs: { type: "number" }, remainingMs: { type: "number" },
+          backgroundCount: count, phase: text, callStartedMs: { type: "number" }, lookups: count, cancelReason: text,
           attempts: { type: "array", items: attempt },
           route: { type: "array", items: tier },
+          additions: { type: "object", additionalProperties: count },
           files: { type: "array", items: text }, findings: { type: "array", items: finding },
           historyEnabled: { type: "boolean" }, history: { type: "array", items: entry }, historyUnavailable: { type: "boolean" },
         },

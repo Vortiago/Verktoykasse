@@ -64,7 +64,14 @@ function withHistory(plugin: string) {
 }
 
 function reviewTerminal(t: TestContext, reply: Reply, configure = withReviewer) {
-  return isolated(t, configure, reply, async (home, env) => terminal(t, home, env, "Add the time helper."))
+  return isolated(t, configure, reply, async (home, env) => {
+    const host = terminal(t, home, env)
+    // OpenCode can submit --prompt before the local provider and reviewer finish loading.
+    await host.screen(/Build · build Test[\s\S]*review: on/)
+    host.press("Add the time helper.")
+    host.press("Enter")
+    return host
+  })
 }
 
 test("OpenCode loads each rule once, reviews after idle and queues one follow-up for Build", async t => {
@@ -243,8 +250,38 @@ test("the open review dialog shows a silent result in the session history", { sk
   mock.release()
   const done = await until(host.screen(/Review history \(UTC\)[\s\S]*clean[\s\S]*0 findings[\s\S]*fixture\/review#low[\s\S]*2 model calls/))
   assert.match(done, /\d{4}-\d{2}-\d{2} \d\d:\d\d:\d\d/)
+  assert.match(done, /1 model review · 0 local · 0 skipped · 0 cancelled · 0 incomplete/)
   assert.equal(mock.reviews.length, 2)
   assert.equal(mock.main.length, 2)
+})
+
+test("the idle dialog explains the threshold and the last local check after a discussion", { skip: !hasTerminal }, async t => {
+  let steps = 0
+  let reviews = 0
+  const { host, until } = await reviewTerminal(t, async input => {
+    if (input.model === "review") reviews++
+    if (input.tools?.length && ++steps === 1) return shell(`echo 'one()' > ${FILE}`)
+    return { content: "Done." }
+  }, withHistory)
+  const local = await until(host.screen(/review: local/))
+  host.click(local, "review: local")
+  const checked = await until(host.screen(/Local check only/))
+  assert.match(checked, /1 added line is below the 10-line threshold/)
+  assert.match(checked, /No model used/)
+  host.press("Escape")
+  await until(host.screen(/^(?![\s\S]*Clean-code review)[\s\S]*review: local/))
+  host.press("Explain the change.")
+  host.press("Enter")
+  const ready = await until(host.screen(/review: on/))
+  host.click(ready, "review: on")
+  const idle = await until(host.screen(/Review history \(UTC\)/))
+  assert.match(idle, /Last result: Local check only/)
+  assert.match(idle, /0 model reviews · 1 local · 0 skipped · 0 cancelled · 0 incomplete/)
+  assert.match(idle, /Model review starts at 10 added lines/)
+  assert.match(idle, /1 file · 1 added line/)
+  assert.match(idle, /No model used · 0 model calls/)
+  assert.doesNotMatch(idle, /Files in review|src\/time\.js:1|Model review complete/)
+  assert.equal(reviews, 0)
 })
 
 test("the terminal separates the configured route from the model that answered", { skip: !hasTerminal }, async t => {
@@ -271,13 +308,39 @@ test("the terminal separates the configured route from the model that answered",
   const running = await until(host.screen(/review: B1/))
   host.click(running, "review:")
   const dialog = await until(host.screen(/Running: Backup 1/))
+  assert.match(dialog, /This call: \d+(\.\d+)?(ms|s) · 5m limit across calls and lookups · No further backup/)
   assert.match(dialog, /Primary: fixture\/review#low · 1s/)
   assert.match(dialog, /Backup 1: fixture\/build · 5m/)
   assert.match(dialog, /Primary · fixture\/review#low · timed out/)
+  assert.ok(dialog.indexOf("Running: Backup 1") < dialog.indexOf("Model route"))
   answer.resolve()
   const done = await until(host.screen(/Used: Backup 1 · fixture\/build[\s\S]*Review history \(UTC\)[\s\S]*Backup 1 · fixture\/build · 2 model calls/))
   assert.match(done, /No findings in the reviewed lines/)
+  assert.doesNotMatch(done, /This call:|Waiting for a reply/)
   assert.deepEqual(requests, ["review", "build"])
+})
+
+test("a short terminal keeps the result visible while scrolling to history and back", { skip: !hasTerminal }, async t => {
+  const mock = model([])
+  mock.release()
+  const { host, until } = await reviewTerminal(t, mock.reply, withHistory)
+  const complete = await until(host.screen(/review: ✓/))
+  host.click(complete, "review:")
+  await until(host.screen(/Review history \(UTC\)/))
+  host.resize(72, 19)
+  const top = await until(host.screen(/↑↓ Scroll/))
+  assert.match(top, /Model review complete/)
+  assert.match(top, /Used: Primary · fixture\/review#low/)
+  assert.doesNotMatch(top, /Review history \(UTC\)/)
+  host.press("End")
+  const bottom = await until(host.screen(/Review history \(UTC\)/))
+  assert.match(bottom, /Model review complete/)
+  assert.match(bottom, /2 model calls · 3 lookups/)
+  host.press("Home")
+  await until(host.screen(/No findings in the reviewed lines/))
+  host.press("Escape")
+  await until(host.screen(/^(?![\s\S]*Clean-code review)[\s\S]*review: ✓/))
+  assert.equal(mock.reviews.length, 2)
 })
 
 test("the terminal shows pending edits until Build finishes and updates the open dialog", { skip: !hasTerminal }, async t => {
@@ -312,7 +375,7 @@ test("a custom primary agent shows its running review and delivery in the termin
   const { host, until } = await isolated(t, plugin => ({
     ...withReviewer(plugin), agents: { plan: { disabled: true }, writer: { mode: "primary" } },
   }), mock.reply, async (home, env) => terminal(t, home, env))
-  await until(host.screen(/Build · build/))
+  await until(host.screen(/Build · build[\s\S]*review: on/))
   host.press("BTab")
   await until(host.screen(/writer · build/i))
   host.press("Add the time helper.")
@@ -321,12 +384,18 @@ test("a custom primary agent shows its running review and delivery in the termin
   assert.match(running, /writer/i)
   host.click(running, "review:")
   const details = await until(host.screen(/Reviewing the added lines/))
+  assert.match(details, /Clean-code review · writer/i)
+  assert.match(details, /History is off/)
   assert.match(details, /fixture\/review#low/)
-  assert.match(details, /src\/time\.js/)
+  assert.match(details, /Waiting for a reply/)
+  assert.match(details, /1 file · 10 added lines · 1 model call · 0 of 3 lookups/)
+  assert.match(details, /\+10\s+src\/time\.js/)
   mock.release()
   await until(mock.done)
   const finished = await until(host.screen(/Suggested fix: Remove it./))
   assert.match(finished, /Sent to the agent for verification/)
+  assert.match(finished, /1 file · 10 added lines · 2 model calls · 3 of 3 lookups/)
+  assert.match(finished, /1 finding queued/)
   assert.match(finished, /src\/time\.js:1/)
   assert.match(finished, /Dead code/)
   host.press("Escape")

@@ -11,14 +11,13 @@ export const hasTerminal = spawnSync("tmux", ["-V"]).status === 0
 const FRAME_TIMEOUT_MS = 10_000
 const FRAME_INTERVAL_MS = 100
 
-export function terminal(t: TestContext, home: string, env: NodeJS.ProcessEnv, prompt?: string) {
+export function terminal(t: TestContext, home: string, env: NodeJS.ProcessEnv) {
   const options = {
     cwd: home, env: { ...env, SHELL: "/bin/sh", LANG: "C.UTF-8", TERM: "xterm-256color" }, encoding: "utf8" as const,
   }
   const socket = ["-S", join(home, "test.sock"), "-f", "/dev/null"]
   const tmux = (...args: string[]) => execFileSync("tmux", [...socket, ...args], options)
-  const args = prompt ? ["--prompt", prompt] : []
-  tmux("new-session", "-d", "-x", "156", "-y", "42", "opencode", "--standalone", ...args)
+  tmux("new-session", "-d", "-x", "156", "-y", "42", "opencode", "--standalone")
   t.after(() => { spawnSync("tmux", [...socket, "kill-server"], options) })
 
   async function screen(pattern: RegExp) {
@@ -39,5 +38,9 @@ export function terminal(t: TestContext, home: string, env: NodeJS.ProcessEnv, p
     tmux("send-keys", "-l", `\x1b[<0;${position}M\x1b[<0;${position}m`)
   }
 
-  return { screen, click, press: (key: string) => tmux("send-keys", key) }
+  return {
+    screen, click,
+    press: (key: string) => tmux("send-keys", key),
+    resize: (columns: number, rows: number) => tmux("resize-window", "-x", String(columns), "-y", String(rows)),
+  }
 }

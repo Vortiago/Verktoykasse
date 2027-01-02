@@ -32,11 +32,26 @@ Remove the plugin entry to stop background review. The rules stay installed.
 Click the review status in the terminal or choose **Show clean-code review**
 from the command palette. Opening the dialog makes no model call.
 
+The header shows the current agent, review step and elapsed time.
+It stays visible while you scroll with the arrow keys or mouse.
+Use `Home` or `End` for a long review. Press `Esc` to close.
+
+- **Pending:** see whether the reviewer is waiting for the agent or background
+  tasks. The review clock starts after the file comparison.
+- **In progress:** distinguish a model wait from a lookup, a final file check
+  or delivery. **This call** measures the current wait, not generation progress.
+- **Result:** see eligible files, added lines, model calls and lookups.
+  The file list shows additions per file. An incomplete review can cover
+  fewer lines than this list shows.
+- **Findings:** inspect the file, line, rule, reason and suggested fix.
+  A queued note does not mean the agent has applied a fix.
+- **Idle:** check the review thresholds and, with history enabled, the last result.
+
 **Primary** and **Backup** show the configured models, timeouts and schedule.
 **Running** identifies the current request. **Used** identifies the model
-that answered. The attempt list shows timeouts, rejected routes, elapsed time
-and token counts when available. OpenCode 2.6.7 returns text without token counts.
-The dialog also lists reviewed files and findings queued for the agent.
+that answered. **Last request** identifies a failed or cancelled call.
+**Attempts** shows timeouts, rejected routes, elapsed time and token counts
+when available. OpenCode 2.6.7 returns text without token counts.
 
 | Status | Meaning |
 | --- | --- |
@@ -71,10 +86,14 @@ see **Review history (UTC)** in the review dialog. The newest result appears
 first. OpenCode stores the last 20 results per top-level session at that location.
 They survive new requests and plugin reloads.
 
-Each row shows the finish time, duration, outcome, last model used, model calls
-and number of findings queued for the agent. A model call counts when the reviewer
-requests it, even if the request times out. A local check makes zero model
-calls. A failed baseline also shows zero calls. Pending edits alone add no row.
+The summary counts completed model reviews, local checks, skips, cancellations
+and incomplete reviews separately. A timeout counts as a model call, not a
+completed review. The reviewer does not count requests blocked before dispatch.
+
+Each row shows the finish time, duration, outcome, last model used and call
+count. When available, it includes file, line and lookup counts. A cancellation
+can show why the reviewer stopped, for example a new request or changed files.
+Other rows show how many findings the reviewer queued. Pending edits alone add no row.
 
 The history omits filenames, source, prompts, replies, error details and finding
 text. Turning history off hides saved rows and stops further reads and writes.
@@ -106,6 +125,9 @@ choose a separate reviewer, edit the entry in `plugins` in `opencode.jsonc`:
 | `schedule` | none | Time windows that replace the primary model. |
 | `allowedProviders` | no extra restriction | Exact provider IDs. Use only your local providers for local-only review. |
 | `history` | `false` | Set to `true` to keep review summaries in OpenCode plugin storage. |
+
+The reviewer rejects unknown options at setup. This prevents a misspelt
+provider restriction from silently allowing a request.
 
 **Choose a provider you trust with the project's source.** A fixed model
 receives code even when the primary agent uses a different provider. The reviewer receives

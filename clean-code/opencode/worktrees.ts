@@ -224,14 +224,15 @@ function excerpt(source: string, start: number, end: number) {
 
 function evidenceFor(trees: Tree[], signal: AbortSignal, sessionRoot?: string) {
   const changes: Changes = {}
-  const paths = new Map<string, { absolute: string, display: string }>()
+  const paths = new Map<string, { absolute: string, display: string, addedLines: number }>()
   const prefix = (index: number) => trees.length > 1 ? `tree${index + 1}/` : ""
   trees.forEach(({ root, changes: local }, index) => {
     for (const [path, change] of Object.entries(local)) {
       const alias = prefix(index) + path
       const absolute = join(root, path)
       changes[alias] = change
-      paths.set(alias, { absolute, display: sessionRoot ? relative(sessionRoot, absolute) : path })
+      const display = sessionRoot ? relative(sessionRoot, absolute) : path
+      paths.set(alias, { absolute, display, addedLines: Object.keys(change.added).length })
     }
   })
 

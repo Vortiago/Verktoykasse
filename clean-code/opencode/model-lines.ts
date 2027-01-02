@@ -1,6 +1,7 @@
 // The configured schedule can change after a review. Only its attempts say which model ran.
 import type { Attempt } from "../sidecar-core/model-run.ts"
 import { plain, wasSent, type HistoryEntry, type Status } from "./rpc.ts"
+import { elapsed } from "./review-summary.ts"
 
 const outcome: Record<Attempt["outcome"], string> = {
   running: "waiting for a reply",
@@ -22,20 +23,20 @@ function limit(ms: number) {
   return `${ms}ms`
 }
 
-function attemptLabel(item: Attempt) {
+export function attemptLabel(item: Attempt) {
   const window = item.window ? ` · window ${item.window}` : ""
-  const duration = item.outcome === "running" ? "" : ` · ${(item.durationMs / 1_000).toFixed(1)}s`
+  const duration = item.outcome === "running" || !wasSent(item) ? "" : ` · ${elapsed(item.durationMs)}`
   const usage = item.inputTokens === undefined && item.outputTokens === undefined
     ? item.outcome === "answered" ? " · tokens not reported" : ""
     : ` · ${item.inputTokens ?? "?"} in / ${item.outputTokens ?? "?"} out`
   return `${tierName(item.tier)} · ${plain(item.model)} · ${outcome[item.outcome]}${window}${duration}${usage}`
 }
 
-export function modelLines({ route, attempts = [], state, model }: Status) {
+export function configuredModels({ route, attempts = [], model }: Status) {
   if (!route) return [`Model: ${plain(model)}`]
   const lines: string[] = []
+  const session = attempts[0]?.window ? "session" : attempts[0]?.model ?? model
   for (const [index, tier] of route.entries()) {
-    const session = attempts[0]?.window ? "session" : attempts[0]?.model ?? model
     const name = tier.model === "session" ? session : tier.model
     const active = tier.windows && !tier.window ? " · default now" : ""
     lines.push(`${tierName(index)}: ${plain(name)} · ${limit(tier.timeoutMs)}${active}`)
@@ -45,14 +46,23 @@ export function modelLines({ route, attempts = [], state, model }: Status) {
     })
   }
   if (route.length === 1) lines.push("Backup: not configured")
-  const last = attempts.findLast(wasSent)
-  if (!last) {
-    lines.push(["pending", "running", "overdue"].includes(state) ? "No model call yet" : "No model used")
-  } else if (last.outcome === "answered" || last.outcome === "running") {
-    const label = last.outcome === "running" ? "Running" : "Used"
-    lines.push(`${label}: ${tierName(last.tier)} · ${plain(last.model)}`)
-  }
-  return [...lines, ...attempts.map(attemptLabel)]
+  return lines
+}
+
+export function actualModel({ route, attempts, state }: Status) {
+  if (!route || state === "idle") return
+  const last = attempts?.findLast(wasSent)
+  if (!last) return ["pending", "running", "overdue"].includes(state) ? "No model call yet" : "No model used"
+  const label = last.outcome === "running" ? "Running" : last.outcome === "answered" ? "Used" : "Last request"
+  return `${label}: ${tierName(last.tier)} · ${plain(last.model)}`
+}
+
+export function modelWait({ route, attempts, callStartedMs, durationMs }: Status) {
+  const call = attempts?.at(-1)
+  if (!route || call?.outcome !== "running" || callStartedMs === undefined) return
+  const next = route[call.tier + 1] ? `On timeout: ${tierName(call.tier + 1)}` : "No further backup"
+  const budget = limit(route[call.tier].timeoutMs)
+  return `This call: ${elapsed(durationMs - callStartedMs)} · ${budget} limit across calls and lookups · ${next}`
 }
 
 export function historyModel(entry: HistoryEntry) {

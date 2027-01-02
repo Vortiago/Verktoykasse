@@ -5,17 +5,54 @@ import { reviewHistory } from "./history.ts"
 import { describeRoute, modelName, type Model, type Profile } from "../sidecar-core/model-profile.ts"
 import type { Attempt } from "../sidecar-core/model-run.ts"
 import { eligible } from "./permissions.ts"
-import { ReviewRPC, wasSent, type Outcome, type Status } from "./rpc.ts"
+import { ReviewRPC, reviewCounts, wasSent, type CancelReason, type Outcome, type Status } from "./rpc.ts"
 
 // Sessions can remain unarchived for the lifetime of the server.
 const MAX_RESULTS = 64
 // History must not hold up live details for more than one tick of the review clock.
 const HISTORY_TIMEOUT_MS = 1_000
 
-export type Finish = (state: Outcome, findings?: Status["findings"]) => void
+export type Finish = (state: Outcome, findings?: Status["findings"], cancelReason?: CancelReason) => void
 type Active = { sessionID: string, status: Status, started?: number }
 
 type Options = { model?: Model, timeoutMs: number, history: boolean, profile: Profile }
+
+function trackActivity(status: Status, started: number, notify: () => void) {
+  function onAttempt(attempt: Attempt) {
+    const attempts = [...(status.attempts ?? [])]
+    if (attempts.at(-1)?.outcome === "running") attempts.pop()
+    attempts.push(attempt)
+    status.attempts = attempts
+    if (attempt.outcome === "running") {
+      status.phase = "model"
+      status.callStartedMs = performance.now() - started
+      status.model = attempt.model
+    } else {
+      delete status.phase
+      delete status.callStartedMs
+    }
+    notify()
+  }
+
+  function advance(phase: "lookup" | "verify" | "delivery") {
+    status.phase = phase
+    if (phase === "lookup") status.lookups = (status.lookups ?? 0) + 1
+    notify()
+  }
+
+  // A new prompt finishes the review before the provider receives its abort signal.
+  function stop() {
+    const last = status.attempts?.at(-1)
+    if (last?.outcome === "running" && status.callStartedMs !== undefined) {
+      last.outcome = "cancelled"
+      last.durationMs = Math.round(performance.now() - started - status.callStartedMs)
+    }
+    delete status.phase
+    delete status.callStartedMs
+  }
+
+  return { onAttempt, advance, stop }
+}
 
 export async function registerStatus(ctx: Context, stopped: AbortSignal, options: Options) {
   const active = new Map<string, Active>()
@@ -67,6 +104,7 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
     history?.append(sessionID, {
       finishedAt: Date.now(), durationMs: Math.round(result.durationMs), state: result.state,
       model: result.model, modelCalls: sent.length, tier: sent.at(-1)?.tier, findingCount: result.findings.length,
+      ...reviewCounts(result), cancelReason: result.cancelReason,
     })
     if (owner && active.get(sessionID) !== owner) {
       if (history) notify(sessionID)
@@ -102,47 +140,43 @@ export async function registerStatus(ctx: Context, stopped: AbortSignal, options
     }, { once: true })
   }
 
-  function start(sessionID: string, model: Model | undefined, paths: ReadonlyMap<string, { display: string }>) {
-    const files = Array.from(paths.values(), path => path.display)
-    const status: Status = { ...idle, state: "running", model: modelName(model), files }
+  function start(sessionID: string, model: Model | undefined, paths: ReadonlyMap<string, { display: string, addedLines: number }>) {
+    const additions = Object.fromEntries(Array.from(paths.values(), path => [path.display, path.addedLines]))
+    const status: Status = { ...idle, state: "running", model: modelName(model), files: Object.keys(additions), additions, lookups: 0 }
     const started = performance.now()
     const review = show(sessionID, status, started)
     unfinished.add(review)
-    let requestStarted = started
-    function onAttempt(attempt: Attempt) {
-      if (!unfinished.has(review)) return
-      const attempts = [...(review.status.attempts ?? [])]
-      if (attempts.at(-1)?.outcome === "running") attempts.pop()
-      attempts.push(attempt)
-      if (attempt.outcome === "running") {
-        requestStarted = performance.now()
-        review.status.model = attempt.model
-      }
-      review.status.attempts = attempts
-      notify(sessionID)
-    }
-    const finish: Finish = (state, findings = []) => {
+    const activity = trackActivity(status, started, () => notify(sessionID))
+    const finish: Finish = (state, findings = [], cancelReason) => {
       if (!unfinished.delete(review)) return
-      const last = review.status.attempts?.at(-1)
-      // A new prompt finishes the review before the provider receives its abort signal.
-      if (last?.outcome === "running") {
-        last.outcome = "cancelled"
-        last.durationMs = Math.round(performance.now() - requestStarted)
-      }
+      activity.stop()
       remember(sessionID, {
-        ...review.status, state, durationMs: performance.now() - started,
+        ...review.status, state, durationMs: performance.now() - started, ...(cancelReason && { cancelReason }),
         findings: findings.map(({ path, line, rule, reason, fix }) => ({
           path: paths.get(path)?.display ?? path, line, rule, reason, fix,
         })),
       }, review)
     }
-    return { finish, onAttempt }
+    return {
+      finish,
+      onAttempt(attempt: Attempt) {
+        if (unfinished.has(review)) activity.onAttempt(attempt)
+      },
+      advance: activity.advance,
+    }
   }
 
   return {
     pending,
     start,
     clear,
+    background(sessionID: string, count: number) {
+      const review = active.get(sessionID)
+      if (review?.status.state !== "pending" || (review.status.backgroundCount ?? 0) === count) return
+      if (count) review.status.backgroundCount = count
+      else delete review.status.backgroundCount
+      notify(sessionID)
+    },
     removeHistory(sessionID: string) {
       for (const review of unfinished) {
         if (review.sessionID === sessionID) unfinished.delete(review)

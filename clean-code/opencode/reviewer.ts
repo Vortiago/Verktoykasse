@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs"
 import { modelAt, type Model, type Profile } from "../sidecar-core/model-profile.ts"
 import { modelRun, RouteError, type RunOptions } from "../sidecar-core/model-run.ts"
+import { MAX_FINDINGS, MAX_LOOKUPS, MAX_ROUNDS, MIN_ADDED_LINES } from "./limits.ts"
 
 export interface Change {
   added: Record<number, string>
@@ -34,14 +35,9 @@ interface Review extends Pick<RunOptions, "signal" | "models" | "onAttempt"> {
 }
 
 const RULES = readFileSync(new URL("../clean-code-rules.md", import.meta.url), "utf8")
-const MIN_ADDED_LINES = 10
-const MAX_FINDINGS = 5
 const MAX_DIFF_CHARS = 100_000
-const MAX_LOOKUPS = 3
 const MAX_LINES = 80
 const MAX_EXCERPT_CHARS = 8_000
-// One search, one read of its caller, and the verdict.
-const MAX_ROUNDS = 3
 
 const INSTRUCTIONS = `Review only the added lines (+number) against the clean-code rules.
 Each finding wakes the primary agent. Report only clear violations with a specific, local, behaviour-preserving fix.

@@ -62,6 +62,14 @@ test("invalid stored records cannot inject text or fields into the status", asyn
   assert.deepEqual(history, [entry])
 })
 
+test("cancelled history cannot display an arbitrary reason from storage", async () => {
+  const storage = store()
+  const cancelled = { ...entry, state: "cancelled" }
+  storage.get = async () => [{ ...cancelled, cancelReason: "private error", addedLines: 12, fileCount: -1, lookups: 2 }]
+  const { history } = await reviewHistory(storage, location).read("ses_1")
+  assert.deepEqual(history, [cancelled])
+})
+
 test("storage errors expose no details and do not poison the next save", async t => {
   const storage = store()
   const history = reviewHistory(storage, location)

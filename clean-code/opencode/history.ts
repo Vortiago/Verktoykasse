@@ -1,6 +1,6 @@
 // Only the current session can read its review summaries. Source and findings stay in memory.
 import { createHash } from "node:crypto"
-import { plain, type HistoryEntry, type Outcome } from "./rpc.ts"
+import { cancellation, plain, type HistoryEntry, type Outcome } from "./rpc.ts"
 
 // Cap each session's storage and the number of rows in one dialog.
 const MAX_ENTRIES = 20
@@ -25,12 +25,18 @@ function count(value: unknown): value is number {
 
 function parse(value: unknown): HistoryEntry | undefined {
   if (!value || typeof value !== "object") return
-  const { finishedAt, durationMs, state, model, modelCalls, findingCount, tier } = value as Partial<HistoryEntry>
+  const { finishedAt, durationMs, state, model, modelCalls, findingCount, tier, cancelReason,
+    fileCount, addedLines, lookups } = value as Partial<HistoryEntry>
   if (!count(finishedAt) || !Number.isFinite(new Date(finishedAt).getTime()) || !count(durationMs)) return
   if (!state || !outcomes.has(state) || !count(modelCalls) || !count(findingCount)) return
   if (typeof model !== "string" || !model || plain(model) !== model) return
-  const entry = { finishedAt, durationMs, state, model, modelCalls, findingCount }
-  return count(tier) && tier <= 2 ? { ...entry, tier } : entry
+  const entry: HistoryEntry = { finishedAt, durationMs, state, model, modelCalls, findingCount }
+  if (count(tier) && tier <= 2) entry.tier = tier
+  if (state === "cancelled" && typeof cancelReason === "string" && Object.hasOwn(cancellation, cancelReason)) {
+    entry.cancelReason = cancelReason
+  }
+  if (count(fileCount) && count(addedLines) && count(lookups)) Object.assign(entry, { fileCount, addedLines, lookups })
+  return entry
 }
 
 export function reviewHistory(storage: Storage, location: { directory: string, workspaceID?: string }) {
