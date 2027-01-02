@@ -14,6 +14,15 @@ const CONTENT = [QUOTE, ...Array.from({ length: 9 }, (_, n) => `show(${n});`)].j
 const FILE = "src/time.js"
 const FINDING = { path: FILE, line: 1, quote: QUOTE, rule: "Dead code", reason: "Unused.", fix: "Remove it." }
 
+// OpenCode 2.6.7 starts with the default dark theme in an empty test home.
+const DARK_THEME = {
+  muted: [128, 128, 128],
+  amber: [245, 167, 66],
+  white: [255, 255, 255],
+  green: [158, 231, 122],
+  red: [239, 108, 108],
+}
+
 function write(request: Request, file: string) {
   const path = `${WORKTREE}/${file}`
   const patchText = `*** Begin Patch\n*** Add File: ${path}\n+${CONTENT.replaceAll("\n", "\n+")}\n*** End Patch`
@@ -264,6 +273,7 @@ test("the idle dialog explains the threshold and the last local check after a di
     return { content: "Done." }
   }, withHistory)
   const local = await until(host.screen(/review: local/))
+  assert.deepEqual(host.foreground("review: local"), DARK_THEME.muted)
   host.click(local, "review: local")
   const checked = await until(host.screen(/Local check only/))
   assert.match(checked, /1 added line is below the 10-line threshold/)
@@ -273,6 +283,7 @@ test("the idle dialog explains the threshold and the last local check after a di
   host.press("Explain the change.")
   host.press("Enter")
   const ready = await until(host.screen(/review: on/))
+  assert.deepEqual(host.foreground("review: on"), DARK_THEME.muted)
   host.click(ready, "review: on")
   const idle = await until(host.screen(/Review history \(UTC\)/))
   assert.match(idle, /Last result: Local check only/)
@@ -306,6 +317,7 @@ test("the terminal separates the configured route from the model that answered",
     } }],
   }))
   const running = await until(host.screen(/review: B1/))
+  assert.deepEqual(host.foreground("review: B1"), DARK_THEME.white)
   host.click(running, "review:")
   const dialog = await until(host.screen(/Running: Backup 1/))
   assert.match(dialog, /This call: \d+(\.\d+)?(ms|s) · 5m limit across calls and lookups · No further backup/)
@@ -343,17 +355,21 @@ test("a short terminal keeps the result visible while scrolling to history and b
   assert.equal(mock.reviews.length, 2)
 })
 
-test("the terminal shows pending edits until Build finishes and updates the open dialog", { skip: !hasTerminal }, async t => {
+test("the terminal updates the open dialog and replaces a green result when a new edit is pending", { skip: !hasTerminal }, async t => {
   const mock = model([])
   const finish = Promise.withResolvers<void>()
+  const next = Promise.withResolvers<void>()
   t.after(() => finish.resolve())
+  t.after(() => next.resolve())
   t.after(() => mock.release())
   const reply = async (input: Request) => {
     if (input.tools?.length && mock.main.length === 1) await finish.promise
+    if (input.tools?.length && mock.main.length === 3) await next.promise
     return mock.reply(input)
   }
   const { host, until } = await reviewTerminal(t, reply)
   const pending = await until(host.screen(/review: pending/))
+  assert.deepEqual(host.foreground("review: pending"), DARK_THEME.amber)
   host.click(pending, "review: pending")
   const waiting = await until(host.screen(/Waiting for the agent/))
   assert.match(waiting, /fixture\/review#low/)
@@ -365,8 +381,21 @@ test("the terminal shows pending edits until Build finishes and updates the open
   mock.release()
   await until(host.screen(/No findings in the reviewed lines/))
   host.press("Escape")
-  await until(host.screen(/review: ✓/))
+  await until(host.screen(/^(?![\s\S]*Clean-code review)[\s\S]*review: ✓/))
+  assert.deepEqual(host.foreground("review: ✓"), DARK_THEME.green)
+  host.press("Add another helper.")
+  host.press("Enter")
+  await until(host.screen(/review: pending/))
+  assert.deepEqual(host.foreground("review: pending"), DARK_THEME.amber)
   assert.equal(mock.reviews.length, 2)
+})
+
+test("an unusable verdict has a red warning, not the colour of pending work", { skip: !hasTerminal }, async t => {
+  const mock = model([])
+  const { host, until } = await reviewTerminal(t, async input =>
+    input.model === "review" ? { content: "not a verdict" } : mock.reply(input))
+  await until(host.screen(/review: ⚠/))
+  assert.deepEqual(host.foreground("review: ⚠"), DARK_THEME.red)
 })
 
 test("a custom primary agent shows its running review and delivery in the terminal", { skip: !hasTerminal }, async t => {
@@ -382,6 +411,7 @@ test("a custom primary agent shows its running review and delivery in the termin
   host.press("Enter")
   const running = await until(host.screen(/review: [1-9]\d*s/))
   assert.match(running, /writer/i)
+  assert.deepEqual(host.foreground("review:"), DARK_THEME.white)
   host.click(running, "review:")
   const details = await until(host.screen(/Reviewing the added lines/))
   assert.match(details, /Clean-code review · writer/i)
@@ -399,7 +429,10 @@ test("a custom primary agent shows its running review and delivery in the termin
   assert.match(finished, /src\/time\.js:1/)
   assert.match(finished, /Dead code/)
   host.press("Escape")
-  await until(host.screen(/review: 1 finding/))
+  const posted = await until(host.screen(/^(?![\s\S]*Close · esc)[\s\S]*review: 1 finding/))
+  assert.deepEqual(host.foreground("review: 1 finding"), DARK_THEME.green)
+  host.click(posted, "review:")
+  await until(host.screen(/1 finding queued[\s\S]*Suggested fix: Remove it\./))
   assert.equal(mock.reviews.length, 2)
 })
 

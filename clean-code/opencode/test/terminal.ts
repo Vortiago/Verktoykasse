@@ -32,14 +32,24 @@ export function terminal(t: TestContext, home: string, env: NodeJS.ProcessEnv) {
 
   function click(contents: string, label: string) {
     const rows = contents.split("\n")
-    const row = rows.findIndex(line => line.includes(label))
+    // The note in the transcript also contains "review:". The footer is below it.
+    const row = rows.findLastIndex(line => line.includes(label))
     assert.ok(row >= 0)
     const position = `${rows[row].indexOf(label) + 2};${row + 1}`
     tmux("send-keys", "-l", `\x1b[<0;${position}M\x1b[<0;${position}m`)
   }
 
+  function foreground(label: string) {
+    const line = tmux("capture-pane", "-ep").split("\n").findLast(row => row.includes(label))
+    assert.ok(line, `expected ${label} in the isolated terminal`)
+    const before = line.slice(0, line.indexOf(label))
+    const rgb = [...before.matchAll(/\x1b\[(?:\d+;)*?38;2;(\d+);(\d+);(\d+)[;m]/g)].at(-1)
+    assert.ok(rgb, `expected a true-colour foreground before ${label}, got ${JSON.stringify(before)}`)
+    return rgb.slice(1).map(Number)
+  }
+
   return {
-    screen, click,
+    screen, click, foreground,
     press: (key: string) => tmux("send-keys", key),
     resize: (columns: number, rows: number) => tmux("resize-window", "-x", String(columns), "-y", String(rows)),
   }

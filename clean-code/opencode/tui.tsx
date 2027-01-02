@@ -7,7 +7,7 @@ import { plain, type HistoryEntry, type Status } from "./rpc.ts"
 import { MAX_FINDINGS, MAX_LOOKUPS, MAX_ROUNDS, MIN_ADDED_LINES } from "./limits.ts"
 import { actualModel, attemptLabel, configuredModels, historyModel, modelWait } from "./model-lines.ts"
 import { coverage, elapsed, explanation, headline, historyLine, historySummary, lastResult } from "./review-summary.ts"
-import { countLabel, label, warning, watchReview } from "./status-line.ts"
+import { countLabel, footerTone, label, warning, watchReview } from "./status-line.ts"
 
 function click(action: () => void) {
   return (event: MouseEvent) => {
@@ -246,19 +246,17 @@ function Indicator(props: { sessionID?: string }) {
     }],
   }))
 
-  const colour = () => {
+  function colour(current: Status) {
     const text = context.theme.text
-    const current = status()
-    if (!current || hovered()) return text.base
-    if (warning(current.state) || current.findings.length) return text.feedback.warning.base
-    if (current.state === "clean") return text.feedback.success.base
-    return current.state === "pending" || current.state === "running" ? text.base : text.muted
+    const tone = footerTone(current)
+    return tone === "base" || tone === "muted" ? text[tone] : text.feedback[tone].base
   }
   return (
     <Show when={status()}>
       {(value: () => Status) => (
         <text
-          fg={colour()} selectable={false} wrapMode="none" flexShrink={value().state === "pending" ? 0 : 1}
+          fg={colour(value())} bg={hovered() ? context.theme.background.raised.high : undefined}
+          selectable={false} wrapMode="none" flexShrink={value().state === "pending" ? 0 : 1}
           onMouseOver={() => setHovered(true)} onMouseOut={() => setHovered(false)} onMouseUp={click(open)}
         >{label(value(), dimensions().width)}</text>
       )}

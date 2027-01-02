@@ -11,6 +11,15 @@ export function warning(state: Status["state"]) {
   return ["failed", "delivery-failed", "route-error", "timeout", "invalid", "baseline", "partial", "overdue"].includes(state)
 }
 
+export function footerTone({ state, findings }: Status) {
+  if (warning(state)) return "error"
+  if (state === "pending") return "warning"
+  if (state === "running") return "base"
+  if (state === "clean") return "success"
+  if (findings.length && (state === "findings" || state === "local")) return "success"
+  return "muted"
+}
+
 export function countLabel(count: number, noun: string) {
   return `${count} ${noun}${count === 1 ? "" : "s"}`
 }

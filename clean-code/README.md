@@ -32,6 +32,31 @@ Remove the plugin entry to stop background review. The rules stay installed.
 Click the review status in the terminal or choose **Show clean-code review**
 from the command palette. Opening the dialog makes no model call.
 
+The footer uses your theme. These colours apply to the default dark theme.
+New pending edits turn a green result amber again.
+
+| Status | Colour | Meaning |
+| --- | --- | --- |
+| `review: on` | Muted | The plugin is ready. No review result is available for this request. |
+| `review: pending` | Amber | The reviewer waits for the agent and its background tasks to finish. |
+| `review: skipped` | Muted | The comparison found no eligible additions. Neither check ran. |
+| `review: 34s` | White | The review has run for 34 seconds, including time in the model queue. |
+| `review: B1 · 34s` | White | The first backup is active. The clock includes time on the primary. `B2` indicates the second backup. |
+| `review: ✓` | Green | The model and local check finished with no findings in the reviewed lines. |
+| `review: local` | Muted | Only the local comment check ran. It found nothing. |
+| `review: 2 findings` | Green | The plugin queued two findings for the agent to verify. |
+| `review: cancelled` | Muted | The request stopped or the session or files changed during the review. |
+| `review: ⚠` | Red | A check failed, timed out or was incomplete. The warning stays red even if the plugin queued a finding. |
+
+The first successful `edit`, `write` or `patch` in a tracked Git worktree
+sets `pending`. The plugin checks eligibility and detects shell changes
+when the agent finishes. The timer and file list appear only when a review starts.
+
+To leave room for Auto Mode, the status bar shows `review…` at 86 to 93
+columns and `R…` below 86 columns. Both open the same pending review.
+
+### Review dialog
+
 The header shows the current agent, review step and elapsed time.
 It stays visible while you scroll with the arrow keys or mouse.
 Use `Home` or `End` for a long review. Press `Esc` to close.
@@ -53,31 +78,12 @@ that answered. **Last request** identifies a failed or cancelled call.
 **Attempts** shows timeouts, rejected routes, elapsed time and token counts
 when available. OpenCode 2.6.7 returns text without token counts.
 
-| Status | Meaning |
-| --- | --- |
-| `review: on` | The plugin is ready. No review result is available for this request. |
-| `review: pending` | The reviewer waits for the agent and its background tasks to finish. |
-| `review: skipped` | The comparison found no eligible additions. Neither check ran. |
-| `review: 34s` | The review has run for 34 seconds, including time in the model queue. |
-| `review: B1 · 34s` | The first backup is active. The clock includes time on the primary. `B2` indicates the second backup. |
-| `review: ✓` | The model and local check finished with no findings in the reviewed lines. |
-| `review: local` | Only the local comment check ran. |
-| `review: 2 findings` | The plugin queued two findings for the agent to verify. |
-| `review: cancelled` | The request stopped or the session or files changed during the review. |
-| `review: ⚠` | A check failed, timed out or was incomplete. The dialog explains what happened. |
-
-The first successful `edit`, `write` or `patch` in a tracked Git worktree
-sets `pending`. The plugin checks eligibility and detects shell changes
-when the agent finishes. The timer and file list appear only when a review starts.
 Open a warning to distinguish an incomplete review, an invalid reply, a timeout
 and a note that the plugin could not deliver.
 
-To leave room for Auto Mode, the status bar shows `review…` at 86 to 93
-columns and `R…` below 86 columns. Both open the same pending review.
-
-A warning can include a finding count. The plugin keeps the latest details
-in memory for up to 64 sessions per location. A new request clears those
-details. A plugin reload clears them for all sessions.
+The plugin keeps the latest details in memory for up to 64 sessions per
+location. A new request clears those details. A plugin reload clears them
+for all sessions.
 
 ## Review history
 

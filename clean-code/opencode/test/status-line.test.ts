@@ -5,7 +5,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { Status } from "../rpc.ts"
 import { actualModel, attemptLabel, configuredModels, historyModel } from "../model-lines.ts"
 import { historySummary } from "../review-summary.ts"
-import { label, watchReview } from "../status-line.ts"
+import { footerTone, label, watchReview } from "../status-line.ts"
 
 const idle: Status = { model: "provider/model#low", state: "idle", files: [], findings: [], durationMs: 0 }
 const finding = { path: "time.js", line: 1, rule: "Dead code", reason: "Unused.", fix: "Remove it." }
@@ -24,6 +24,25 @@ test("only a completed model review can show a tick", () => {
     assert.equal(label({ ...idle, state }), "review: ⚠")
   }
   assert.equal(label({ ...idle, state: "failed", findings: [finding] }), "review: ⚠ 1 finding")
+})
+
+test("pending edits, active work and completed reviews have distinct footer colours", () => {
+  assert.equal(footerTone({ ...idle, state: "pending" }), "warning")
+  assert.equal(footerTone({ ...idle, state: "running", phase: "delivery" }), "base")
+  assert.equal(footerTone({ ...idle, state: "clean" }), "success")
+  for (const state of ["local", "findings"] as const) {
+    assert.equal(footerTone({ ...idle, state, findings: [finding] }), "success")
+  }
+  for (const state of ["idle", "local", "cancelled", "no-changes"] as const) {
+    assert.equal(footerTone({ ...idle, state }), "muted")
+  }
+})
+
+test("a partial or failed review stays red even when the agent received a local finding", () => {
+  for (const state of ["timeout", "failed", "delivery-failed", "route-error", "invalid", "partial", "baseline", "overdue"] as const) {
+    assert.equal(footerTone({ ...idle, state }), "error", state)
+    assert.equal(footerTone({ ...idle, state, findings: [finding] }), "error", state)
+  }
 })
 
 test("pending leaves room for Auto Mode and the interrupt hint", () => {
