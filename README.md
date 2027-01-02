@@ -148,6 +148,11 @@ A directory is a skill when it holds a `SKILL.md`.
   `opencode plugin add` from the path in its
   [README](plugin-tasklist/README.md).
 
+- **[Scope Monitor](plugin-scope-monitor/README.md)**: an OpenCode sidecar
+  that saves your original request and checks ongoing work against it.
+  Click **Scope** in the footer to inspect the requirements and decide
+  whether to accept a proposed change. GitHub issue lookup is optional.
+
 - **[summary-sidecar](plugin-summary/README.md)**: a headline, a
   short pitch and any measured results describe the current work, in a Claude Code
   pane or behind one line in the OpenCode 2 sidebar. The summary updates after your message and at the end of
